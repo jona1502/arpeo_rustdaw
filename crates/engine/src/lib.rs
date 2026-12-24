@@ -44,5 +44,6 @@ pub use playback::LANE_MIN_STEP_FRAMES;
 pub use position::{Motion, PositionReader, SongPosition, TapAnchor};
 pub use reduction::ReductionReader;
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
+pub use rustdaw_dsp::rack::{PitchKey, PitchReading};
 pub use stream::{StreamCell, StreamKey};
 pub use tap::{MasterTap, TAP_FRAMES};
