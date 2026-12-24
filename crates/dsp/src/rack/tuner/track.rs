@@ -592,12 +592,24 @@ impl Tracker {
         }
         let near = (old.lag as usize).clamp(2, LAGS - 2);
         let best = (near - 1..=near + 2).min_by(|&a, &b| self.noise[a].total_cmp(&self.noise[b]));
+        // Liegt die Stelle am Hang einer echten Senke nebenan, geht der Ton stetig dorthin. Sonst
+        // bliebe er fast ohne Kosten daneben stehen.
+        let slope = |p: &&Path| {
+            let to = (p.lag.round() as usize).min(LAGS);
+            let path = &self.noise[near.min(to)..=near.max(to)];
+            p.cost < f32::MAX
+                && (p.lag / old.lag).log2().abs() < 2.0 * SLIDE
+                && path.windows(2).all(|w| (w[0] < w[1]) == (to < near))
+        };
+        let beside = found.iter().find(slope).map(|p| p.lag);
         if let (Some(slot), Some(lag)) = (
             found.iter_mut().max_by(|a, b| a.cost.total_cmp(&b.cost)),
             best,
         ) {
+            let to = beside.unwrap_or(old.lag);
+            let most = (0.9 * SLIDE).exp2();
             *slot = Path {
-                lag: old.lag,
+                lag: to.clamp(old.lag / most, old.lag * most),
                 cost: self.noise[lag].min(WORST),
                 ..NO_PATH
             };
