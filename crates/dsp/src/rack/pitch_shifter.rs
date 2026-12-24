@@ -1,18 +1,23 @@
 //! Tonhoehe und Formanten getrennt verschieben.
 //!
-//! Verfahren: STFT (64 ms Fenster, 75 % Ueberlappung), jede Spitze des Spektrums wandert mit ihrer
+//! Verfahren: STFT (64 ms Sinus Fenster, 75 % Ueberlappung), jede Spitze des Spektrums wandert mit ihrer
 //! Umgebung an die neue Stelle (Laroche und Dolson 1999). Das kommt ohne Annahme ueber die Quelle
 //! aus und geht deshalb auch mit Akkorden, wo periodensynchrone Verfahren (PSOLA) versagen, und
 //! die Zeitachse bleibt stehen, Einsaetze verrutschen also nicht. Zwei Zusaetze machen es fuer
 //! Stimmen brauchbar:
 //!
-//! * Hat das Signal eine Grundperiode, drehen alle Teiltoene als ganze Vielfache einer
+//! * Bei einer sicher erkannten Stimme drehen alle Teiltoene als ganze Vielfache einer
 //!   gemeinsamen Phase. Die Pulse der Stimme bleiben Pulse, der typische hallige Klang entfaellt.
-//! * Die Huellkurve des Spektrums wird aus den Spitzen der Teiltoene gelesen und bleibt stehen
-//!   oder wandert nur mit dem Regler "Formant".
+//! * Die Huellkurve des Spektrums wird dann aus den Spitzen der Teiltoene gelesen und bleibt
+//!   stehen oder wandert nur mit dem Regler "Formant". Der Gesamtpegel wird dabei gehalten.
 //!
-//! Grenze: Toene, die weniger als etwa 45 Hz auseinander liegen, wandern gemeinsam und behalten
-//! ihren Abstand in Hz. Enge Akkorde in tiefer Lage verstimmen sich dadurch.
+//! Als Stimme gilt nur ein Grundton, zu dem jeder der ersten sechs Teiltoene da ist. Akkorde,
+//! Intervalle, Sinus und obertonarme Klaenge, Rauschen und Zischlaute werden ohne
+//! Formantkorrektur verschoben: ihre Klangfarbe wandert mit, "Formant" wirkt dort nicht, dafuer
+//! behaelt jeder Ton seinen Pegel. Zwischen beiden Faellen wird in etwa 50 ms ueberblendet.
+//!
+//! Grenze: Toene, die weniger als etwa 30 Hz auseinander liegen, verschmelzen zu einer Spitze.
+//! Dreiklaenge sind ab H2 (123 Hz) sauber, tiefer verlieren einzelne Toene Pegel und schweben.
 //!
 //! Springt die Energie an, starten die Phasen neu, damit Anschlaege scharf bleiben. Beide Kanaele
 //! drehen gleich, das Stereobild bleibt.
@@ -41,8 +46,7 @@ pub const PARAMS: [Param; 4] = [
 
 const MIN_SR: f32 = 8_000.0;
 const MAX_SR: f32 = 768_000.0;
-/// FFT Groessen fuer 6 bis 192 kHz, jede doppelt so gross wie die vorige. 64 ms trennen eine Quinte
-/// ab dem tiefen E, bei 43 ms verschmelzen ihre Toene zu einer Spitze.
+/// FFT Groessen fuer 6 bis 192 kHz, jede doppelt so gross wie die vorige.
 const MIN_FFT: usize = 384;
 const MAX_FFT: usize = 12_288;
 /// Ring der Ausgabe, fasst ein Fenster und die Wartezeit.
@@ -52,8 +56,13 @@ const MAX_BINS: usize = MAX_FFT / 2 + 1;
 const STAGES: usize = 8;
 /// Schritte bis zur Ausgabe, so viel kommt zur Fensterlaenge als Latenz dazu.
 const WAIT: usize = 7;
-/// Breite der Huellkurve ohne erkannte Grundperiode in Hz.
-const LOOSE_HZ: f32 = 250.0;
+/// Darunter duerfen Spitzen zwei Bins auseinander liegen, sonst drei. Tiefe Akkorde brauchen das,
+/// weiter oben zerfiele ein Klick in zu viele Stuecke.
+const CLOSE_HZ: f32 = 700.0;
+/// So viele Teiltoene ab dem Grundton muessen da sein, damit ein Klang als Stimme gilt.
+const DENSE: usize = 6;
+/// Ab diesem Anteil am staerkeren Nachbarn (-40 dB) gilt ein Teilton als vorhanden.
+const GAP: f32 = 1.0e-4;
 /// Groesste Anhebung oder Absenkung durch die Huellkurve (24 dB als ln der Leistung).
 const MAX_SHAPE: f32 = 5.5;
 /// Anstieg der Leistung zwischen zwei Rahmen, ab dem die Phasen neu starten.
@@ -112,8 +121,12 @@ pub struct PitchShifter {
     shape_len: usize,
     knot: f32,
     last_total: f32,
-    /// Grundton in Bins, gemessen zu Beginn des Rahmens.
+    /// Grundton in Bins, gemessen zu Beginn des Rahmens, nur bei dichter Obertonreihe.
     tone: Option<f32>,
+    /// Letzter Grundton, haelt die Huellkurve beim Ausblenden der Formanttreue.
+    held: f32,
+    /// Sicherheit von 0 bis 1, dass eine einzelne Stimme klingt.
+    trust: f32,
 }
 
 fn wrap(phase: f32) -> f32 {
@@ -176,6 +189,8 @@ impl PitchShifter {
             knot: 1.0,
             last_total: 0.0,
             tone: None,
+            held: 1.0,
+            trust: 0.0,
         };
         fx.set_sample_rate(sr);
         fx
@@ -237,22 +252,14 @@ impl PitchShifter {
         self.last_total = total;
         let p = &self.power[..bins];
         let floor = total * 1e-11;
+        let close = (CLOSE_HZ * self.size as f32 / self.sr) as usize;
         self.peak_count = 0;
         let mut from = 0;
         for b in 2..bins - 2 {
             let v = p[b];
-            let top = v > p[b - 1] && v >= p[b + 1] && v > p[b - 2] && v >= p[b + 2];
+            let top = v > p[b - 1] && v >= p[b + 1] && (b < close || v > p[b - 2] && v >= p[b + 2]);
             if !top || v <= floor {
                 continue;
-            }
-            // Grenze zur vorigen Spitze am tiefsten Punkt dazwischen.
-            if self.peak_count > 0 {
-                let before = &mut self.peaks[self.peak_count - 1];
-                let cut = (before.bin + 1..=b)
-                    .min_by(|&i, &j| p[i].total_cmp(&p[j]))
-                    .unwrap_or(b);
-                before.to = cut;
-                from = cut;
             }
             let side = usize::from(self.spec[1][b].norm_sqr() > self.spec[0][b].norm_sqr());
             let moved = (self.spec[side][b] * self.last[side][b].conj()).arg();
@@ -264,45 +271,74 @@ impl PitchShifter {
                 let depth = |i: usize| -(p[i] + 1e-30).ln();
                 vertex(depth(b - 1), depth(b), depth(b + 1))
             };
+            let at = b as f32 + off;
+            if let Some(before) = self.peaks[..self.peak_count].last_mut() {
+                // Grenze zur vorigen Spitze: der tiefste Punkt dazwischen, bei Nachbarn die Mitte.
+                from = if b - before.bin <= 3 {
+                    let middle = 0.5 * (before.at + at);
+                    (middle.ceil() as usize).clamp(before.bin + 1, b)
+                } else {
+                    (before.bin + 1..=b)
+                        .min_by(|&i, &j| p[i].total_cmp(&p[j]))
+                        .unwrap_or(b)
+                };
+                before.to = from;
+            }
             self.peaks[self.peak_count] = Peak {
                 bin: b,
                 from,
                 to: bins,
-                at: b as f32 + off,
+                at,
             };
             self.peak_count += 1;
         }
         self.refine_tone();
     }
 
-    /// Grundton aus der Lage der ersten Teiltoene, nach Staerke gewichtet. Liegt zu viel
-    /// Leistung neben dem Raster, ist es keine einzelne Stimme.
+    /// Grundton aus der Lage der ersten Teiltoene, nach Staerke gewichtet.
+    ///
+    /// Eine Stimme hat jeden der ersten Teiltoene. Akkorde liegen oft auch auf dem Raster eines
+    /// tiefen gemeinsamen Grundtons, lassen dort aber Plaetze frei, und ein Sinus hat nur einen.
+    /// Beide gelten nicht als Stimme.
     fn refine_tone(&mut self) {
-        let Some(tone) = self.tone else { return };
-        let (mut sum, mut weight) = (0.0, 0.0);
-        let (mut on, mut all) = (0.0, 0.0);
-        for peak in &self.peaks[..self.peak_count] {
-            let k = (peak.at / tone).round();
-            if k > 10.0 {
-                break;
+        let found = self.tone.take().and_then(|tone| {
+            let (mut sum, mut weight) = (0.0, 0.0);
+            let (mut on, mut all) = (0.0, 0.0);
+            let mut series = [0.0f32; DENSE + 2];
+            for peak in &self.peaks[..self.peak_count] {
+                let k = (peak.at / tone).round();
+                if k > 10.0 {
+                    break;
+                }
+                let power = self.power[peak.bin];
+                all += power;
+                if k >= 1.0 && (peak.at / tone - k).abs() < 0.15 {
+                    on += power;
+                    let w = power.sqrt() * k;
+                    sum += w * peak.at;
+                    weight += w * k;
+                    if let Some(slot) = series.get_mut(k as usize) {
+                        *slot = slot.max(power);
+                    }
+                }
             }
-            let power = self.power[peak.bin];
-            all += power;
-            if k >= 1.0 && (peak.at / tone - k).abs() < 0.15 {
-                on += power;
-                let w = power.sqrt() * k;
-                sum += w * peak.at;
-                weight += w * k;
-            }
-        }
-        self.tone = (weight > 0.0 && on > 0.9 * all).then(|| sum / weight);
+            let dense = (1..=DENSE).all(|k| series[k] > GAP * series[k - 1].max(series[k + 1]));
+            (weight > 0.0 && on > 0.9 * all && dense).then(|| sum / weight)
+        });
+        self.tone = found;
+        self.held = found.unwrap_or(self.held);
+        let (goal, secs) = if found.is_some() {
+            (1.0, 0.03)
+        } else {
+            (0.0, 0.05)
+        };
+        self.trust += (goal - self.trust) * coef(secs, self.sr / self.hop as f32);
     }
 
     /// Huellkurve: der groesste Wert je Abschnitt, ein Teilton breit.
     fn measure_shape(&mut self) {
         let bins = self.bins();
-        let loose = LOOSE_HZ * self.size as f32 / self.sr;
-        self.knot = self.tone.unwrap_or(loose).max(2.0);
+        self.knot = self.held.max(2.0);
         let floor = self.last_total * 1e-10 + 1e-30;
         self.shape_len = ((bins as f32 / self.knot) as usize).clamp(2, MAX_BINS);
         for k in 0..self.shape_len {
@@ -322,6 +358,30 @@ impl PitchShifter {
         self.shape[i] + (self.shape[i + 1] - self.shape[i]) * (at - i as f32)
     }
 
+    /// Verstaerkung einer Spitze, damit die Huellkurve stehen bleibt. Ohne Stimme 1.
+    fn shape_gain(&self, from: f32, to: f32) -> f32 {
+        let shape = self.shape_at(to) - self.shape_at(from);
+        (0.5 * self.trust * shape.clamp(-MAX_SHAPE, MAX_SHAPE)).exp()
+    }
+
+    /// Ausgleich, damit die Huellkurve den Klang formt, aber nicht lauter oder leiser macht.
+    fn level_match(&self, ratio: f32, formant: f32) -> f32 {
+        let (mut before, mut after) = (0.0, 0.0);
+        for peak in &self.peaks[..self.peak_count] {
+            let target = peak.at * ratio;
+            if target < self.bins() as f32 {
+                let power = self.power[peak.bin];
+                before += power;
+                after += power * self.shape_gain(peak.at, target / formant).powi(2);
+            }
+        }
+        if after > 0.0 {
+            (before / after).sqrt().clamp(0.25, 4.0)
+        } else {
+            1.0
+        }
+    }
+
     /// Setzt jede Spitze samt Umgebung an ihre neue Stelle.
     fn shift(&mut self) {
         let bins = self.bins();
@@ -332,12 +392,15 @@ impl PitchShifter {
         for side in &mut self.shifted {
             side[..bins].fill(Complex32::default());
         }
+        // Ohne Verschiebung gehen die Phasen immer auf 0 zurueck.
+        let pull = 0.5 * if plain { 1.0 } else { self.trust };
         // Drehung je Sprung und Bin.
         let per_bin = TAU / 4.0;
         self.pulse = match self.tone {
             Some(tone) if !plain => wrap(self.pulse + (ratio - 1.0) * tone * per_bin),
             _ => 0.0,
         };
+        let level = self.level_match(ratio, formant);
         for i in 0..self.peak_count {
             let peak = self.peaks[i];
             let delta = peak.at * (ratio - 1.0);
@@ -347,12 +410,11 @@ impl PitchShifter {
                 Some(tone) => Some(self.pulse * (peak.at / tone).round().max(1.0)),
                 None => None,
             };
-            let turn = goal.map_or(free, |g| wrap(free + 0.5 * wrap(g - free)));
+            let turn = goal.map_or(free, |g| wrap(free + pull * wrap(g - free)));
             self.turn[peak.from..peak.to].fill(turn);
             let moved = delta.round() as isize;
             let target = peak.at * ratio;
-            let shape = self.shape_at(target / formant) - self.shape_at(peak.at);
-            let gain = (0.5 * shape.clamp(-MAX_SHAPE, MAX_SHAPE)).exp();
+            let gain = level * self.shape_gain(peak.at, target / formant);
             // Der Bezug der Phase ist die Fenstermitte, ein ungerader Versatz dreht das Vorzeichen.
             let sign = if moved % 2 == 0 { gain } else { -gain };
             let turned = Complex32::from_polar(sign.abs(), turn) * sign.signum();
@@ -383,8 +445,8 @@ impl PitchShifter {
         if done.is_err() {
             return;
         }
-        // Hann mal Hann ergibt bei 75 % Ueberlappung 1.5.
-        let scale = 1.0 / (1.5 * self.size as f32);
+        // Sinus mal Sinus ergibt bei 75 % Ueberlappung 2.
+        let scale = 1.0 / (2.0 * self.size as f32);
         let end = self.now - self.now % self.hop as u64;
         let first = end + (self.latency_samples() - self.size) as u64;
         let mask = self.output[side].len() - 1;
@@ -415,7 +477,7 @@ impl Effect for PitchShifter {
         self.power.fill(0.0);
         self.turn.fill(0.0);
         (self.pulse, self.last_total, self.peak_count) = (0.0, 0.0, 0);
-        self.tone = None;
+        (self.tone, self.trust) = (None, 0.0);
         self.mix.snap();
         self.pitch.snap();
         self.formant.snap();
@@ -435,7 +497,8 @@ impl Effect for PitchShifter {
         self.size = self.plans[self.plan].size;
         self.hop = self.size / 4;
         for (i, w) in self.window.iter_mut().take(self.size).enumerate() {
-            *w = 0.5 - 0.5 * (TAU * i as f32 / self.size as f32).cos();
+            // Schmaler im Spektrum als Hann, das trennt enge Toene bei gleicher Latenz.
+            *w = (PI * i as f32 / self.size as f32).sin();
         }
         self.tracker.set_sample_rate(self.sr);
         self.reset();
@@ -591,6 +654,16 @@ mod tests {
     #[test]
     #[ignore = "Messung, siehe Moduldoku"]
     fn shifter_with_low_intervals() {
+        for lowest in [40.0, 43.0, 45.0, 47.0] {
+            let notes = [lowest, lowest + 4.0, lowest + 7.0];
+            let x = chord(&notes, 4);
+            let mut fx = PitchShifter::new(SR);
+            fx.set_param(0, 4.0);
+            let (l, _) = run(&mut fx, &x);
+            let level = |x: &[f32], n| level_at(&x[19_200..], SR, note_hz(n));
+            let each = notes.map(|n| db(level(&l, n + 4.0) / level(&x, n)));
+            println!("Dur ab {lowest}: {each:.1?} dB");
+        }
         for (low, gap) in [
             (40.0, 7.0),
             (45.0, 4.0),
@@ -706,6 +779,56 @@ mod tests {
     #[test]
     fn a_major_chord_keeps_the_level_of_every_note() {
         check_levels("Dur C4", &[60.0, 64.0, 67.0, 72.0], 4, &SHIFTS);
+    }
+
+    #[test]
+    fn a_sine_stays_clean() {
+        for (f, shift) in [(100.0, 1.0), (440.0, 7.3), (1_003.0, -7.0)] {
+            let x: Vec<f32> = (0..38_400)
+                .map(|i| (0.3 * (TAU * f * f64::from(i) / f64::from(SR)).sin()) as f32)
+                .collect();
+            let mut fx = PitchShifter::new(SR);
+            fx.set_param(0, shift);
+            let (l, _) = run(&mut fx, &x);
+            let target = f * (f64::from(shift) / 12.0).exp2();
+            let level = |f| level_at(&l[19_200..], SR, f);
+            let rest = (3..100)
+                .flat_map(|k| [target + 5.0 * f64::from(k), target - 5.0 * f64::from(k)])
+                .filter(|&f| f > 0.0)
+                .map(level)
+                .fold(0.0, f64::max);
+            let rest = db(rest / level(target));
+            println!("Sinus {f} Hz {shift:+}: Nebenlinien {rest:.1} dB");
+            assert!(rest < -45.0, "{rest}");
+        }
+    }
+
+    #[test]
+    fn only_a_single_voice_gets_the_formant_treatment() {
+        let trust = |x: &[f32]| {
+            let mut fx = PitchShifter::new(SR);
+            run(&mut fx, x);
+            fx.trust
+        };
+        for note in [40.0, 45.0, 57.0, 69.0, 76.0] {
+            let mut x = voice(SR, 0.6, |_| note_hz(note));
+            let loud = rms(&x) as f32;
+            for (v, n) in x.iter_mut().zip(noise(28_800, 3)) {
+                *v += n * loud * 0.087;
+            }
+            let got = trust(&x);
+            println!("Hauchige Stimme {note}: {got:.2}");
+            assert!(got > 0.9, "{note}: {got}");
+        }
+        for notes in [
+            &[60.0, 64.0, 67.0, 72.0][..],
+            &[52.0, 59.0],
+            &[57.0, 62.0],
+            &[69.0],
+        ] {
+            let got = trust(&chord(notes, 4));
+            assert!(got < 0.01, "{notes:?}: {got}");
+        }
     }
 
     #[test]
