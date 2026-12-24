@@ -23,16 +23,19 @@ Künstliche Stimmen, vier Lagen, je 14 Noten von 250 bis 700 ms. Verglichen mit 
 
 | Gesungen | Hart 20 ms | Hart Live | Natürlich 20 ms | Natürlich Live |
 | --- | --- | --- | --- | --- |
-| sauber | 97 statt 86 % | 95 statt 83 % | 95 statt 86 % | 92 statt 83 % |
-| 80 Cent daneben | 97 statt 58 % | 95 statt 56 % | 95 statt 52 % | 93 statt 50 % |
-| 150 Cent daneben | 97 statt 4 % | 94 statt 5 % | 93 statt 1 % | 91 statt 2 % |
-| 300 Cent daneben | 97 statt 1 % | 93 statt 2 % | 94 statt 0 % | 90 statt 1 % |
-| fast eintönig | 97 statt 20 % | 94 statt 20 % | 92 statt 19 % | 91 statt 19 % |
-| 150 Cent, 100 ms zu früh | 96 statt 7 % | 95 statt 7 % | 89 statt 3 % | 87 statt 3 % |
-| 150 Cent, 100 ms zu spät | 97 statt 9 % | 95 statt 10 % | 90 statt 7 % | 87 statt 8 % |
+| sauber | 97 statt 86 % | 95 statt 83 % | 97 statt 86 % | 94 statt 83 % |
+| 80 Cent daneben | 97 statt 58 % | 95 statt 56 % | 97 statt 52 % | 94 statt 50 % |
+| 150 Cent daneben | 97 statt 4 % | 94 statt 5 % | 96 statt 1 % | 94 statt 2 % |
+| 300 Cent daneben | 97 statt 1 % | 93 statt 2 % | 96 statt 0 % | 93 statt 1 % |
+| fast eintönig | 97 statt 20 % | 94 statt 20 % | 97 statt 19 % | 94 statt 19 % |
+| 150 Cent, 100 ms zu früh | 97 statt 7 % | 95 statt 7 % | 96 statt 3 % | 94 statt 3 % |
+| 150 Cent, 100 ms zu spät | 97 statt 9 % | 95 statt 10 % | 96 statt 7 % | 94 statt 8 % |
 
 * Alle Tonschritte zwischen den Noten stimmen, kein Knackser. Gehaltene Töne liegen hart 1 Cent neben der Note, natürlich 2 bis 8.
-* Zeit bis zur richtigen Note, Mitte und 90 %: hart 5 und 32 ms, Live 23 und 52 ms, natürlich 10 und 68 ms, Live 29 und 76 ms (jeweils der langsamste Fall ohne Versatz).
+* Zeit bis zur richtigen Note, Mitte und 90 %: hart 5 und 32 ms, Live 23 und 52 ms, natürlich 5 und 42 ms, Live 22 und 60 ms (jeweils der langsamste Fall ohne Versatz).
+* Eine zweite Messung mit anderer Melodie, anderen Lagen und neun Arten von Stimmen, nach denen nichts eingestellt ist, ergibt für eine gewöhnliche Stimme: hart 97 bis 98 %, hart mit Live 95 bis 97 %, natürlich 95 bis 97 %, natürlich mit Live 93 bis 95 %. Knarren, Raum und Musik aus dem Kopfhörer kosten bis zu 6 Punkte mehr.
+* Der Rest liegt an der Messung und am Einsatz: Live hört einen Ton erst, wenn er klingt, das kostet rund 2,6 %. Beim Wechsel erkennt auch der Prüfer kurz keine Tonhöhe, 1 bis 2 %. Eine Stimme, die von sich aus richtig singt, bekommt 91 %.
+* "Natürlich" wechselt mit Melodie in der halben Zeit von "Übergang", und die Mitte des Wechsels liegt auf der Note. Vibrato bleibt gleich groß.
 * Klang bei bis zu 9 Halbtönen Korrektur: Teiltöne im Mittel höchstens 2,6 dB neben einer Stimme, die gleich richtig sänge, einzelne bis 8,5 dB.
 * Das Fenster: Bei 100 ms zu früh bleiben ohne Fenster 84 %, mit 80 ms 85 %, ab 120 ms 96 %. Erst 150 ms fangen auch 150 ms zu früh ab. Der Preis: Bei 150 ms zu spät stimmen auf Noten von 250 ms nicht mehr alle Tonschritte.
 
