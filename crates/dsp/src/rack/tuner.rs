@@ -948,7 +948,7 @@ pub(super) mod track {
 #[cfg(test)]
 pub(super) mod probe {
     use crate::rack::{Map, RackEffect};
-    use crate::testutil::SR;
+    use crate::testutil::{SR, noise};
     use std::f64::consts::TAU;
 
     /// Formanten eines "a" in Hz.
@@ -1089,6 +1089,22 @@ pub(super) mod probe {
                 .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
                 .fold(0.0, f32::max);
             assert!(worst < 0.02, "{}: {worst}", p.name);
+        }
+    }
+
+    /// Spielt eine Instanz ein, setzt sie zurueck und vergleicht sie weit ueber die Latenz hinaus
+    /// mit einer frischen.
+    pub fn check_reset<T: RackEffect>(build: impl Fn() -> T) {
+        let x = voice(SR, 0.7, |t| 110.0 + 200.0 * t);
+        for before in [voice(SR, 0.4, |_| 331.0), noise(9_000, 5)] {
+            let mut used = build();
+            run(&mut used, &before);
+            used.reset();
+            assert!(x.len() > 4 * used.latency_samples());
+            assert!(
+                run(&mut used, &x) == run(&mut build(), &x),
+                "Rest nach reset"
+            );
         }
     }
 
@@ -1331,6 +1347,16 @@ mod tests {
             worst = (worst.0.max(gain.abs()), worst.1.max(rest));
         }
         assert!(worst.0 < 0.5 && worst.1 < -15.0, "{worst:.1?}");
+    }
+
+    #[test]
+    fn after_reset_it_sounds_like_a_fresh_one() {
+        check_reset(|| {
+            let mut fx = Tuner::new(SR);
+            fx.set_param(1, 1.0);
+            fx.set_param(4, 30.0);
+            fx
+        });
     }
 
     #[test]

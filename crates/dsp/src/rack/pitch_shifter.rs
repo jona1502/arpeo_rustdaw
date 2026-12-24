@@ -890,6 +890,16 @@ mod tests {
     }
 
     #[test]
+    fn after_reset_it_sounds_like_a_fresh_one() {
+        check_reset(|| {
+            let mut fx = PitchShifter::new(SR);
+            fx.set_param(0, 5.0);
+            fx.set_param(2, -2.0);
+            fx
+        });
+    }
+
+    #[test]
     fn a_sine_stays_clean() {
         for (f, shift) in [(100.0, 1.0), (440.0, 7.3), (1_003.0, -7.0)] {
             let x: Vec<f32> = (0..38_400)
