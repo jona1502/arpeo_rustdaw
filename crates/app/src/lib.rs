@@ -54,6 +54,8 @@ pub mod plugin_fx;
 #[cfg(feature = "gui")]
 pub mod plugin_port;
 pub mod plugin_rack;
+#[cfg(feature = "gui")]
+mod preset_files;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;
