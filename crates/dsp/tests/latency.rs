@@ -116,10 +116,7 @@ fn no_effect_needs_more_than_four_milliseconds() {
         for (name, told, _) in all(sr) {
             // `Tune` darf im normalen Betrieb laenger brauchen, zum Mitsingen gibt es dort einen
             // eigenen Modus ohne Verzoegerung (Entscheidung des Nutzers).
-            if name == RackKind::Tuner.name()
-                || name == "Denoise"
-                || OPEN.iter().any(|kind| kind.name() == name)
-            {
+            if name == RackKind::Tuner.name() || OPEN.iter().any(|kind| kind.name() == name) {
                 continue;
             }
             let ms = told as f32 * 1_000.0 / sr;

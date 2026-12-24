@@ -1,7 +1,7 @@
 //! Latenzausgleich der Inserts (ADR 0055).
 //!
 //! Als latente Effekte dienen die Rauschunterdrueckung mit Staerke 0 (gibt den Eingang genau um
-//! 1024 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
+//! 128 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
 //! laesst sich die Lage jedes Signals sample genau vergleichen.
 
 use rustdaw_engine::{
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
-const DENOISE: usize = 1024;
+const DENOISE: usize = 128;
 const LONG: usize = 200_000;
 /// Position des Impulses im Song, hinter der Einblendung.
 const AT: u64 = 1_000;
@@ -136,7 +136,7 @@ fn assert_aligned(e: &mut Engine, extra: usize, block: usize, what: &str) {
 #[test]
 fn a_latent_and_a_plain_track_arrive_on_the_same_sample() {
     for block in BLOCKS {
-        for (kind, extra) in [(InsertKind::Denoise, DENOISE), (InsertKind::Limiter, 48)] {
+        for (kind, extra) in [(InsertKind::Denoise, DENOISE), (InsertKind::Limiter, 24)] {
             let p = plan_of(
                 1,
                 vec![track(-1.0, 0), track(1.0, 1)],
@@ -759,7 +759,7 @@ fn deleting_a_muted_track_with_a_lane_stays_silent() {
 #[test]
 fn a_second_change_during_the_crossfade_keeps_its_wait() {
     // Spur 0 (links) wartet auf Spur 1. Der dritte Effekt kommt, waehrend ihr Abgriff vom
-    // ersten auf den zweiten ueberblendet: auch er ist erst 1024 Frames spaeter zu hoeren.
+    // ersten auf den zweiten ueberblendet: auch er ist erst DENOISE Frames spaeter zu hoeren.
     let plan = || {
         plan_of(
             1,

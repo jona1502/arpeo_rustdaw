@@ -1,8 +1,10 @@
 //! Rauschunterdrueckung mit einem Regler: spektrale Gewichtung im Frequenzbereich, die das
 //! Rauschen selbst lernt.
 //!
-//! Verfahren: Das Stereosignal laeuft durch eine STFT (FFT 1024, Sprung 256 = 75 % Ueberlappung,
-//! Wurzel Hann Fenster zur Analyse und zur Synthese, gewichtete Ueberlagerung). Aus beiden
+//! Verfahren: Das Stereosignal laeuft durch eine STFT (FFT 1024, Sprung 64) mit zwei verschieden
+//! langen Fenstern. Die Analyse sieht rund 21 ms Vergangenheit und trennt damit die Obertoene einer
+//! Stimme, die Ausgabe nutzt nur die letzten 128 Samples jedes Rahmens. Das Signal wartet deshalb
+//! nicht auf das lange Fenster. Ab 64 kHz sind alle Laengen doppelt, ab 128 kHz vierfach. Aus beiden
 //! Kanaelen entsteht ein gemeinsames Leistungsspektrum (Mittel der Kanalleistungen). Je Bin
 //! verfolgt eine Minimum Statistik den Rauschboden: die geglaettete Leistung wird in acht
 //! Teilfenstern zu je 250 ms auf ihr Minimum geprueft, der Boden ist das Minimum aus allen
@@ -13,7 +15,8 @@
 //! Die Gewichtung je Bin ist ein Wiener Filter mit entscheidungsgelenktem a priori
 //! Signal Rausch Verhaeltnis (Ephraim und Malah): `G = xi / (xi + beta)`. Das Verhaeltnis `xi`
 //! mischt den Wert des Vorrahmens mit dem aktuellen, das glaettet die Gewichtung und vermeidet
-//! das "musikalische" Zwitschern einzelner Bins. Zusaetzlich glaettet ein Dreipunkt Filter ueber
+//! das "musikalische" Zwitschern einzelner Bins. Springt die Leistung klar ueber das Rauschen,
+//! gilt sie sofort und ungeglaettet, sonst fehlte jeder Silbe der Anfang. Zusaetzlich glaettet ein Dreipunkt Filter ueber
 //! die Frequenz und ein Filter mit schnellem Oeffnen und langsamem Schliessen ueber die Zeit.
 //!
 //! Der Regler "Staerke" (0 bis 1) steuert zwei Dinge: die groesste Absenkung (0 bis -30 dB)
@@ -23,7 +26,7 @@
 //!
 //! Stereo: eine Gewichtung fuer beide Kanaele, das Stereobild wandert nicht.
 //!
-//! Latenz: `Denoise::latency_samples` (die FFT Groesse), die Engine gleicht sie aus (ADR 0055).
+//! Latenz: `Denoise::latency_samples` (128 Samples, 2,7 ms bei 48 kHz), die Engine gleicht sie aus (ADR 0055).
 //! Ein stationaerer Ton (Orgel, Brummen) gilt nach zwei Sekunden als Rauschen: der Effekt ist
 //! fuer Sprache und Gesang gedacht.
 //!
@@ -35,12 +38,10 @@ use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::sync::Arc;
 
-/// FFT Groesse und damit Latenz in Samples.
+/// FFT Groesse, also Laenge der Analyse, bis 64 kHz. Darueber doppelt oder vierfach.
 const FFT_SIZE: usize = 1024;
-/// Sprung zwischen zwei Rahmen (75 % Ueberlappung).
-const HOP: usize = FFT_SIZE / 4;
-/// Anzahl der Bins von 0 bis Nyquist.
-const BINS: usize = FFT_SIZE / 2 + 1;
+/// So viele Spruenge passen in eine FFT. Die Ausgabe eines Rahmens reicht ueber zwei davon.
+const HOPS: usize = 16;
 /// Teilfenster der Minimum Statistik, zusammen 2 s.
 const SUBS: usize = 8;
 /// Laenge eines Teilfensters in Sekunden.
@@ -48,18 +49,25 @@ const SUB_SECS: f32 = 0.25;
 /// Ausgleich der Unterschaetzung der mittleren Rauschleistung durch das Minimum.
 const NOISE_BIAS: f32 = 2.5;
 /// Glaettung der Leistung vor der Minimumsuche (Faktor je Rahmen).
-const POWER_SMOOTH: f32 = 0.8;
+const POWER_SMOOTH: f32 = 0.946;
 /// Gewicht des Vorrahmens im entscheidungsgelenkten Verhaeltnis.
-const DD_ALPHA: f32 = 0.85;
+const DD_ALPHA: f32 = 0.96;
+/// Ab diesem Vielfachen der geglaetteten zaehlt die augenblickliche Leistung.
+const JUMP: f32 = 3.0;
+/// Ab diesem Verhaeltnis zum Rauschen ist es sicher Signal, dann zaehlt der Vorrahmen kaum noch.
+const SURE: f32 = 10.0;
+const SURE_ALPHA: f32 = 0.3;
+/// Ueber dieser Gewichtung oeffnet ein Bin sofort. Die Ueberlappung der Rahmen macht es weich.
+const WIDE_OPEN: f32 = 0.9;
 /// Groesste Absenkung bei Staerke 1 in dB.
 const MAX_ATTEN_DB: f32 = 30.0;
 /// Uebersubtraktion bei Staerke 1 (bei 0 ist sie 1).
 const MAX_OVERSUB: f32 = 3.0;
 /// Zeitglaettung der Gewichtung: Oeffnen und Schliessen (Faktor je Rahmen).
-const GAIN_OPEN: f32 = 0.7;
-const GAIN_CLOSE: f32 = 0.35;
+const GAIN_OPEN: f32 = 0.26;
+const GAIN_CLOSE: f32 = 0.102;
 /// Nachlauf der Staerke je Rahmen (Glaettung gegen Zippern).
-const STRENGTH_SMOOTH: f32 = 0.3;
+const STRENGTH_SMOOTH: f32 = 0.085;
 /// Kleinste Rauschleistung, schuetzt vor Division durch 0.
 const NOISE_FLOOR: f32 = 1e-9;
 /// Groesster Betrag eines Eingangswertes, schuetzt vor Ueberlauf der Leistung.
@@ -80,7 +88,13 @@ pub struct Denoise {
     protect: f32,
     fwd: Arc<dyn RealToComplex<f32>>,
     inv: Arc<dyn ComplexToReal<f32>>,
+    /// FFT Groesse, Sprung und Zahl der Bins, fest nach dem Bau.
+    size: usize,
+    hop: usize,
+    bins: usize,
+    /// Fenster der Analyse und, nur ueber die letzten zwei Spruenge, der Ausgabe.
     window: Vec<f32>,
+    fade: Vec<f32>,
     in_l: Vec<f32>,
     in_r: Vec<f32>,
     acc_l: Vec<f32>,
@@ -93,6 +107,7 @@ pub struct Denoise {
     spec_r: Vec<Complex32>,
     scratch_fwd: Vec<Complex32>,
     scratch_inv: Vec<Complex32>,
+    power: Vec<f32>,
     smoothed: Vec<f32>,
     cur_min: Vec<f32>,
     subs: Vec<f32>,
@@ -110,13 +125,28 @@ pub struct Denoise {
     reduction_db: f32,
 }
 
-fn sqrt_hann() -> Vec<f32> {
-    (0..FFT_SIZE)
+/// Unsymmetrisches Fensterpaar: Die Analyse steigt lang an und faellt erst im letzten Sprung,
+/// die Ausgabe nutzt nur die letzten zwei Spruenge. Das Produkt ist dort ein Hann Fenster, die
+/// Rahmen ergaenzen sich also genau zu 1.
+fn windows(size: usize, hop: usize) -> (Vec<f32>, Vec<f32>) {
+    let rise = (size - hop) as f64;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let analysis: Vec<f64> = (0..size)
         .map(|i| {
-            let x = 0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / FFT_SIZE as f64).cos());
-            x.sqrt() as f32
+            let i = i as f64;
+            if i < rise {
+                (quarter * i / rise).sin()
+            } else {
+                (quarter * (i - rise) / hop as f64).cos()
+            }
         })
-        .collect()
+        .collect();
+    let fade = analysis[size - 2 * hop..]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| ((quarter * i as f64 / hop as f64).sin().powi(2) / w) as f32)
+        .collect();
+    (analysis.into_iter().map(|w| w as f32).collect(), fade)
 }
 
 impl Denoise {
@@ -127,9 +157,15 @@ impl Denoise {
         } else {
             48_000.0
         };
+        let size = FFT_SIZE
+            * ((sr / 48_000.0).round() as usize)
+                .clamp(1, 4)
+                .next_power_of_two();
+        let (hop, bins) = (size / HOPS, size / 2 + 1);
+        let (window, fade) = windows(size, hop);
         let mut planner = RealFftPlanner::<f32>::new();
-        let fwd = planner.plan_fft_forward(FFT_SIZE);
-        let inv = planner.plan_fft_inverse(FFT_SIZE);
+        let fwd = planner.plan_fft_forward(size);
+        let inv = planner.plan_fft_inverse(size);
         let zeros = |n: usize| vec![0.0f32; n];
         let mut d = Self {
             sr,
@@ -140,28 +176,33 @@ impl Denoise {
             scratch_inv: vec![Complex32::new(0.0, 0.0); inv.get_scratch_len()],
             fwd,
             inv,
-            window: sqrt_hann(),
-            in_l: zeros(FFT_SIZE),
-            in_r: zeros(FFT_SIZE),
-            acc_l: zeros(FFT_SIZE),
-            acc_r: zeros(FFT_SIZE),
+            size,
+            hop,
+            bins,
+            window,
+            fade,
+            in_l: zeros(size),
+            in_r: zeros(size),
+            acc_l: zeros(size),
+            acc_r: zeros(size),
             pos: 0,
             count: 0,
-            frame_l: zeros(FFT_SIZE),
-            frame_r: zeros(FFT_SIZE),
-            spec_l: vec![Complex32::new(0.0, 0.0); BINS],
-            spec_r: vec![Complex32::new(0.0, 0.0); BINS],
-            smoothed: zeros(BINS),
-            cur_min: vec![BIG; BINS],
-            subs: vec![BIG; SUBS * BINS],
+            frame_l: zeros(size),
+            frame_r: zeros(size),
+            spec_l: vec![Complex32::new(0.0, 0.0); bins],
+            spec_r: vec![Complex32::new(0.0, 0.0); bins],
+            power: zeros(bins),
+            smoothed: zeros(bins),
+            cur_min: vec![BIG; bins],
+            subs: vec![BIG; SUBS * bins],
             sub_idx: 0,
             sub_count: 0,
             sub_len: 1,
-            prev_gain: vec![1.0; BINS],
-            prev_gamma: vec![1.0; BINS],
-            raw_gain: zeros(BINS),
-            gain: vec![1.0; BINS],
-            hf_weight: zeros(BINS),
+            prev_gain: vec![1.0; bins],
+            prev_gamma: vec![1.0; bins],
+            raw_gain: zeros(bins),
+            gain: vec![1.0; bins],
+            hf_weight: zeros(bins),
             primed: false,
             frames: 0,
             reduction_db: 0.0,
@@ -192,7 +233,7 @@ impl Denoise {
 
     /// Verzoegerung zwischen Eingang und Ausgang in Samples.
     pub fn latency_samples(&self) -> usize {
-        FFT_SIZE
+        2 * self.hop
     }
 
     /// Mittlere Absenkung des letzten Rahmens in dB (0 oder positiv), fuer eine Anzeige.
@@ -201,9 +242,9 @@ impl Denoise {
     }
 
     fn update_for_rate(&mut self) {
-        self.sub_len = ((SUB_SECS * self.sr / HOP as f32) as usize).max(1);
+        self.sub_len = ((SUB_SECS * self.sr / self.hop as f32) as usize).max(1);
         for (k, w) in self.hf_weight.iter_mut().enumerate() {
-            let f = k as f32 * self.sr / FFT_SIZE as f32;
+            let f = k as f32 * self.sr / self.size as f32;
             let t = ((f - HF_START_HZ) / (HF_FULL_HZ - HF_START_HZ)).clamp(0.0, 1.0);
             *w = t * t * (3.0 - 2.0 * t);
         }
@@ -227,9 +268,10 @@ impl Denoise {
 
     /// Verarbeitet einen Rahmen: Rauschboden, Gewichtung, Rueckwandlung und Ueberlagerung.
     fn frame(&mut self) {
+        let (size, bins) = (self.size, self.bins);
         // Rahmen aus den Ringen, aeltester Wert zuerst.
-        for i in 0..FFT_SIZE {
-            let j = (self.pos + i) & (FFT_SIZE - 1);
+        for i in 0..size {
+            let j = (self.pos + i) & (size - 1);
             self.frame_l[i] = self.in_l[j] * self.window[i];
             self.frame_r[i] = self.in_r[j] * self.window[i];
         }
@@ -255,13 +297,14 @@ impl Denoise {
 
         // Rauschboden je Bin.
         // Die ersten Rahmen sehen noch Nullen im Ring und zaehlen nicht fuer den Boden.
-        let warm = self.frames >= FFT_SIZE / HOP;
+        let warm = self.frames >= HOPS;
         self.frames = self.frames.saturating_add(1);
         let roll = warm && self.sub_count >= self.sub_len;
-        for k in 0..BINS {
+        for k in 0..bins {
             let (l, r) = (self.spec_l[k], self.spec_r[k]);
             let p = 0.5 * (l.norm_sqr() + r.norm_sqr());
             let p = if p.is_finite() { p } else { 0.0 };
+            self.power[k] = p;
             self.smoothed[k] = if self.primed {
                 POWER_SMOOTH * self.smoothed[k] + (1.0 - POWER_SMOOTH) * p
             } else {
@@ -272,8 +315,8 @@ impl Denoise {
             }
         }
         if roll {
-            let base = self.sub_idx * BINS;
-            self.subs[base..base + BINS].copy_from_slice(&self.cur_min);
+            let base = self.sub_idx * bins;
+            self.subs[base..base + bins].copy_from_slice(&self.cur_min);
             self.sub_idx = (self.sub_idx + 1) % SUBS;
             self.sub_count = 0;
             self.cur_min.copy_from_slice(&self.smoothed);
@@ -284,16 +327,22 @@ impl Denoise {
 
         // Gewichtung je Bin.
         let mut sum_gain = 0.0;
-        for k in 0..BINS {
+        for k in 0..bins {
             let mut floor = self.cur_min[k];
             for s in 0..SUBS {
-                floor = floor.min(self.subs[s * BINS + k]);
+                floor = floor.min(self.subs[s * bins + k]);
             }
             let noise = (floor * NOISE_BIAS).max(NOISE_FLOOR);
-            let gamma = self.smoothed[k] / noise;
+            let power = self.power[k];
+            let gamma = if power > JUMP * self.smoothed[k] {
+                power / noise
+            } else {
+                self.smoothed[k] / noise
+            };
+            let alpha = if gamma > SURE { SURE_ALPHA } else { DD_ALPHA };
             let s = strength * (1.0 - self.protect * self.hf_weight[k]);
-            let xi = DD_ALPHA * self.prev_gain[k] * self.prev_gain[k] * self.prev_gamma[k]
-                + (1.0 - DD_ALPHA) * (gamma - 1.0).max(0.0);
+            let xi = alpha * self.prev_gain[k] * self.prev_gain[k] * self.prev_gamma[k]
+                + (1.0 - alpha) * (gamma - 1.0).max(0.0);
             let beta = 1.0 + (MAX_OVERSUB - 1.0) * s;
             let wiener = xi / (xi + beta);
             let min_gain = (-s * MAX_ATTEN_DB * std::f32::consts::LN_10 / 20.0).exp();
@@ -303,13 +352,15 @@ impl Denoise {
             self.prev_gamma[k] = gamma.min(1.0e6);
         }
         // Glaetten ueber die Frequenz, dann ueber die Zeit.
-        for k in 0..BINS {
+        for k in 0..bins {
             let a = self.raw_gain[k.saturating_sub(1)];
             let b = self.raw_gain[k];
-            let c = self.raw_gain[(k + 1).min(BINS - 1)];
+            let c = self.raw_gain[(k + 1).min(bins - 1)];
             let target = 0.25 * a + 0.5 * b + 0.25 * c;
             let g = if self.primed {
-                let coef = if target > self.gain[k] {
+                let coef = if b > WIDE_OPEN {
+                    1.0
+                } else if target > self.gain[k] {
                     GAIN_OPEN
                 } else {
                     GAIN_CLOSE
@@ -322,18 +373,18 @@ impl Denoise {
             sum_gain += g;
         }
         self.primed = true;
-        let mean = (sum_gain / BINS as f32).clamp(1e-6, 1.0);
+        let mean = (sum_gain / bins as f32).clamp(1e-6, 1.0);
         self.reduction_db = -20.0 * mean.log10();
 
-        for k in 0..BINS {
+        for k in 0..bins {
             let g = self.gain[k];
             self.spec_l[k] *= g;
             self.spec_r[k] *= g;
         }
         self.spec_l[0].im = 0.0;
         self.spec_r[0].im = 0.0;
-        self.spec_l[BINS - 1].im = 0.0;
-        self.spec_r[BINS - 1].im = 0.0;
+        self.spec_l[bins - 1].im = 0.0;
+        self.spec_r[bins - 1].im = 0.0;
 
         let ok_l = self
             .inv
@@ -346,13 +397,13 @@ impl Denoise {
         if !(ok_l && ok_r) {
             return;
         }
-        // Fenster, Normierung der FFT (1/N) und der Ueberlagerung (Summe der Fenster 2).
-        let scale = 0.5 / FFT_SIZE as f32;
-        for i in 0..FFT_SIZE {
-            let j = (self.pos + i) & (FFT_SIZE - 1);
-            let w = self.window[i] * scale;
-            self.acc_l[j] += self.frame_l[i] * w;
-            self.acc_r[j] += self.frame_r[i] * w;
+        // Fenster und Normierung der FFT (1/N).
+        let scale = 1.0 / size as f32;
+        let tail = size - self.fade.len();
+        for (i, w) in self.fade.iter().enumerate() {
+            let j = (self.pos + i) & (size - 1);
+            self.acc_l[j] += self.frame_l[tail + i] * w * scale;
+            self.acc_r[j] += self.frame_r[tail + i] * w * scale;
         }
     }
 }
@@ -366,6 +417,7 @@ impl Effect for Denoise {
             &mut self.acc_r,
             &mut self.frame_l,
             &mut self.frame_r,
+            &mut self.power,
             &mut self.smoothed,
             &mut self.raw_gain,
         ] {
@@ -407,9 +459,9 @@ impl Effect for Denoise {
             *r = flush_denormal(sanitize(self.acc_r[p]));
             self.acc_l[p] = 0.0;
             self.acc_r[p] = 0.0;
-            self.pos = (p + 1) & (FFT_SIZE - 1);
+            self.pos = (p + 1) & (self.size - 1);
             self.count += 1;
-            if self.count == HOP {
+            if self.count == self.hop {
                 self.count = 0;
                 self.frame();
             }
@@ -465,9 +517,44 @@ mod tests {
     }
 
     #[test]
-    fn latency_is_the_fft_size() {
-        let d = Denoise::new(SR);
-        assert_eq!(d.latency_samples(), 1024);
+    fn latency_stays_below_three_milliseconds() {
+        for (sr, samples) in [
+            (44_100.0, 128),
+            (48_000.0, 128),
+            (88_200.0, 256),
+            (96_000.0, 256),
+            (192_000.0, 512),
+        ] {
+            assert_eq!(Denoise::new(sr).latency_samples(), samples, "{sr}");
+            assert!(samples as f32 / sr < 0.003);
+        }
+    }
+
+    #[test]
+    fn syllables_keep_their_start() {
+        // Die ersten 25 ms jeder Silbe. Mit 1024 Samples Vorlauf fehlten dort 1,1 dB.
+        let n = 48_000 * 6;
+        let clean = voice(n);
+        let noisy: Vec<f32> = clean
+            .iter()
+            .zip(&noise(n, 5))
+            .map(|(c, z)| c + 0.03 * z)
+            .collect();
+        let mut d = Denoise::new(SR);
+        d.set_strength(0.8);
+        let (y, _) = run(&mut d, &noisy, &noisy);
+        let lat = d.latency_samples();
+        let part = |x: &[f32], shift: usize| -> Vec<f32> {
+            (6..10)
+                .flat_map(|s| {
+                    let at = s * 26_400 + 240 + shift;
+                    x[at..at + 1_200].to_vec()
+                })
+                .collect()
+        };
+        let db = to_db(rms(&part(&y, lat)) / rms(&part(&clean, 0)));
+        eprintln!("Einsatz {db:.1} dB");
+        assert!(db > -1.1, "{db}");
     }
 
     #[test]
