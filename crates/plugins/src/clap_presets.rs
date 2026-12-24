@@ -6,6 +6,7 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use clack_extensions::preset_discovery::factory::PresetDiscoveryFactory;
 use clack_extensions::preset_discovery::indexer::IndexerImpl;
@@ -18,7 +19,7 @@ use clack_host::prelude::{HostError, HostInfo, PluginEntry};
 use clack_host::utils::{Timestamp, UniversalPluginId};
 
 use crate::control::MAX_PRESETS;
-use crate::preset_files::{files, stem};
+use crate::preset_files::{SEARCH_TIME, files, stem};
 
 /// So viele Orte und Endungen darf eine Quelle höchstens nennen.
 const MAX_DECLARED: usize = 1024;
@@ -44,6 +45,7 @@ impl Preset {
 
 /// Alle Presets für das Plugin `id`, nach Namen sortiert.
 pub(crate) fn find(entry: &PluginEntry, id: &str, host: &HostInfo) -> Vec<Preset> {
+    let until = Instant::now() + SEARCH_TIME;
     let mut found = Vec::new();
     let Some(factory) = entry.get_factory::<PresetDiscoveryFactory>() else {
         return found;
@@ -56,13 +58,14 @@ pub(crate) fn find(entry: &PluginEntry, id: &str, host: &HostInfo) -> Vec<Preset
             continue;
         };
         let places = std::mem::take(provider.indexer_mut());
-        let mut read = |file: Option<CString>| {
-            if found.len() >= MAX_PRESETS {
+        let mut read = |file: Option<CString>, fallback: String| {
+            if found.len() >= MAX_PRESETS || Instant::now() >= until {
                 return;
             }
             let mut reader = Reader {
                 id,
                 file,
+                fallback,
                 current: None,
                 found: &mut found,
             };
@@ -73,11 +76,12 @@ pub(crate) fn find(entry: &PluginEntry, id: &str, host: &HostInfo) -> Vec<Preset
             reader.finish();
         };
         if places.plugin {
-            read(None);
+            read(None, "Ohne Namen".to_owned());
         }
-        for path in files(&places.roots, |path| places.wants(path)) {
+        for path in files(&places.roots, until, |path| places.wants(path)) {
+            let name = places.bare(&path).unwrap_or_else(|| stem(&path));
             if let Ok(path) = CString::new(path.into_os_string().into_encoded_bytes()) {
-                read(Some(path));
+                read(Some(path), name);
             }
         }
     }
@@ -98,11 +102,19 @@ struct Places {
 
 impl Places {
     fn wants(&self, path: &Path) -> bool {
-        let is = |e: &OsStr| {
-            let mut endings = self.endings.iter();
-            endings.any(|want| want.eq_ignore_ascii_case(e.as_bytes()))
+        self.any || self.endings.is_empty() || self.bare(path).is_some()
+    }
+
+    /// Der Name der Datei ohne die genannte Endung. Die darf selbst Punkte haben.
+    fn bare(&self, path: &Path) -> Option<String> {
+        let name = path.file_name()?.as_bytes();
+        let cut = |ending: &Vec<u8>| {
+            let at = name.len().checked_sub(ending.len() + 1)?;
+            let (bare, end) = name.split_at_checked(at)?;
+            let fits = end.strip_prefix(b".")?.eq_ignore_ascii_case(ending);
+            fits.then(|| String::from_utf8_lossy(bare).into_owned())
         };
-        self.any || self.endings.is_empty() || path.extension().is_some_and(is)
+        self.endings.iter().find_map(cut)
     }
 }
 
@@ -149,6 +161,8 @@ struct Current {
 struct Reader<'a> {
     id: &'a str,
     file: Option<CString>,
+    /// Name für ein Preset ohne eigenen.
+    fallback: String,
     current: Option<Current>,
     found: &'a mut Vec<Preset>,
 }
@@ -179,16 +193,11 @@ impl MetadataReceiverImpl for Reader<'_> {
             return Err(HostError::Message("zu viele Presets"));
         }
         let name = name.map(|n| n.to_string_lossy().trim().to_owned());
-        let of_file = || {
-            let file = self.file.as_ref()?;
-            Some(stem(Path::new(OsStr::from_bytes(file.to_bytes()))))
-        };
         self.current = Some(Current {
             preset: Preset {
                 name: name
                     .filter(|n| !n.is_empty())
-                    .or_else(of_file)
-                    .unwrap_or_else(|| "Ohne Namen".to_owned()),
+                    .unwrap_or_else(|| self.fallback.clone()),
                 file: self.file.clone(),
                 key: load_key.map(CStr::to_owned),
             },

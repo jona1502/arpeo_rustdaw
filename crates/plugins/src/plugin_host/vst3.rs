@@ -625,14 +625,18 @@ impl Vst3 {
         }
     }
 
-    /// Gibt Prozessor und Bedienung ihren Zustand.
-    fn restore(&self, sound: &[u8], view: &[u8]) {
+    /// Gibt Prozessor und Bedienung ihren Zustand. `false`, wenn der Prozessor ablehnt und `strict`
+    /// gilt, dann bleibt die Bedienung, wie sie war.
+    fn restore(&self, sound: &[u8], view: &[u8], strict: bool) -> bool {
         // SAFETY: Haupt Thread, die Ströme leben während der Aufrufe. VST3 erlaubt das Laden auch
         // während der Prozessor rechnet.
         unsafe {
             // Die Antwort sagt nichts Verlässliches: manche lehnen einen leeren Zustand ab, den
             // sie selbst geschrieben haben.
-            self.component.setState(stream_ptr(&Stream::new(sound)));
+            let taken = self.component.setState(stream_ptr(&Stream::new(sound)));
+            if strict && taken != kResultOk {
+                return false;
+            }
             self.controller
                 .setComponentState(stream_ptr(&Stream::new(sound)));
             if !view.is_empty() {
@@ -643,6 +647,7 @@ impl Vst3 {
                 param.settle(self.controller.getParamNormalized(param.id));
             }
         }
+        true
     }
 
     fn load_file(&mut self, path: &Path) -> Result<(), String> {
@@ -655,8 +660,10 @@ impl Vst3 {
             return Err("Preset zu groß".into());
         }
         let (sound, view) = vst_states(&file, &self.id)?;
-        self.restore(sound, view);
-        Ok(())
+        let taken = self.restore(sound, view, true);
+        taken
+            .then_some(())
+            .ok_or("Plugin lehnt das Preset ab".into())
     }
 
     fn create_view(&self) -> Option<ComPtr<IPlugView>> {
@@ -772,7 +779,7 @@ impl Instance for Vst3 {
             rest.split_at_checked(len)
         });
         let (sound, view) = parts.ok_or("Zustand ist beschädigt")?;
-        self.restore(sound, view);
+        self.restore(sound, view, false);
         Ok(())
     }
 

@@ -4,21 +4,30 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Tiefste Ordner Ebene unter einem Suchordner.
 const MAX_DEPTH: usize = 8;
+/// So lange darf die ganze Suche dauern. Solange beantwortet das Plugin nichts anderes, und die DAW
+/// hält es irgendwann für hängend. Der Rest fehlt in der Liste.
+pub(crate) const SEARCH_TIME: Duration = Duration::from_secs(5);
 /// So viele Einträge sieht eine Suche höchstens an.
 const MAX_ENTRIES: usize = 50_000;
 
 /// Alle Dateien unter `roots`, für die `wanted` gilt, nach Pfad sortiert. Ein Eintrag von `roots`
-/// darf selbst eine Datei sein. Links zählen, Schleifen daraus nicht.
-pub(crate) fn files(roots: &[PathBuf], wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+/// darf selbst eine Datei sein, die zählt immer. Links zählen, Schleifen daraus nicht. Nach `until`
+/// bleibt es bei dem, was bis dahin gefunden ist, die ersten Orte kommen zuerst dran.
+pub(crate) fn files(
+    roots: &[PathBuf],
+    until: Instant,
+    wanted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut left = MAX_ENTRIES;
     let mut seen = HashSet::new();
-    let mut open: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
+    let mut open: Vec<(PathBuf, usize)> = roots.iter().rev().map(|r| (r.clone(), 0)).collect();
     let mut found = Vec::new();
     while let Some((path, depth)) = open.pop() {
-        if left == 0 {
+        if left == 0 || Instant::now() >= until {
             break;
         }
         left -= 1;
@@ -27,7 +36,7 @@ pub(crate) fn files(roots: &[PathBuf], wanted: impl Fn(&Path) -> bool) -> Vec<Pa
             continue;
         };
         if meta.is_file() {
-            if wanted(&path) {
+            if depth == 0 || wanted(&path) {
                 found.push(path);
             }
         } else if meta.is_dir() && depth <= MAX_DEPTH {
@@ -47,8 +56,10 @@ const HEADER: usize = 48;
 
 /// Die `.vstpreset` Dateien unter `roots` für das Plugin mit der Kennung `id`.
 pub(crate) fn vst_presets(roots: &[PathBuf], id: &str) -> Vec<PathBuf> {
-    files(roots, |path| {
-        let named = path.extension().is_some_and(|e| e == "vstpreset");
+    files(roots, Instant::now() + SEARCH_TIME, |path| {
+        let named = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("vstpreset"));
         let mut head = [0u8; HEADER];
         let read = named && File::open(path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok());
         read && is_for(&head, id)
