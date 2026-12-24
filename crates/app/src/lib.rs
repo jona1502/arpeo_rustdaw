@@ -22,6 +22,8 @@ pub mod clip_sync;
 pub mod controller_file;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
+#[cfg(feature = "gui")]
+pub mod effect_presets;
 pub mod export;
 pub mod freeze;
 pub mod input_channels;

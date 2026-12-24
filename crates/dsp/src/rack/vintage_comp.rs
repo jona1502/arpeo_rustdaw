@@ -367,6 +367,10 @@ impl RackEffect for VintageComp {
     fn latency_samples(&self) -> usize {
         self.colour[0].latency()
     }
+
+    fn reduction_db(&self) -> Option<f32> {
+        Some(self.gain_reduction_db())
+    }
 }
 
 #[cfg(test)]

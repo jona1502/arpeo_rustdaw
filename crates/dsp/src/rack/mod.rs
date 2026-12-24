@@ -16,6 +16,8 @@ pub mod amp;
 pub mod auto_filter;
 /// Bass durch Obertoene auf kleinen Lautsprechern hoerbar machen.
 pub mod bass_enhancer;
+/// Atemgeraeusche zwischen den Worten einer Stimme senken.
+pub mod breath;
 /// Hochpass, Gate, EQ und Kompressor in einem.
 pub mod channel_strip;
 /// Waerme und Uebersprechen eines Mischpults.
@@ -34,6 +36,8 @@ pub mod hum_remover;
 pub mod imager;
 /// Leises anheben und Lautes senken mit zwei Reglern.
 pub mod level_lift;
+/// Equalizer ohne Phasendrehung.
+pub mod linear_eq;
 /// Lautheit mit fester Obergrenze.
 pub mod maximizer;
 /// Kompressor mit vier Baendern.
@@ -42,14 +46,22 @@ pub mod multiband;
 pub mod noise_fader;
 /// Sanfter EQ, der im selben Bereich zugleich hebt und senkt.
 pub mod passive_eq;
+/// Verzerrer nach Art von Bodenpedalen.
+pub mod pedal;
 /// Tonhoehe und Formanten verschieben.
 pub mod pitch_shifter;
 /// Hallplatte.
 pub mod plate;
 /// Vorverstaerker mit drei EQ Baendern nach Art der Konsolen aus den Siebzigern.
 pub mod preamp73;
+/// Fuenf Baender mit Obertoenen und Breite auffrischen.
+pub mod refresher;
 /// Haelt eine Stimme auf gleichem Pegel.
 pub mod rider;
+/// Raumhall durch Faltung mit berechneten Raeumen.
+pub mod room;
+/// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
+pub mod stereo_maker;
 /// Klang einer Bandmaschine.
 pub mod tape;
 /// Echo mit Bandklang.
@@ -181,6 +193,13 @@ pub trait RackEffect: Effect + Send {
     fn silent_gap_ms(&self) -> f32 {
         0.0
     }
+
+    /// Aktuelle Absenkung in dB als positive Zahl, nur fuer die Anzeige. `None`, wenn die Art
+    /// nichts absenkt. Laeuft im Audio Thread nach jedem Stueck. Bei mehreren Baendern zaehlt
+    /// das am staerksten gesenkte, Regler wie Ausgleich, Ausgang und Mix zaehlen nicht.
+    fn reduction_db(&self) -> Option<f32> {
+        None
+    }
 }
 
 macro_rules! kinds {
@@ -251,6 +270,12 @@ kinds! {
     AutoFilter = "Filter" in auto_filter,
     TapeEcho = "Bandecho" in tape_echo,
     Plate = "Plate" in plate,
+    LinearEq = "Lin EQ" in linear_eq,
+    Room = "Raum" in room,
+    StereoMaker = "Stereo M" in stereo_maker,
+    Pedal = "Pedal" in pedal,
+    Refresher = "Frische" in refresher,
+    Breath = "Atem" in breath,
 }
 
 impl RackKind {
@@ -317,6 +342,44 @@ mod tests {
             assert_eq!(kind.build(48_000.0).params(), kind.params(), "{kind:?}");
         }
         assert_eq!(RackKind::from_name("Fremd"), None);
+    }
+
+    #[test]
+    fn dynamic_effects_report_their_reduction_and_the_others_none() {
+        // Pegel des Rauschens: der Rauschminderer senkt nur leises, die anderen nur lautes.
+        let level = |kind| match kind {
+            RackKind::NoiseFader => Some(0.003),
+            RackKind::ChannelStrip
+            | RackKind::DynamicEq
+            | RackKind::VintageComp
+            | RackKind::VocalComp
+            | RackKind::Rider
+            | RackKind::Multiband
+            | RackKind::LevelLift
+            | RackKind::Maximizer => Some(0.9),
+            _ => None,
+        };
+        for &kind in RackKind::ALL {
+            let mut fx = kind.build(48_000.0);
+            let Some(level) = level(kind) else {
+                assert_eq!(fx.reduction_db(), None, "{kind:?}");
+                continue;
+            };
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} vor dem ersten Ton");
+            let mut most = 0.0f32;
+            for i in 0..400u32 {
+                let mut l: Vec<f32> = crate::testutil::noise(256, i * 7_919 + 1);
+                l.iter_mut().for_each(|v| *v *= level);
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                let db = fx.reduction_db().unwrap();
+                assert!((0.0..=100.0).contains(&db), "{kind:?}: {db}");
+                most = most.max(db);
+            }
+            assert!(most > 1.0, "{kind:?}: {most}");
+            fx.reset();
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} nach reset");
+        }
     }
 
     #[test]

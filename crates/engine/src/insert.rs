@@ -137,6 +137,7 @@ use crate::analysis::Probe;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::reduction::ReductionWriter;
 use std::ops::Range;
 
 use rustdaw_dsp::bitcrusher::Bitcrusher;
@@ -417,6 +418,19 @@ impl InsertFx {
         }
     }
 
+    /// Aktuelle Absenkung in dB als positive Zahl, `None` bei Arten, die nichts absenken.
+    pub fn reduction_db(&self) -> Option<f32> {
+        match self {
+            Self::Limiter(fx, _) => Some(fx.gain_reduction_db()),
+            Self::Compressor(fx) => Some(fx.gain_reduction_db()),
+            Self::Gate(fx) => Some(fx.gain_reduction_db()),
+            Self::DeEsser(fx) => Some(fx.gain_reduction_db()),
+            Self::Denoise(fx, _) => Some(fx.gain_reduction_db()),
+            Self::Rack(_, fx, _) => fx.reduction_db(),
+            _ => None,
+        }
+    }
+
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
             Self::Limiter(_, dry) | Self::Denoise(_, dry) => Some(dry),
@@ -689,6 +703,8 @@ pub struct InsertChain {
     primed: bool,
     /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
     probe: Option<Box<Probe>>,
+    /// Meldet die Absenkung der Plaetze, `None` ausserhalb einer Engine (ADR 0067).
+    reduction: Option<ReductionWriter>,
 }
 
 impl InsertChain {
@@ -716,7 +732,13 @@ impl InsertChain {
             },
             primed: false,
             probe: None,
+            reduction: None,
         }
+    }
+
+    /// Meldet ab jetzt die Absenkung der Plaetze an `writer`. Beim Bau der Engine.
+    pub(crate) fn report_reduction(&mut self, writer: Option<ReductionWriter>) {
+        self.reduction = writer;
     }
 
     /// Setzt die Analyse Sonde in diese Kette, nur ein Zeigertausch. Gibt eine schon sitzende
@@ -1046,6 +1068,7 @@ impl InsertChain {
             late_r,
             declick,
             probe,
+            reduction,
             ..
         } = self;
         for (index, s) in slots.iter_mut().enumerate() {
@@ -1150,6 +1173,12 @@ impl InsertChain {
             }
             if let Some(p) = probed {
                 p.write_post(left, right);
+            }
+            if !s.bypass
+                && let Some(writer) = reduction
+                && let Some(db) = fx.reduction_db()
+            {
+                writer.report(index, db);
             }
         }
         declick.process(left, right);

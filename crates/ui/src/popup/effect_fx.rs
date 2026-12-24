@@ -5,8 +5,9 @@
 //! Drehregler der Parametertabelle ([`crate::fx_params`]). Die Werte hält die [`FxValues`] der
 //! Fensterschicht, die Regler zeigen sie und melden Änderungen zurück. Schalter (Ping Pong,
 //! EQ Band an) sind Checkboxen und kleine Wahlen (Detektor, Kennlinie, Stimmen, Stufen)
-//! Segmentfelder, beide schreiben direkt in die Werte. Der Kompressor zeigt zusätzlich seine
-//! Kennlinie und einen Platzhalter für die Absenkung, die Sättigung ihre Kennlinie.
+//! Segmentfelder, beide schreiben direkt in die Werte. Kompressor und Sättigung zeigen
+//! zusätzlich ihre Kennlinie, alle Effekte mit Dynamik ihre Absenkung
+//! ([`crate::popup::gr_meter`], ADR 0067).
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla, IntoElement,
@@ -20,6 +21,7 @@ use crate::fx_values::{FxValues, eq_settings};
 use crate::midi_learn::ControlTarget;
 use crate::popup::effect_logic::Key;
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
+use crate::popup::gr_meter::GrMeter;
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::shell::midi_learn::with_midi_menu;
@@ -63,6 +65,8 @@ pub struct KnobSet {
     knobs: Vec<Option<Entity<Knob>>>,
     /// Beim EQ die Kurve mit Spektrum und Knoten (ADR 0050).
     pub(crate) plot: Option<Entity<EqPlot>>,
+    /// Die Absenkung bei Effekten mit Dynamik (ADR 0067).
+    pub(crate) meter: Option<Entity<GrMeter>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,11 +114,15 @@ impl KnobSet {
             ));
             plot
         });
+        let meter = kind
+            .reduction_range()
+            .map(|range| cx.new(|_| GrMeter::new(range, *theme)));
         Self {
             kind,
             theme: *theme,
             knobs,
             plot,
+            meter,
             _subscriptions: subscriptions,
         }
     }
@@ -130,6 +138,9 @@ impl KnobSet {
         }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_theme(*theme, cx));
+        }
+        if let Some(meter) = &self.meter {
+            meter.update(cx, |m, cx| m.set_theme(*theme, cx));
         }
     }
 
@@ -301,9 +312,9 @@ pub fn fx_body(
             |row, c| row.child(c),
         );
     let head = match kind {
-        FxKind::Compressor => Some(compressor_head(&current, theme)),
+        FxKind::Compressor => Some(compressor_head(&current, set.meter.as_ref(), theme)),
         FxKind::Saturation => Some(saturation_curve(&current, theme)),
-        _ => None,
+        _ => set.meter.as_ref().map(|m| m.clone().into_any_element()),
     };
     match head {
         Some(head) => div()
@@ -342,45 +353,20 @@ fn paint_line(window: &mut Window, points: impl IntoIterator<Item = (f32, f32)>,
     }
 }
 
-/// Kopf des Kompressorfensters: links die Kennlinie, rechts ein Platzhalter für die Absenkung.
-fn compressor_head(values: &[f32], theme: &Theme) -> AnyElement {
+/// Kopf des Kompressorfensters: links die Kennlinie, rechts die Absenkung.
+fn compressor_head(values: &[f32], meter: Option<&Entity<GrMeter>>, theme: &Theme) -> AnyElement {
     let value = |i: usize| values.get(i).copied().unwrap_or(0.0);
     let shape = CompShape {
         threshold_db: value(0),
         ratio: value(1),
         knee_db: value(2),
     };
-    let muted = Hsla::from(theme.text_muted);
-    let meter = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .gap(px(6.0))
-        .child(
-            div()
-                .text_size(px(FONT_SMALL))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(muted)
-                .child("Absenkung"),
-        )
-        .child(
-            div()
-                .h(px(12.0))
-                .rounded(px(POPUP_RADIUS / 3.0))
-                .bg(field_bg(theme)),
-        )
-        .child(
-            div()
-                .text_size(px(FONT_SMALL))
-                .text_color(muted)
-                .child("GR folgt mit dem Protokoll"),
-        );
     div()
         .flex()
         .flex_row()
         .gap(px(14.0))
         .child(comp_curve_view(shape, theme))
-        .child(meter)
+        .child(div().flex_1().children(meter.cloned()))
         .into_any_element()
 }
 

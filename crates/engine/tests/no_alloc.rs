@@ -1984,6 +1984,66 @@ fn the_analysis_tap_neither_allocates_nor_frees_while_moving_and_overflowing() {
     assert_eq!(allocs(), before);
 }
 
+#[test]
+fn reporting_the_reduction_neither_allocates_nor_frees() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertKind, InsertTarget};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let reader = engine.reductions();
+    let kinds = [
+        InsertKind::Compressor,
+        InsertKind::Limiter,
+        InsertKind::Gate,
+        InsertKind::DeEsser,
+        InsertKind::Denoise,
+        InsertKind::Rack(RackKind::Multiband),
+        InsertKind::Rack(RackKind::Maximizer),
+        InsertKind::Rack(RackKind::DynamicEq),
+    ];
+    let target = InsertTarget::Track(0);
+    for (slot, kind) in kinds.into_iter().enumerate() {
+        tx.send(Command::SetInsertKind {
+            target,
+            slot,
+            kind: Some(kind),
+        })
+        .unwrap();
+    }
+    for step in 0..16 {
+        tx.send(Command::SetStep {
+            track: 0,
+            step,
+            on: true,
+        })
+        .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    let mut most = 0.0f32;
+    for i in 0..300 {
+        if i % 20 == 0 {
+            tx.send(Command::SetInsertBypass {
+                target,
+                slot: i / 20 % kinds.len(),
+                bypass: i % 40 == 0,
+            })
+            .unwrap();
+        }
+        engine.render(&mut small);
+        engine.render(&mut large);
+        for slot in 0..kinds.len() {
+            most = most.max(reader.read(target, slot));
+        }
+    }
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+    assert!(most > 1.0, "{most}");
+}
+
 /// Plan mit `tracks` Spuren, je einem Bereich und einer Kette (Nummer = Index), ein Teil der
 /// Spuren in Busse an den letzten Plaetzen und mit Sends.
 fn full_mixer_plan(id: u32, tracks: usize) -> Box<rustdaw_engine::Plan> {

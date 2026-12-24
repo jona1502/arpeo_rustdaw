@@ -387,6 +387,22 @@ mod tests {
             }
         }
 
+        /// Eine Anzeige der Absenkung hat genau, wer eine meldet.
+        #[test]
+        fn effects_with_a_reduction_are_the_same_in_ui_and_engine() {
+            for effect in EFFECTS {
+                let ui = FxKind::from_name(effect.short).unwrap();
+                let fx =
+                    rustdaw_engine::InsertFx::new(kind_from_name(effect.short).unwrap(), 48_000.0);
+                assert_eq!(
+                    ui.reduction_range().is_some(),
+                    fx.reduction_db().is_some(),
+                    "{}",
+                    effect.short
+                );
+            }
+        }
+
         /// Beide Tabellen der Studio Effekte sagen dasselbe, auch was die Automation nicht sieht.
         #[test]
         fn studio_effects_have_the_same_knobs_in_both_tables() {
