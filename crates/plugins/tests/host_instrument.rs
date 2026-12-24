@@ -213,3 +213,14 @@ fn the_window_opens_ticks_and_closes() {
     assert_eq!(param(&mut control, TICKS), ticks, "Zeitgeber abgemeldet");
     control.close_gui().unwrap();
 }
+
+/// Der Zustand direkt nach einem gesetzten Regler enthält ihn schon, auch ohne laufende Blöcke.
+#[test]
+fn a_state_saved_right_after_a_change_contains_it() {
+    let (mut first, _audio) = start(SYNTH_ID, 64);
+    first.set_param(LEVEL, 0.125).unwrap();
+    let state = first.save_state().unwrap();
+    let (mut second, _audio) = start(SYNTH_ID, 64);
+    second.load_state(&state).unwrap();
+    assert_eq!(param(&mut second, LEVEL), 0.125);
+}
