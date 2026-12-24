@@ -138,13 +138,33 @@ impl Edit for LoadPresetEdit {
     }
 }
 
+/// Zeichen ohne eigenes Bild: Breite Null, Schreibrichtung, Füllzeichen, Varianten und Markierungen.
+/// Zwei Namen, die gleich aussehen, wären damit verschiedene Dateien, und Richtungszeichen
+/// vertauschen die Anzeige.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FFF0}'..='\u{FFFB}'
+        | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// Macht aus einer Eingabe einen Namen, der zugleich ein sicherer Dateiname ist: ohne
-/// Steuerzeichen, ohne `/`, `\` und andere Sonderzeichen von Dateisystemen (sie werden zu `-`),
+/// Steuerzeichen und unsichtbare Zeichen, ohne `/`, `\` und andere Sonderzeichen von Dateisystemen (sie werden zu `-`),
 /// ohne Punkt am Anfang, höchstens [`NAME_CHARS`] lang. `None`, wenn nichts übrig bleibt. Ein
 /// zweiter Durchlauf ändert nichts mehr.
 pub fn clean_name(input: &str) -> Option<String> {
     let mapped: String = input
         .chars()
+        .filter(|c| !is_invisible(*c))
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
             c if c.is_control() => ' ',
