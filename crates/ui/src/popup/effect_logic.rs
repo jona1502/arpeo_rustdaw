@@ -68,8 +68,10 @@ pub fn window_size(effect: &str) -> (f32, f32) {
 /// Was die Ansicht über den Effekt eines Platzes wissen muss.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectInfo {
-    /// Titel der Titelleiste, siehe [`effect_title`].
+    /// Titel samt Spur und Platz, siehe [`effect_title`].
     pub title: String,
+    /// Spur und Platz, in der Titelleiste blass hinter dem Namen, siehe [`effect_place`].
+    pub place: String,
     /// Name des Effekts, etwa "EQ".
     pub effect: String,
     /// Ob der Effekt umgangen wird.
@@ -81,11 +83,16 @@ pub struct EffectInfo {
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
 /// darüber hinaus steht "?".
 pub fn effect_title(track_name: &str, slot: usize, effect: &str) -> String {
+    format!("{} \u{b7} {effect}", effect_place(track_name, slot))
+}
+
+/// Spur und Platz: "Bass · Insert C".
+pub fn effect_place(track_name: &str, slot: usize) -> String {
     let letter = u8::try_from(slot)
         .ok()
         .filter(|&i| i < 10)
         .map_or('?', |i| char::from(b'A' + i));
-    format!("{track_name} \u{b7} Insert {letter} \u{b7} {effect}")
+    format!("{track_name} \u{b7} Insert {letter}")
 }
 
 /// Beschriftungen der Regler Attrappen für den Effekt `effect`. Unbekannte Effekte bekommen
@@ -138,6 +145,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     };
     Some(EffectInfo {
         title: effect_title(owner_name, key.1, name),
+        place: String::new(),
         effect: name.clone(),
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
@@ -327,6 +335,7 @@ mod tests {
         let p = project();
         let i = info(&p, A).expect("belegt");
         assert_eq!(i.title, "Bass \u{b7} Insert C \u{b7} EQ");
+        assert_eq!(i.place, "Bass \u{b7} Insert C");
         assert_eq!(i.effect, "EQ");
         assert!(!i.bypass);
         assert!(info(&p, B).expect("belegt").bypass);
