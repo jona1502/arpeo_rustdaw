@@ -13,7 +13,6 @@ const LIMIT_MS: f32 = 4.0;
 const OPEN: &[RackKind] = &[
     RackKind::Declick,
     RackKind::PitchShifter,
-    RackKind::LinearEq,
     RackKind::Breath,
 ];
 
