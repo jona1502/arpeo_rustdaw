@@ -253,12 +253,18 @@ fn row(
     t: &Theme,
     content: impl IntoElement,
 ) -> gpui::Div {
-    let mut text = div().flex().flex_col().w(px(LABEL_W)).flex_none().child(
-        div()
-            .text_size(px(FONT_LABEL))
-            .text_color(Hsla::from(t.text))
-            .child(label),
-    );
+    let mut text = div()
+        .debug_selector(|| format!("audio-label-{label}"))
+        .flex()
+        .flex_col()
+        .w(px(LABEL_W))
+        .flex_none()
+        .child(
+            div()
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(t.text))
+                .child(label),
+        );
     if let Some(hint) = hint {
         text = text.child(
             div()
@@ -272,7 +278,11 @@ fn row(
         .items_center()
         .min_h(px(DROPDOWN_H))
         .child(text)
-        .child(content)
+        .child(
+            div()
+                .debug_selector(|| format!("audio-field-{label}"))
+                .child(content),
+        )
 }
 
 /// Ein Knopf, aktiv mit Akzent oder gedämpft.
@@ -285,6 +295,7 @@ fn button(
 ) -> gpui::Stateful<gpui::Div> {
     let base = div()
         .id(id)
+        .debug_selector(|| id.into())
         .flex()
         .flex_none()
         .items_center()
@@ -404,6 +415,7 @@ impl Render for AudioSettings {
 
         let panel = div()
             .id("audio-settings")
+            .debug_selector(|| "audio-settings".into())
             .key_context("AudioSettings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -437,6 +449,7 @@ impl Render for AudioSettings {
                     .child(
                         div()
                             .id("audio-settings-close")
+                            .debug_selector(|| "audio-settings-close".into())
                             .w(px(20.0))
                             .h(px(20.0))
                             .cursor_pointer()
@@ -564,3 +577,7 @@ impl Render for AudioSettings {
             .child(panel)
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
