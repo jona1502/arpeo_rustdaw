@@ -27,3 +27,13 @@ Warum erst nach der Überblendung: der Schweif (64 Frames) liest noch vom alten 
 * Speicher: höchstens 250 ms stereo `f32` je Bereich in der Schleife (48 kHz: rund 96 KB). Jeder Planbau liest sie neu von der Platte (Steuerseite, Seitencache des Systems), nur für gestreamte Bereiche mit `loop_range`.
 * Ändern sich Schleife oder Clips, entsteht mit dem nächsten Plan ein neuer Kopf, solange läuft der alte Plan mit seinem.
 * Tests: Offline Renderings von Speicher und Strom sind nach der Überblendung bitgleich (`stream_playback`, `stream_source`), die Audio Thread Pfade (Vorab Sprung, Kopf, Wechsel, Plan Tausch) belegt `no_alloc` ohne Allokation und Freigabe.
+
+## Nachtrag: Clips verschieben während der Wiedergabe
+
+Wer einen langen (gestreamten) Clip während der Wiedergabe verschob, hörte nach dem Tausch rund 100 ms Stille, bis der Strom an der neuen Stelle war. Dazu brach der ausklingende alte Plan hart ab, weil sein Strom schon dem neuen gehörte.
+
+* **Köpfe an der Spielposition.** Der Song Stand nennt die ungefähre Spielposition (`SongSnapshot::playing`). Der Thread des Songs liest für jeden Strom, der neu oder verschoben ist und gleich klingt, bis zu 530 ms der Datei ab dort und legt sie als zweiten Kopf in die Zelle (`rustdaw_app::play_heads`). Der Audio Thread liest nichts Neues, der Übergang zum Strom ist derselbe wie beim Schleifen Kopf und Sample für Sample gleich.
+* **Grenzen.** Höchstens 16 Köpfe je Plan (rund 3 MB bei 48 kHz) und 40 ms Lesezeit, danach geht der Plan ohne weitere Köpfe hinaus. Ein Bereich gilt erst nach 200 ms an seiner Stelle als eingerichtet, so bringt auch ein übersprungener oder schnell folgender Plan den Kopf noch einmal mit.
+* **Alle Ströme an ihren Platz.** Jeder Tausch löst den Vorab Sprung aus. Ein Clip, der vor den Abspielkopf geschoben wird, beginnt damit pünktlich.
+* **Überblendung.** Beim Tausch liest der Strom die 64 Frames der Überblendung in feste Puffer, der alte und der neue Plan spielen sie beide. Speicher und Strom klingen damit auch während der Überblendung gleich.
+* **Loslassen.** Die Oberfläche meldet den neuen Stand sofort nach dem Edit, nicht erst im nächsten Takt.
