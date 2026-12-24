@@ -22,6 +22,8 @@
 //!   von Audio und MIDI Spuren, nur auf Bus Spuren, die es gibt (nie auf die Spur selbst). Alles
 //!   andere fällt weg. Ein stummer Send bleibt mit Pegel 0 im Plan, so ist Mute ein Live Wert.
 //!   Das Panorama des Sends ist in der Engine eine Balance (ADR 0046), ebenfalls ein Live Wert.
+//! * Der Klang des eingebauten Instruments (`Track::instrument`) geht als fertige Parameter mit
+//!   ([`plan_instrument`]) und ist ein Live Wert.
 //! * Automation Lanes (`Track::lanes`, `Project::master_lanes`) für Pegel, Pan, Mute, Sends,
 //!   Master und Insert Parameter werden zu `Plan::lanes`, siehe [`crate::plan_lanes`].
 //! * Quellen, die noch laden oder gescheitert sind, fehlen im Plan. Sobald der Lader eine neue
@@ -35,11 +37,14 @@
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
 use crate::clip_loader::Source;
+use rustdaw_dsp::synth_table::synth_params;
 use rustdaw_engine::{
-    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade,
-    TempoTable,
+    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanInstrument, PlanSend, PlanTrack,
+    RegionFade, TempoTable,
 };
-use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track, TrackKind};
+use rustdaw_model::{
+    AssetId, Clip, ClipContent, InstrumentKind, Note, PPQ, Project, Tick, Track, TrackKind,
+};
 
 /// Was der Plan Bauer über eine Audio Datei wissen muss, aus der `AssetTable` der Oberfläche.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +106,7 @@ pub fn build_plan(
             inserts: None,
             output: plan_output(project, t),
             sends: plan_sends(project, t),
+            instrument: plan_instrument(t),
         })
         .collect();
     // Automation Lanes für Pegel und Pan (ADR 0040), eigenes Modul.
@@ -236,6 +242,18 @@ fn region_fade(
         out_len: end.saturating_sub(out_start),
         out_from: out_start.saturating_sub(start),
         shape,
+    }
+}
+
+/// Klang des eingebauten Instruments (ADR 0077), `None` für die Vorgabe. Nur MIDI Spuren haben eines.
+pub fn plan_instrument(track: &Track) -> Option<PlanInstrument> {
+    let instrument = track.instrument.as_ref()?;
+    if track.kind != TrackKind::Midi {
+        return None;
+    }
+    match instrument.kind {
+        InstrumentKind::Synth => Some(PlanInstrument::Synth(synth_params(&instrument.values))),
+        InstrumentKind::Unknown => None,
     }
 }
 

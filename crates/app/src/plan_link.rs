@@ -449,6 +449,7 @@ fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
         PlanTrackValue::Gain(_) | PlanTrackValue::Pan(_) => {}
         PlanTrackValue::Mute(m) => track.mute = m,
         PlanTrackValue::Solo(solo) => track.solo = solo,
+        PlanTrackValue::Instrument(instrument) => track.instrument = instrument,
         PlanTrackValue::SendLevel(slot, l) if l.is_finite() => {
             if let Some(Some(s)) = track.sends.get_mut(slot) {
                 s.level = l;
