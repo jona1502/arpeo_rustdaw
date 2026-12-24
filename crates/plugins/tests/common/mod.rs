@@ -47,3 +47,77 @@ pub fn ramp(frames: usize) -> (Vec<f32>, Vec<f32>) {
     let right = (0..frames).map(|i| -(i as f32) / frames as f32).collect();
     (left, right)
 }
+
+/// Beschreibung der Plugins aus `examples/test_lv2.rs`.
+const LV2_TTL: &str = r#"
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix midi: <http://lv2plug.in/ns/ext/midi#> .
+@prefix time: <http://lv2plug.in/ns/ext/time#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+
+<urn:arpeo:test:gain> a lv2:Plugin , lv2:AmplifierPlugin ;
+  lv2:binary <test.so> ; doap:name "Test Gain" ;
+  doap:maintainer [ foaf:name "Arpeo" ] ;
+  lv2:minorVersion 2 ; lv2:microVersion 4 ;
+  lv2:requiredFeature urid:map ; ui:ui <urn:arpeo:test:gain#ui> ;
+  lv2:port
+  [ a lv2:AudioPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol "l" ; lv2:name "L" ] ,
+  [ a lv2:AudioPort , lv2:InputPort ; lv2:index 1 ; lv2:symbol "side" ; lv2:name "Side" ;
+    lv2:portProperty lv2:isSideChain ] ,
+  [ a lv2:AudioPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol "r" ; lv2:name "R" ] ,
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 3 ; lv2:symbol "ol" ; lv2:name "OL" ] ,
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 4 ; lv2:symbol "or" ; lv2:name "OR" ] ,
+  [ a lv2:ControlPort , lv2:InputPort ; lv2:index 5 ; lv2:symbol "gain" ; lv2:name "Gain" ;
+    lv2:default 1.0 ; lv2:minimum 0.0 ; lv2:maximum 4.0 ; units:unit units:db ] ,
+  [ a lv2:ControlPort , lv2:OutputPort ; lv2:index 6 ; lv2:symbol "lat" ; lv2:name "Latency" ;
+    lv2:portProperty lv2:reportsLatency ; lv2:designation lv2:latency ] ,
+  [ a atom:AtomPort , lv2:InputPort ; lv2:index 7 ; lv2:symbol "ctl" ; lv2:name "Control" ;
+    atom:bufferType atom:Sequence ; atom:supports time:Position ] ,
+  [ a lv2:ControlPort , lv2:InputPort ; lv2:index 8 ; lv2:symbol "ticks" ; lv2:name "Ticks" ;
+    lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 100000 ; lv2:portProperty lv2:integer ;
+    lv2:scalePoint [ <http://www.w3.org/2000/01/rdf-schema#label> "nie" ;
+      <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ] ] .
+
+<urn:arpeo:test:gain#ui> a ui:X11UI ; lv2:binary <test.so> ;
+  lv2:requiredFeature ui:parent , ui:idleInterface , ui:portMap .
+
+<urn:arpeo:test:synth> a lv2:Plugin , lv2:InstrumentPlugin ;
+  lv2:binary <test.so> ; doap:name "Test Synth" ;
+  lv2:requiredFeature urid:map ;
+  lv2:port
+  [ a atom:AtomPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol "midi" ; lv2:name "MIDI" ;
+    atom:bufferType atom:Sequence ; atom:supports midi:MidiEvent ;
+    lv2:designation lv2:control ] ,
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ; lv2:name "Out" ] .
+"#;
+
+pub const LV2_GAIN: &str = "urn:arpeo:test:gain";
+pub const LV2_SYNTH: &str = "urn:arpeo:test:synth";
+
+/// Das LV2 Bündel der Test Plugins, je Test Programm einmal geschrieben.
+pub fn lv2_bundle() -> PathBuf {
+    static BUNDLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let write = || {
+        let library = test_plugins().with_file_name("libtest_lv2.so");
+        let name = format!("lv2 bündel {}", std::process::id());
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let dir = dir.join("test.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.ttl"), LV2_TTL).unwrap();
+        let link = dir.join("test.so");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(library, link).unwrap();
+        dir
+    };
+    BUNDLE.get_or_init(write).clone()
+}
+
+pub fn start_lv2(id: &str, max_frames: u32) -> (PluginControl, PluginAudio) {
+    let config = HostConfig::new(lv2_bundle(), id, 48_000.0, max_frames);
+    spawn(&host(), &config).unwrap()
+}
