@@ -779,4 +779,9 @@ mod tests {
         fx.process(&mut l, &mut r);
         assert_eq!(fx.channels[0].rejected, 0.0);
     }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(Declick::new(SR)));
+    }
 }

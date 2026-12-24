@@ -587,4 +587,9 @@ mod tests {
         });
         assert!(max_step(&out) < 0.03, "{}", max_step(&out));
     }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(Plate::new(SR)));
+    }
 }

@@ -605,4 +605,14 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        // Kurze Zeit, damit beim Drehen schon Echos klingen.
+        crate::rack::imager::turn_every_knob(|| {
+            let mut fx = TapeEcho::new(SR);
+            fx.set_param(0, 20.0);
+            Box::new(fx)
+        });
+    }
 }
