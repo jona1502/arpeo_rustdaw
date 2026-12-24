@@ -30,7 +30,7 @@ impl Stamp {
             .collect()
     }
 
-    /// Deutscher Name für den Knopf.
+    /// Name für den Knopf.
     pub fn label(self) -> &'static str {
         match self {
             Stamp::Off => "Aus",
@@ -82,39 +82,39 @@ impl Stamp {
     }
 }
 
-/// Deutscher Name einer Akkordart für den Knopf.
+/// Name einer Akkordart für den Knopf.
 fn quality_label(quality: ChordQuality) -> &'static str {
     match quality {
-        ChordQuality::Major => "Dur",
-        ChordQuality::Minor => "Moll",
-        ChordQuality::Diminished => "Vermindert",
-        ChordQuality::Augmented => "Übermäßig",
+        ChordQuality::Major => "Major",
+        ChordQuality::Minor => "Minor",
+        ChordQuality::Diminished => "Diminished",
+        ChordQuality::Augmented => "Augmented",
         ChordQuality::Sus2 => "Sus2",
         ChordQuality::Sus4 => "Sus4",
         ChordQuality::Power => "Power 5",
         ChordQuality::Dominant7 => "Dominant7",
-        ChordQuality::Major7 => "Dur7",
-        ChordQuality::Minor7 => "Moll7",
-        ChordQuality::MinorMajor7 => "Moll Dur7",
-        ChordQuality::Diminished7 => "Vermindert7",
-        ChordQuality::HalfDiminished7 => "Halbvermindert7",
-        ChordQuality::Augmented7 => "Übermäßig7",
+        ChordQuality::Major7 => "Major7",
+        ChordQuality::Minor7 => "Minor7",
+        ChordQuality::MinorMajor7 => "Minor Major7",
+        ChordQuality::Diminished7 => "Diminished7",
+        ChordQuality::HalfDiminished7 => "Half Diminished7",
+        ChordQuality::Augmented7 => "Augmented7",
         ChordQuality::Dominant7Sus4 => "7sus4",
-        ChordQuality::Major6 => "Dur6",
-        ChordQuality::Minor6 => "Moll6",
+        ChordQuality::Major6 => "Major6",
+        ChordQuality::Minor6 => "Minor6",
         ChordQuality::Add9 => "add9",
-        ChordQuality::MinorAdd9 => "Moll add9",
+        ChordQuality::MinorAdd9 => "Minor add9",
         ChordQuality::SixNine => "6/9",
         ChordQuality::Dominant9 => "9",
-        ChordQuality::Major9 => "Dur9",
-        ChordQuality::Minor9 => "Moll9",
+        ChordQuality::Major9 => "Major9",
+        ChordQuality::Minor9 => "Minor9",
         ChordQuality::Dominant7Flat9 => "7b9",
         ChordQuality::Dominant7Sharp9 => "7#9",
         ChordQuality::Dominant11 => "11",
-        ChordQuality::Minor11 => "Moll11",
+        ChordQuality::Minor11 => "Minor11",
         ChordQuality::Dominant13 => "13",
-        ChordQuality::Major13 => "Dur13",
-        ChordQuality::Minor13 => "Moll13",
+        ChordQuality::Major13 => "Major13",
+        ChordQuality::Minor13 => "Minor13",
     }
 }
 

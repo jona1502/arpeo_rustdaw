@@ -1389,8 +1389,8 @@ mod tests {
     fn choices_that_do_not_fit_become_a_list_that_shows_its_labels() {
         assert_eq!(Field::of(&["An", "Aus"]), Field::Segments(70.0));
         assert_eq!(
-            Field::of(&["Chromatisch", "Dur", "Moll"]),
-            Field::List(121.0)
+            Field::of(&["Chromatic", "Major", "Minor"]),
+            Field::List(107.0)
         );
         for (name, kind, _) in plans() {
             for param in (0..kind.param_count()).filter_map(|i| kind.param(i)) {

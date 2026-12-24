@@ -238,13 +238,13 @@ fn snap_result_always_in_scale() {
 
 #[test]
 fn scale_names_and_flat_keys() {
-    assert_eq!(Scale::new(C, ScaleKind::Major).name(), "C Dur");
+    assert_eq!(Scale::new(C, ScaleKind::Major).name(), "C Major");
     assert_eq!(
         Scale::new(A, ScaleKind::NaturalMinor).name(),
-        "A Moll natürlich"
+        "A Natural Minor"
     );
-    assert_eq!(Scale::new(pc(10), ScaleKind::Major).name(), "Bb Dur");
-    assert_eq!(Scale::new(pc(6), ScaleKind::Major).name(), "F# Dur");
+    assert_eq!(Scale::new(pc(10), ScaleKind::Major).name(), "Bb Major");
+    assert_eq!(Scale::new(pc(6), ScaleKind::Major).name(), "F# Major");
     // D Moll hat ein B: Been.
     assert!(Scale::new(D, ScaleKind::NaturalMinor).prefers_flats());
     // E Dorisch gehört zu D Dur: Kreuze.
