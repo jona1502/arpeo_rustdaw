@@ -33,7 +33,7 @@ const BANDS: usize = 5;
 const WIDTH: usize = 5;
 const OUTPUT: usize = 6;
 
-/// Regler von [`Vital`], die Reihenfolge ist Teil der Projektdatei.
+/// Regler von [`Refresher`], die Reihenfolge ist Teil der Projektdatei.
 pub const PARAMS: [Param; 7] = [
     Param::percent("Bass", 0.25),
     Param::percent("Tiefmitten", 0.15),
@@ -269,7 +269,7 @@ struct Band {
 }
 
 /// Auffrischung in fuenf Baendern, siehe Moduldoku.
-pub struct Vital {
+pub struct Refresher {
     sr: f32,
     steps: Steps,
     knobs: Knobs<7>,
@@ -294,7 +294,7 @@ fn lift_db(db: f32) -> f32 {
     MAX_LIFT_DB * awake * (1.0 - loud * 2.0 / 3.0)
 }
 
-impl Vital {
+impl Refresher {
     /// Baut den Effekt, hier wird allokiert.
     #[must_use]
     pub fn new(sample_rate: f32) -> Self {
@@ -394,7 +394,7 @@ impl Vital {
     }
 }
 
-impl Effect for Vital {
+impl Effect for Refresher {
     fn reset(&mut self) {
         self.channels.iter_mut().for_each(Channel::reset);
         for band in &mut self.bands {
@@ -444,7 +444,7 @@ impl Effect for Vital {
     }
 }
 
-impl RackEffect for Vital {
+impl RackEffect for Refresher {
     fn params(&self) -> &'static [Param] {
         &PARAMS
     }
@@ -465,8 +465,8 @@ mod tests {
     use std::f32::consts::FRAC_1_SQRT_2;
 
     /// Alle Baender auf `amount`, Breite neutral.
-    fn vital(sr: f32, amount: f32) -> Vital {
-        let mut fx = Vital::new(sr);
+    fn refresher(sr: f32, amount: f32) -> Refresher {
+        let mut fx = Refresher::new(sr);
         (0..BANDS).for_each(|i| fx.set_param(i, amount));
         fx.set_param(WIDTH, 1.0);
         fx
@@ -474,24 +474,24 @@ mod tests {
 
     #[test]
     fn passes_the_rack_checks() {
-        checks::check(|sr| Box::new(Vital::new(sr)));
+        checks::check(|sr| Box::new(Refresher::new(sr)));
     }
 
     #[test]
     fn no_knob_clicks() {
-        checks::turn_every_knob(|| Box::new(Vital::new(SR)));
-        assert_no_clicks(|| vital(SR, 0.0));
+        checks::turn_every_knob(|| Box::new(Refresher::new(SR)));
+        assert_no_clicks(|| refresher(SR, 0.0));
     }
 
     #[test]
     fn reset_equals_a_new_instance() {
-        probe::check_reset(|| vital(SR, 0.8));
+        probe::check_reset(|| refresher(SR, 0.8));
     }
 
     #[test]
     fn neutral_returns_the_input_bit_for_bit_in_any_block() {
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
-            let mut fx = vital(sr, 0.0);
+            let mut fx = refresher(sr, 0.0);
             let (x, y) = (noise(6_000, 5), noise(6_000, 8));
             let (mut l, mut r) = (x.clone(), y.clone());
             let mut at = 0;
@@ -516,7 +516,7 @@ mod tests {
                 *v += 0.002 * (TAU * ((f * n as f32 / SR) % 1.0) + i as f32).sin();
             }
         }
-        let y = render(&mut vital(SR, 1.0), &x);
+        let y = render(&mut refresher(SR, 1.0), &x);
         let gains = hz.map(|f| gain_at(&x, &y, f));
         println!("{gains:.1?}");
         let (low, high) = gains
@@ -530,7 +530,7 @@ mod tests {
         for hz in [50.0, 250.0, 1_000.0, 3_500.0, 9_000.0] {
             let lift = |db| {
                 let x = tone(hz, db, 24_000);
-                tail_gain(&x, &render(&mut vital(SR, 1.0), &x))
+                tail_gain(&x, &render(&mut refresher(SR, 1.0), &x))
             };
             let (quiet, loud) = (lift(-45.0), lift(-6.0));
             println!("{hz}: {quiet:.1} dB leise, {loud:.1} dB laut");
@@ -539,7 +539,7 @@ mod tests {
         }
         // Grundrauschen bleibt unten.
         let x = scaled(&noise(24_000, 3), 3e-5);
-        assert!(tail_gain(&x, &render(&mut vital(SR, 1.0), &x)) < 1.0);
+        assert!(tail_gain(&x, &render(&mut refresher(SR, 1.0), &x)) < 1.0);
     }
 
     #[test]
@@ -547,7 +547,7 @@ mod tests {
         let centers = [50.0, 250.0, 1_000.0, 3_500.0, 12_000.0];
         for (i, own) in centers.into_iter().enumerate() {
             let lift = |hz| {
-                let mut fx = vital(SR, 0.0);
+                let mut fx = refresher(SR, 0.0);
                 fx.set_param(i, 1.0);
                 let x = tone(hz, -30.0, 19_200);
                 tail_gain(&x, &render(&mut fx, &x))
@@ -565,7 +565,7 @@ mod tests {
     fn knobs_add_harmonics_at_any_level() {
         for (i, hz) in [50.0, 250.0, 1_000.0, 3_500.0].into_iter().enumerate() {
             let harmonics = |amount, level| {
-                let mut fx = vital(SR, 0.0);
+                let mut fx = refresher(SR, 0.0);
                 fx.set_param(i, amount);
                 let out = render(&mut fx, &scaled(&sine(hz, 9_600), level));
                 [2.0, 3.0].map(|n| tone_db(&out, n * hz, hz))
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn harmonics_carry_no_copy_of_the_input_that_could_comb() {
         let x = noise(48_000, 4);
-        let mut fx = vital(SR, 1.0);
+        let mut fx = refresher(SR, 1.0);
         let made: Vec<f32> = x
             .iter()
             .map(|v| {
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn harmonics_do_not_alias() {
         for hz in [7_300.0, 9_700.0, 13_300.0] {
-            let out = render(&mut vital(SR, 1.0), &scaled(&sine(hz, 14_400), 0.25));
+            let out = render(&mut refresher(SR, 1.0), &scaled(&sine(hz, 14_400), 0.25));
             let worst = (1..180)
                 .map(|k| k as f32 * 100.0)
                 .filter(|f| f % hz != 0.0)
@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn width_keeps_the_mono_sum_and_leaves_the_bass_centered() {
         let run = |width, hz| {
-            let mut fx = vital(SR, 0.0);
+            let mut fx = refresher(SR, 0.0);
             fx.set_param(WIDTH, width);
             let mut l = scaled(&sine(hz, 9_600), 0.3);
             let mut r = scaled(&l, 0.4);
@@ -652,19 +652,19 @@ mod tests {
 
     #[test]
     fn the_default_is_fresh_but_not_much_louder() {
-        let change = default_level_change(&mut Vital::new(SR));
+        let change = default_level_change(&mut Refresher::new(SR));
         println!("{change:.1} dB");
         assert!((0.0..3.0).contains(&change), "{change}");
     }
 
     #[test]
     fn nothing_is_delayed() {
-        super::super::util::probe::assert_no_latency(&mut Vital::new(SR));
+        super::super::util::probe::assert_no_latency(&mut Refresher::new(SR));
     }
 
     #[test]
     #[ignore = "Messung, siehe probe::block_load"]
     fn block_load() {
-        probe::block_load(|sr| Box::new(Vital::new(sr)));
+        probe::block_load(|sr| Box::new(Refresher::new(sr)));
     }
 }

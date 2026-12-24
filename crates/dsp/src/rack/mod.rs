@@ -54,6 +54,8 @@ pub mod pitch_shifter;
 pub mod plate;
 /// Vorverstaerker mit drei EQ Baendern nach Art der Konsolen aus den Siebzigern.
 pub mod preamp73;
+/// Fuenf Baender mit Obertoenen und Breite auffrischen.
+pub mod refresher;
 /// Haelt eine Stimme auf gleichem Pegel.
 pub mod rider;
 /// Raumhall durch Faltung mit berechneten Raeumen.
@@ -72,8 +74,6 @@ pub mod tremolo;
 pub mod tuner;
 /// Kompressor mit den Kennlinien alter Studiogeraete.
 pub mod vintage_comp;
-/// Fuenf Baender mit Obertoenen und Breite auffrischen.
-pub mod vital;
 /// Kompressor fuer Stimmen mit einem Regler.
 pub mod vocal_comp;
 /// Stimme auf einen eingebauten Klang legen.
