@@ -17,15 +17,17 @@ use tree::{RowKind, TreeState, default_places, name_matches};
 use gpui::{
     App, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::assets::{Icon, icon};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_song_file};
 use crate::fxdrop::{self, FxDrag, FxSource};
 use crate::prefs::{MemoryPreferences, Preferences};
-use crate::song::inserts::EFFECTS;
-use crate::song::plugin_choice::{Choice, choice, choices};
+use crate::song::effect_folders::{Folders, Row as FxRow, RowId, RowKind as FxRowKind};
+use crate::song::effect_menu::chevron;
+use crate::song::plugin_choice::Choice;
 use crate::theme::Theme;
 use crate::widgets::floating::Floating;
 
@@ -120,6 +122,11 @@ pub fn folder_message(folders: usize, dropped: usize, ignored: usize) -> String 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusMessage(pub String);
 
+/// Ein Effekt soll in die gewählte Spur (Doppelklick oder Eingabe), Index in
+/// [`crate::song::plugin_choice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickEffect(pub usize);
+
 /// Kleines Vorschau Element, das beim Ziehen am Mauszeiger hängt.
 struct DragPreview {
     label: SharedString,
@@ -147,31 +154,54 @@ fn section_title(label: &'static str, t: Theme) -> impl IntoElement {
         .child(label)
 }
 
-/// Ob der Effekt zum Filtertext passt (klein geschrieben), leer passt auf alle.
-fn effect_matches(effect: &Choice, needle: &str) -> bool {
-    needle.is_empty()
-        || effect.short().to_lowercase().contains(needle)
-        || effect.detail().to_lowercase().contains(needle)
+/// Zeile für Ordner und Effekte, `depth` rückt sie ein.
+fn effect_line(id: String, depth: usize, selected: bool, t: Theme) -> gpui::Stateful<gpui::Div> {
+    let selector = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
+        .gap_1()
+        .pr_1()
+        .pl(px(INDENT * depth as f32))
+        .text_sm()
+        .map(|d| {
+            if selected {
+                d.bg(Hsla::from(t.accent))
+                    .text_color(Hsla::from(t.on_accent))
+            } else {
+                d.hover(|s| s.bg(Hsla::from(t.background)))
+            }
+        })
 }
 
-/// Ein ziehbarer Effekt oder ein Plugin: auf Spurkopf, Kanalzug, Master oder Insert Platz ablegen.
-fn effect_row(index: usize, effect: &Choice, t: Theme) -> impl IntoElement {
+/// Eine ziehbare Zeile für einen Effekt oder ein Plugin: auf Spurkopf, Kanalzug, Master oder
+/// Insert Platz ablegen.
+fn effect_row(
+    index: usize,
+    depth: usize,
+    effect: &Choice,
+    selected: bool,
+    t: Theme,
+) -> gpui::Stateful<gpui::Div> {
     let drag = FxDrag {
         source: FxSource::Kind(index),
         label: effect.short(),
     };
-    let row = div()
-        .id(("browser-effect", index))
-        .px_1()
-        .pl(px(INDENT))
-        .text_sm()
-        .truncate()
+    let muted = Hsla::from(if selected { t.on_accent } else { t.text_muted });
+    let row = effect_line(format!("browser-effect-{index}"), depth.max(1), selected, t)
         .cursor_grab()
-        .hover(|s| s.bg(Hsla::from(t.background)))
-        .child(match effect {
-            Choice::BuiltIn(_) => format!("{} ({})", effect.detail(), effect.short()),
-            Choice::Plugin(_) => format!("{} ({})", effect.short(), effect.detail()),
-        });
+        .child(div().flex_none().child(effect.short()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(muted)
+                .child(effect.detail()),
+        );
     fxdrop::drag_source(row, drag, t)
 }
 
@@ -232,6 +262,8 @@ pub struct Browser {
     filter: String,
     /// Markierte Zeile für die Tastatur.
     selected: Option<Selection>,
+    /// Ordner der Effekte. Ist hier etwas markiert, dann in `selected` nichts.
+    effects: Folders,
     scroll: ScrollHandle,
     /// Ob die markierte Zeile beim nächsten Zeichnen in den Blick gerollt wird.
     reveal: bool,
@@ -260,6 +292,7 @@ impl Browser {
             focus: None,
             filter: String::new(),
             selected: None,
+            effects: Folders::default(),
             scroll: ScrollHandle::new(),
             reveal: false,
             prefs: Rc::new(MemoryPreferences::default()),
@@ -411,6 +444,36 @@ impl Browser {
         if nav::position(&items, self.selected.as_ref()).is_none() {
             self.selected = None;
         }
+        if self.effects.position(&self.effect_rows()).is_none() {
+            self.effects.selected = None;
+        }
+    }
+
+    /// Die sichtbaren Zeilen der Effekte, dieselben wie im Menü eines Platzes.
+    fn effect_rows(&self) -> Vec<FxRow> {
+        self.effects.rows(true, &self.filter)
+    }
+
+    /// Pfeil hoch und runter: durch Dateien und Ordner und weiter in die Effekte darunter.
+    fn step(&mut self, items: &[Item], down: bool) {
+        let rows = self.effect_rows();
+        self.reveal = true;
+        let sel = self.selected.as_ref();
+        if self.effects.selected.is_some() || (sel.is_none() && !down) {
+            if !self.effects.step(&rows, down) && !down {
+                self.selected = nav::move_selection(items, None, -1);
+                if self.selected.is_some() {
+                    self.effects.selected = None;
+                }
+            }
+            return;
+        }
+        let next = nav::move_selection(items, sel, if down { 1 } else { -1 });
+        if down && next.as_ref() == sel && self.effects.step(&rows, true) {
+            self.selected = None;
+        } else if next.is_some() {
+            self.selected = next;
+        }
     }
 
     /// Führt einen Tastaturschritt aus.
@@ -446,10 +509,21 @@ impl Browser {
                 self.filter.pop();
                 self.drop_stale_selection();
             }
-            "up" | "down" => {
-                let delta = if k.key == "up" { -1 } else { 1 };
-                if let Some(next) = nav::move_selection(&items, sel, delta) {
-                    self.apply(Step::Select(next));
+            "up" | "down" => self.step(&items, k.key == "down"),
+            "right" if self.effects.selected.is_some() => {
+                let rows = self.effect_rows();
+                self.effects.enter_folder(&rows);
+                self.reveal = true;
+            }
+            "left" if self.effects.selected.is_some() => {
+                let rows = self.effect_rows();
+                self.effects.leave_folder(&rows);
+                self.reveal = true;
+            }
+            "enter" if self.effects.selected.is_some() => {
+                let rows = self.effect_rows();
+                if let Some(index) = self.effects.activate(&rows) {
+                    cx.emit(PickEffect(index));
                 }
             }
             "right" => self.apply(nav::key_right(&items, sel)),
@@ -499,6 +573,7 @@ impl Default for Browser {
 }
 
 impl gpui::EventEmitter<StatusMessage> for Browser {}
+impl gpui::EventEmitter<PickEffect> for Browser {}
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -563,6 +638,7 @@ impl Render for Browser {
                 cx.listener(move |this, _: &ClickEvent, window, cx| {
                     window.focus(&focus, cx);
                     this.selected = Some(sel.clone());
+                    this.effects.selected = None;
                     cx.notify();
                 })
             };
@@ -625,6 +701,7 @@ impl Render for Browser {
                                     placed: false,
                                     path: path.clone(),
                                 });
+                                this.effects.selected = None;
                                 // Ein fehlender Ordner lässt sich nicht aufklappen.
                                 if !missing {
                                     this.tree.toggle(&path);
@@ -663,23 +740,60 @@ impl Render for Browser {
                 }
             }
         }
-        let needle = self.filter.to_lowercase();
-        let effects: Vec<(usize, Choice)> = choices(true)
-            .into_iter()
-            .filter_map(|i| Some((i, choice(i)?)))
-            .filter(|(_, c)| effect_matches(c, &needle))
-            .collect();
+        let effects = self.effect_rows();
         let any_effect = !effects.is_empty();
-        let (built_in, plugins): (Vec<_>, Vec<_>) =
-            effects.into_iter().partition(|(i, _)| *i < EFFECTS.len());
-        for (title, group) in [("Effekte", built_in), ("Plugins", plugins)] {
-            if group.is_empty() {
-                continue;
+        if any_effect {
+            list = list.child(div().mt_2().child(section_title("Effekte", t)));
+            child += 1;
+        }
+        let marked = self.effects.position(&effects);
+        for (at, row) in effects.into_iter().enumerate() {
+            let selected = marked == Some(at);
+            if selected {
+                selected_child = Some(child + at);
             }
-            list = list.child(div().mt_2().child(section_title(title, t)));
-            for (i, effect) in &group {
-                list = list.child(effect_row(*i, effect, t));
-            }
+            let focus = focus.clone();
+            let line = match (row.id, row.kind) {
+                (RowId::Effect(index), FxRowKind::Effect(effect)) => effect_row(
+                    index, row.depth, &effect, selected, t,
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    window.focus(&focus, cx);
+                    this.selected = None;
+                    this.effects.selected = Some(RowId::Effect(index));
+                    if event.click_count() == 2 {
+                        cx.emit(PickEffect(index));
+                    }
+                    cx.notify();
+                })),
+                (RowId::Folder(key), FxRowKind::Folder { count, open }) => {
+                    let muted = Hsla::from(if selected { t.on_accent } else { t.text_muted });
+                    effect_line(
+                        format!("browser-folder-{}", row.label),
+                        row.depth,
+                        selected,
+                        t,
+                    )
+                    .cursor_pointer()
+                    .child(chevron(open, muted))
+                    .child(div().flex_1().min_w_0().truncate().child(row.label))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(count.to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&focus, cx);
+                        this.selected = None;
+                        this.effects.toggle(&key);
+                        cx.notify();
+                    }))
+                }
+                _ => continue,
+            };
+            list = list.child(line);
         }
         if filtering && !any_placed && !any_tree && !any_effect {
             list = list.child(
@@ -760,15 +874,6 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
-    }
-
-    #[test]
-    fn effect_filter_matches_short_and_long_names_without_case() {
-        let reverb = choice(4).expect("Hall");
-        assert!(effect_matches(&reverb, ""));
-        assert!(effect_matches(&reverb, "rev"));
-        assert!(effect_matches(&reverb, "hall"));
-        assert!(!effect_matches(&reverb, "kompr"));
     }
 
     #[test]

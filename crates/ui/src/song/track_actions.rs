@@ -3,7 +3,7 @@
 //! Die Rechnung steht in [`crate::song::track_keys`], die Seite (`SongPage`) setzt die Aktionen
 //! um. Die Kürzel gelten, solange der Fokus in der Spurliste oder der Zeitleiste liegt
 //! ([`NAV_CONTEXT`] sitzt auf der ganzen Seite). Ein Textfeld (Umbenennen, Farbauswahl, Eingabe
-//! in der Zeitleiste, Send Fenster) schaltet sie ab, dort bleiben die Tasten Text.
+//! in der Zeitleiste, Send Fenster, Auswahl der Effekte) schaltet sie ab, dort bleiben die Tasten Text.
 //!
 //! Gewählt sind Kürzel, die nicht mit den Clip Kürzeln der Zeitleiste kollidieren (S teilt, L, F,
 //! Z, Strg+D) und die Buchstaben frei lassen, die Marker oder anderes später brauchen: M, S und R
@@ -21,9 +21,10 @@ pub const NAV_CONTEXT: &str = "TrackNav";
 pub const LIST_CONTEXT: &str = "TrackList";
 
 /// Gilt auf der Seite, aber nicht in einem Textfeld oder Fenster darüber.
-const NAV_WHEN: &str = "TrackNav && !TrackRename && !ColorPicker && !ArrangeInput && !SendOverlay";
+const NAV_WHEN: &str =
+    "TrackNav && !TrackRename && !ColorPicker && !ArrangeInput && !SendOverlay && !EffectMenu";
 /// Gilt in der Spurliste, aber nicht in einem Textfeld.
-const LIST_WHEN: &str = "TrackList && !TrackRename && !ColorPicker && !SendOverlay";
+const LIST_WHEN: &str = "TrackList && !TrackRename && !ColorPicker && !SendOverlay && !EffectMenu";
 
 actions!(
     track_nav,

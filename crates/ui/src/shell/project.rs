@@ -247,7 +247,7 @@ impl Shell {
         true
     }
 
-    fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(super) fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.status = Some((text.into(), Instant::now()));
         cx.notify();
     }
