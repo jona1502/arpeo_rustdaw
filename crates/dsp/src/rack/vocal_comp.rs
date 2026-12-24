@@ -1,4 +1,154 @@
-//! Platzhalter.
+//! Kompressor fuer Stimmen mit einem Hauptregler.
+//!
+//! Kette: ein sanftes Gate (`Gate` als Expander mit hoechstens 18 dB Tiefe), dann der vorhandene
+//! `Compressor` mit Effektivwert, Hochpass im Detektor und selbsttaetiger Rueckstellung. Der
+//! Regler Staerke stellt Schwelle, Verhaeltnis und Ausgleich gemeinsam. Der Ausgleich ist genau
+//! die Absenkung, die eine Stimme mit ueblichem Pegel (Spitzen um -14 dB) bekommt: sie bleibt gleich
+//! laut, leisere Stellen kommen nach vorn und lautere treten zurueck.
+//!
+//! In den ersten Millisekunden eines lauten Einsatzes wirkt der Ausgleich schon, die Absenkung
+//! noch nicht. Ein Schutz haelt die Spitzen dort unter 0 dB. Die Latenz ist 0.
+
+use super::multiband::{Guard, Knobs, Steps, aim, compress_db, db_gain, linked_peak, valid_rate};
+use super::{Param, RackEffect, Unit};
+use crate::compressor::{Compressor, DetectorMode};
+use crate::effect::Effect;
+use crate::gate::Gate;
+use crate::sanitize::sanitize;
+use crate::smooth::Ramp;
+use std::slice::from_mut;
+
+const AMOUNT: usize = 0;
+const GATE: usize = 1;
+const OUTPUT: usize = 2;
+
+/// Pegel einer ueblichen Stimme, dort gleicht der Ausgleich genau aus.
+const NOMINAL_DB: f32 = -14.0;
+const KNEE_DB: f32 = 10.0;
+/// Schwelle bei Staerke 0 und 1.
+const THRESHOLD_DB: (f32, f32) = (-14.0, -40.0);
+/// Verhaeltnis bei Staerke 1.
+const MAX_RATIO: f32 = 6.0;
+/// Tiefe des Gates in dB.
+const GATE_RANGE_DB: f32 = 18.0;
+/// Ganz links ist das Gate aus.
+const GATE_OFF_DB: f32 = -80.0;
+
+/// Regler von [`VocalComp`].
+pub const PARAMS: [Param; 3] = [
+    Param::percent("Stärke", 0.4),
+    Param::linear("Gate", (GATE_OFF_DB, -20.0), -55.0, Unit::Db),
+    Param::linear("Output", (-12.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Stimm Kompressor mit einem Hauptregler.
+pub struct VocalComp {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<3>,
+    gate: Gate,
+    comp: Compressor,
+    guard: Guard,
+    output: Ramp,
+}
+
+impl VocalComp {
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        let mut gate = Gate::new(sr);
+        gate.set_ratio(2.0);
+        gate.set_attack_ms(4.0);
+        gate.set_hold_ms(80.0);
+        gate.set_release_ms(800.0);
+        gate.set_hysteresis_db(4.0);
+        gate.set_sidechain_hpf_hz(90.0);
+        let mut comp = Compressor::new(sr);
+        comp.set_detector(DetectorMode::Rms);
+        comp.set_knee_db(KNEE_DB);
+        comp.set_attack_ms(3.0);
+        comp.set_release_ms(120.0);
+        comp.set_auto_release(true);
+        comp.set_sidechain_hpf_hz(90.0);
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            gate,
+            comp,
+            guard: Guard::new(sr),
+            output: steps.ramp(1.0),
+        }
+    }
+
+    fn restart(&mut self, sr: f32) {
+        let mut next = Self::new(sr);
+        next.knobs.restart(&self.knobs);
+        *self = next;
+    }
+
+    fn step(&mut self) {
+        let (moved, jump) = self.knobs.advance();
+        if !moved {
+            return;
+        }
+        let amount = self.knobs.get(AMOUNT);
+        let threshold = THRESHOLD_DB.0 + (THRESHOLD_DB.1 - THRESHOLD_DB.0) * amount;
+        let ratio = 1.0 + (MAX_RATIO - 1.0) * amount;
+        self.comp.set_threshold_db(threshold);
+        self.comp.set_ratio(ratio);
+        let makeup = -compress_db(NOMINAL_DB - threshold, ratio, KNEE_DB);
+        self.comp.set_makeup_db(makeup);
+        let gate = self.knobs.get(GATE);
+        self.gate.set_threshold_db(gate);
+        // Auf den letzten 5 dB vor dem Anschlag blendet das Gate aus.
+        let depth = ((gate - GATE_OFF_DB) / 5.0).clamp(0.0, 1.0);
+        self.gate.set_range_db(GATE_RANGE_DB * depth);
+        aim(&mut self.output, db_gain(self.knobs.get(OUTPUT)), jump);
+        if jump {
+            self.comp.snap();
+            // Uebernimmt die neue Tiefe, das Gate startet sonst mit der alten.
+            self.gate.reset();
+        }
+    }
+}
+
+impl Effect for VocalComp {
+    fn reset(&mut self) {
+        self.restart(self.sr);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            self.restart(sr);
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let (mut x, mut y) = (sanitize(*l), sanitize(*r));
+            let peak = linked_peak(x, y);
+            self.gate.process(from_mut(&mut x), from_mut(&mut y));
+            self.comp.process(from_mut(&mut x), from_mut(&mut y));
+            let gain = self.guard.gain(peak, linked_peak(x, y)) * self.output.tick();
+            (*l, *r) = (sanitize(x * gain), sanitize(y * gain));
+        }
+    }
+}
+
+impl RackEffect for VocalComp {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
