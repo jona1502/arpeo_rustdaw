@@ -404,13 +404,13 @@ mod tests {
 
     /// Echte Spitze mit 16 facher Rate und einem laengeren Filter als im Effekt.
     fn true_peak(x: &[f32]) -> f32 {
-        const LEN: usize = 64;
+        const LEN: usize = 96;
         let mut top = peak(x);
         for phase in 1..16 {
             let taps: Vec<f32> = (0..LEN)
                 .map(|i| {
-                    let t = i as f64 - 31.0 - f64::from(phase) / 16.0;
-                    let w = (PI * t / 65.0).cos().powi(2);
+                    let t = i as f64 - 47.0 - f64::from(phase) / 16.0;
+                    let w = (PI * t / 97.0).cos().powi(2);
                     ((PI * t).sin() / (PI * t) * w) as f32
                 })
                 .collect();
