@@ -8,16 +8,16 @@ publish.workspace = true
 
 [dependencies]
 clack-host.workspace = true
-clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "params", "latency"] }
+clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "gui", "latency", "log", "note-ports", "params", "posix-fd", "render", "state", "tail", "thread-check", "timer"] }
 # fs und mm für den geteilten Speicher (memfd, mmap, Siegel), thread für futex und no_new_privs,
-# time für die Uhr, rand für unvorhersagbare Namen der privaten Scan Ordner
-rustix = { workspace = true, features = ["fs", "mm", "thread", "time", "rand"] }
+# event für poll und eventfd im Haupt Thread des Plugin Prozesses, time für die Uhr, rand für unvorhersagbare Namen der privaten Scan Ordner
+rustix = { workspace = true, features = ["fs", "mm", "thread", "time", "rand", "event"] }
 
 [dev-dependencies]
 # Nur für Tests: ein Plugin im selben Prozess, damit das Auslesen ohne installierte Plugins läuft
 clack-host = { workspace = true, features = ["clack-plugin"] }
 clack-plugin = "0.2.0"
-clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports", "params", "latency"] }
+clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports", "gui", "latency", "note-ports", "params", "state", "timer"] }
 
 # Test Plugins als echte `.clap` Bibliothek, damit die Tests den Host Prozess ohne installierte
 # Plugins prüfen. `cargo test` baut Beispiele mit, die Datei liegt dann unter
