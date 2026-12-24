@@ -25,7 +25,7 @@ pub(crate) fn params(index: u8) -> &'static [FxParam] {
 }
 
 /// Kurzname und Regler je Effekt.
-const RACK: [(&str, &[FxParam]); 28] = [
+const RACK: [(&str, &[FxParam]); 34] = [
     (
         "Pre 73",
         &[
@@ -995,6 +995,219 @@ const RACK: [(&str, &[FxParam]); 28] = [
                 "Mix",
                 KnobSpec::new(0.0, 1.0, 0.25, Mapping::Linear, Unit::Percent),
             ),
+        ],
+    ),
+    (
+        "Lin EQ",
+        &[
+            knob(
+                "Hochpass",
+                KnobSpec::new(20.0, 1000.0, 20.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Tiefpass",
+                KnobSpec::new(1000.0, 20000.0, 20000.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Tiefen",
+                KnobSpec::new(-15.0, 15.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Tiefen Freq",
+                KnobSpec::new(30.0, 500.0, 100.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Mitten 1",
+                KnobSpec::new(-15.0, 15.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Mitten 1 Fq",
+                KnobSpec::new(40.0, 1000.0, 250.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Mitten 1 Q",
+                KnobSpec::new(0.3, 8.0, 0.8, Mapping::Log, Unit::None),
+            ),
+            knob(
+                "Mitten 2",
+                KnobSpec::new(-15.0, 15.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Mitten 2 Fq",
+                KnobSpec::new(200.0, 5000.0, 1000.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Mitten 2 Q",
+                KnobSpec::new(0.3, 8.0, 0.8, Mapping::Log, Unit::None),
+            ),
+            knob(
+                "Mitten 3",
+                KnobSpec::new(-15.0, 15.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Mitten 3 Fq",
+                KnobSpec::new(1000.0, 16000.0, 4000.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Mitten 3 Q",
+                KnobSpec::new(0.3, 8.0, 0.8, Mapping::Log, Unit::None),
+            ),
+            knob(
+                "Höhen",
+                KnobSpec::new(-15.0, 15.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Höhen Freq",
+                KnobSpec::new(1500.0, 18000.0, 8000.0, Mapping::Log, Unit::Hz),
+            ),
+        ],
+    ),
+    (
+        "Raum",
+        &[
+            choice(
+                "Raum",
+                &["Kammer", "Studio", "Saal", "Kirche"],
+                &[0.0, 1.0, 2.0, 3.0],
+                1,
+            ),
+            knob(
+                "Größe",
+                KnobSpec::new(0.5, 1.5, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Länge",
+                KnobSpec::new(0.3, 1.5, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Vorverz.",
+                KnobSpec::new(0.0, 200.0, 0.0, Mapping::Linear, Unit::Ms),
+            ),
+            knob(
+                "Dämpfung",
+                KnobSpec::new(0.0, 1.0, 0.4, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Hochpass",
+                KnobSpec::new(20.0, 1000.0, 80.0, Mapping::Log, Unit::Hz),
+            ),
+            knob(
+                "Breite",
+                KnobSpec::new(0.0, 1.0, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Mix",
+                KnobSpec::new(0.0, 1.0, 0.25, Mapping::Linear, Unit::Percent),
+            ),
+        ],
+    ),
+    (
+        "Stereo M",
+        &[
+            knob(
+                "Breite",
+                KnobSpec::new(0.0, 1.0, 0.6, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Mono unter",
+                KnobSpec::new(20.0, 500.0, 120.0, Mapping::Log, Unit::Hz),
+            ),
+            choice(
+                "Charakter",
+                &["Weich", "Kamm", "Dicht"],
+                &[0.0, 1.0, 2.0],
+                0,
+            ),
+            knob(
+                "Ausgang",
+                KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+        ],
+    ),
+    (
+        "Pedal",
+        &[
+            choice(
+                "Art",
+                &["Overdrive", "Distortion", "Fuzz", "Boost"],
+                &[0.0, 1.0, 2.0, 3.0],
+                0,
+            ),
+            knob(
+                "Drive",
+                KnobSpec::new(0.0, 1.0, 0.4, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Ton",
+                KnobSpec::new(0.0, 1.0, 0.5, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Tiefen",
+                KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Mix",
+                KnobSpec::new(0.0, 1.0, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Ausgang",
+                KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+        ],
+    ),
+    (
+        "Frische",
+        &[
+            knob(
+                "Bass",
+                KnobSpec::new(0.0, 1.0, 0.25, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Tiefmitten",
+                KnobSpec::new(0.0, 1.0, 0.15, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Mitten",
+                KnobSpec::new(0.0, 1.0, 0.15, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Präsenz",
+                KnobSpec::new(0.0, 1.0, 0.25, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Luft",
+                KnobSpec::new(0.0, 1.0, 0.3, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Breite",
+                KnobSpec::new(0.0, 2.0, 1.1, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Ausgang",
+                KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+        ],
+    ),
+    (
+        "Atem",
+        &[
+            knob(
+                "Empfindl.",
+                KnobSpec::new(0.0, 1.0, 0.5, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Absenkung",
+                KnobSpec::new(0.0, 40.0, 14.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Fade",
+                KnobSpec::new(5.0, 100.0, 20.0, Mapping::Log, Unit::Ms),
+            ),
+            knob(
+                "Schutz",
+                KnobSpec::new(0.0, 1.0, 0.5, Mapping::Linear, Unit::Percent),
+            ),
+            toggle("Nur Atem", false),
         ],
     ),
 ];

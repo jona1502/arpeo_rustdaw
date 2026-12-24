@@ -263,6 +263,12 @@ kinds! {
     AutoFilter = "Filter" in auto_filter,
     TapeEcho = "Bandecho" in tape_echo,
     Plate = "Plate" in plate,
+    LinearEq = "Lin EQ" in linear_eq,
+    Room = "Raum" in room,
+    StereoMaker = "Stereo M" in stereo_maker,
+    Pedal = "Pedal" in pedal,
+    Refresher = "Frische" in refresher,
+    Breath = "Atem" in breath,
 }
 
 impl RackKind {
