@@ -898,6 +898,18 @@ mod tests {
     }
 
     #[test]
+    fn effects_with_more_than_six_knobs_have_a_simple_view() {
+        for (name, kind, plan) in plans() {
+            assert_eq!(plan.simple.is_some(), kind.param_count() > 6, "{name}");
+            if let Some(simple) = &plan.simple {
+                assert!(simple.size().1 < 400.0, "{name}");
+                // Sonst verdrängt der Umschalter den Namen aus der Titelleiste.
+                assert!(plan.width != Width::Small, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn without_a_list_the_mark_counts_every_hidden_knob() {
         use crate::fx_params::{choice, toggle};
         let look = Look {
@@ -912,6 +924,37 @@ mod tests {
         let simple = Plan::new(&look, &params, false).simple.unwrap();
         assert_eq!(simple.noted(&[1.0, 1.0, 1.0]), ["Tempo"]);
         assert!(simple.head && !simple.reduction);
+    }
+
+    #[test]
+    fn a_card_says_what_its_knobs_need_not_repeat() {
+        for (title, name, want) in [
+            ("Band 3", "3 Freq", "Freq"),
+            ("Mitten 1", "Mitten 1 Fq", "Freq"),
+            ("Mitten 1", "Mitten 1", "Gain"),
+            ("Tiefen", "Tiefen +", "Anheben"),
+            ("Höhen senken", "Höhen -", "Absenken"),
+            ("Ausgang", "Ausgang", "Ausgang"),
+            ("Ausgang", "Output", "Ausgang"),
+            ("Regler", "Tiefen Freq", "Tiefen Freq"),
+        ] {
+            assert_eq!(short_name(title, name), want, "{title} {name}");
+        }
+    }
+
+    #[test]
+    fn bands_have_a_card_each() {
+        let band = |n| (["Band 1", "Band 2", "Band 3", "Band 4"][n], 2);
+        assert_eq!(
+            titles("Dyn EQ"),
+            [
+                vec![band(0), band(1)],
+                vec![band(2), band(3)],
+                vec![("Zeit", 3), (OUTPUT, 1)],
+            ]
+        );
+        assert_eq!(titles("Multi 4")[0].len(), 4);
+        assert_eq!(titles("Kanal E")[0].len(), 4);
     }
 
     #[test]
