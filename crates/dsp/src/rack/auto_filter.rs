@@ -15,7 +15,7 @@ use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
 use crate::lfo::Lfo;
 use crate::sanitize::{flush_denormal, sanitize};
-use crate::smooth::{Ramp, coef, ramp_len};
+use crate::smooth::{Ramp, Smoothed, coef, ramp_len};
 use crate::svf::{FilterMode, Svf};
 
 /// Regler, die Reihenfolge ist Teil der Projektdatei.
@@ -36,6 +36,8 @@ const FADE_SECS: f32 = 0.01;
 /// Oktaven bei vollem LFO und voller Huellkurve.
 const LFO_OCTAVES: f32 = 3.0;
 const ENVELOPE_OCTAVES: f32 = 5.0;
+/// Zeitkonstante des Ausgleichs der Resonanz in Sekunden.
+const LEVEL_SECS: f32 = 0.005;
 /// Hoechste Resonanz des Filters, bleibt unter der Selbstschwingung.
 const MAX_RESONANCE: f32 = 0.85;
 /// Alle so viele Samples wandert die Grenzfrequenz.
@@ -47,6 +49,11 @@ const INPUT_LIMIT: f32 = 1_000.0;
 struct Pair {
     mode: FilterMode,
     filters: [Svf; 2],
+    /// Ausgleich der Resonanz vor dem Filter. Sein Ziel knickt bei Daempfung 1, das wuerde ein
+    /// steiles Filter anregen, deshalb folgt er traege.
+    level: Smoothed,
+    /// Der Ausgleich beginnt mit dem naechsten Sample direkt auf seinem Ziel.
+    fresh: bool,
 }
 
 impl Pair {
@@ -54,6 +61,8 @@ impl Pair {
         let mut pair = Self {
             mode,
             filters: [0, 1].map(|_| Svf::new(sr)),
+            level: Smoothed::new(1.0),
+            fresh: true,
         };
         pair.set_mode(mode);
         pair
@@ -71,17 +80,23 @@ impl Pair {
     }
 
     /// Filtert ein Sample je Kanal und gleicht die Resonanz aus.
-    fn tick(&mut self, input: [f32; 2], damping: f32) -> [f32; 2] {
-        let level = match self.mode {
+    fn tick(&mut self, input: [f32; 2], damping: f32, coef: f32) -> [f32; 2] {
+        let goal = match self.mode {
             FilterMode::BandPass => damping,
             FilterMode::LowPass | FilterMode::HighPass => damping.min(1.0).sqrt().sqrt(),
         };
+        // Beim Bandpass knickt nichts, und seine Spitze stimmt nur mit dem genauen Wert.
+        let jump = self.fresh || self.mode == FilterMode::BandPass;
+        self.level.set(goal, 0.0, f32::MAX, jump);
+        self.fresh = false;
+        let level = self.level.next(coef);
         let [l, r] = &mut self.filters;
         [l.process(input[0] * level), r.process(input[1] * level)]
     }
 
     fn reset(&mut self) {
         self.filters.iter_mut().for_each(Svf::reset);
+        self.fresh = true;
     }
 }
 
@@ -113,6 +128,7 @@ pub struct AutoFilter {
     envelope: f32,
     until_update: u32,
     damping: f32,
+    level_coef: f32,
     now: Pair,
     old: Pair,
     /// Anteil des neuen Filters beim Wechsel der Art.
@@ -142,6 +158,7 @@ impl AutoFilter {
             envelope: 0.0,
             until_update: 0,
             damping: 1.0,
+            level_coef: coef(LEVEL_SECS, sample_rate),
             now: pair.clone(),
             old: pair,
             fade: Ramp::new(1.0, ramp_len(FADE_SECS, sample_rate)),
@@ -252,6 +269,7 @@ impl Effect for AutoFilter {
                 self.release
             };
             self.envelope = flush_denormal(self.envelope + (peak - self.envelope) * k);
+            let moving = !self.resonance.is_settled();
             for ramp in [
                 &mut self.pitch,
                 &mut self.resonance,
@@ -262,16 +280,17 @@ impl Effect for AutoFilter {
             }
             self.lfo.set_rate_hz(self.rate.tick());
             let wave = self.lfo.next_sample();
-            if self.until_update == 0 {
+            // Bewegt sich die Resonanz, dann ohne Stufen: der Ausgleich steht vor dem Filter.
+            if self.until_update == 0 || moving {
                 self.until_update = UPDATE_EVERY;
                 self.tune(wave);
             }
             self.until_update -= 1;
 
-            let mut wet = self.now.tick(input, self.damping);
+            let mut wet = self.now.tick(input, self.damping, self.level_coef);
             if !self.fade.is_settled() {
                 let new = self.fade.tick();
-                let old = self.old.tick(input, self.damping);
+                let old = self.old.tick(input, self.damping, self.level_coef);
                 for (w, o) in wet.iter_mut().zip(old) {
                     *w = o + (*w - o) * new;
                 }
