@@ -37,7 +37,7 @@ pub enum FxKind {
     DeEsser,
     /// Rauschunterdrückung.
     Denoise,
-    /// Ein Studio Effekt, Index in [`crate::rack_fx::RACK`].
+    /// Ein Studio Effekt, Index in [`crate::rack_fx`].
     Rack(u8),
 }
 
