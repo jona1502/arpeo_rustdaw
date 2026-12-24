@@ -75,6 +75,9 @@ pub fn row(
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
+    let slider_w = slider_width(cols.track);
+    // Zu schmal für den Regler: der Wert ohne Einheit, sonst reicht es nicht für den Namen.
+    let unit = if slider_w.is_some() { " dB" } else { "" };
     let name = div()
         .flex()
         .items_center()
@@ -82,7 +85,8 @@ pub fn row(
         .child(
             div()
                 .debug_selector(|| "master-label".into())
-                .truncate()
+                .flex_none()
+                .whitespace_nowrap()
                 .text_size(px(FONT_TRACK))
                 .text_color(Hsla::from(t.text))
                 .child(MASTER_LABEL),
@@ -95,10 +99,9 @@ pub fn row(
                 .text_size(px(FONT_SMALL))
                 .text_color(Hsla::from(t.text_muted))
                 .whitespace_nowrap()
-                .child(format!("{} dB", format_db(state.db))),
+                .child(format!("{}{unit}", format_db(state.db))),
         );
-    let body = match slider_width(cols.track) {
-        // Zu schmal für den Regler: Name und Wert allein.
+    let body = match slider_w {
         None => div()
             .flex()
             .items_center()
