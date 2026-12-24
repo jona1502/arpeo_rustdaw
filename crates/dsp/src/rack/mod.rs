@@ -181,6 +181,13 @@ pub trait RackEffect: Effect + Send {
     fn silent_gap_ms(&self) -> f32 {
         0.0
     }
+
+    /// Aktuelle Absenkung in dB als positive Zahl, nur fuer die Anzeige. `None`, wenn die Art
+    /// nichts absenkt. Laeuft im Audio Thread nach jedem Stueck. Bei mehreren Baendern zaehlt
+    /// das am staerksten gesenkte, Regler wie Ausgleich, Ausgang und Mix zaehlen nicht.
+    fn reduction_db(&self) -> Option<f32> {
+        None
+    }
 }
 
 macro_rules! kinds {
@@ -317,6 +324,44 @@ mod tests {
             assert_eq!(kind.build(48_000.0).params(), kind.params(), "{kind:?}");
         }
         assert_eq!(RackKind::from_name("Fremd"), None);
+    }
+
+    #[test]
+    fn dynamic_effects_report_their_reduction_and_the_others_none() {
+        // Pegel des Rauschens: der Rauschminderer senkt nur leises, die anderen nur lautes.
+        let level = |kind| match kind {
+            RackKind::NoiseFader => Some(0.003),
+            RackKind::ChannelStrip
+            | RackKind::DynamicEq
+            | RackKind::VintageComp
+            | RackKind::VocalComp
+            | RackKind::Rider
+            | RackKind::Multiband
+            | RackKind::LevelLift
+            | RackKind::Maximizer => Some(0.9),
+            _ => None,
+        };
+        for &kind in RackKind::ALL {
+            let mut fx = kind.build(48_000.0);
+            let Some(level) = level(kind) else {
+                assert_eq!(fx.reduction_db(), None, "{kind:?}");
+                continue;
+            };
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} vor dem ersten Ton");
+            let mut most = 0.0f32;
+            for i in 0..400u32 {
+                let mut l: Vec<f32> = crate::testutil::noise(256, i * 7_919 + 1);
+                l.iter_mut().for_each(|v| *v *= level);
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                let db = fx.reduction_db().unwrap();
+                assert!((0.0..=100.0).contains(&db), "{kind:?}: {db}");
+                most = most.max(db);
+            }
+            assert!(most > 1.0, "{kind:?}: {most}");
+            fx.reset();
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} nach reset");
+        }
     }
 
     #[test]
