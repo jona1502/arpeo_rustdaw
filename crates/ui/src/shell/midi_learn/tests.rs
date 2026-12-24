@@ -68,7 +68,19 @@ fn learn(
     value: f32,
 ) {
     shell.update(cx, |s, cx| s.start_midi_learn(target, cx));
+    // Deutlich bewegt: von etwas daneben nach `value`.
+    let from = if value > 0.5 {
+        value - 0.1
+    } else {
+        value + 0.1
+    };
+    turn(shell, link, cx, control, from);
     turn(shell, link, cx, control, value);
+    assert!(!learning(shell, cx), "{control} nicht gelernt");
+}
+
+fn learning(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, _| s.midi_learn.learning.is_some())
 }
 
 fn frac(shell: &Entity<Shell>, cx: &mut VisualTestContext, target: ControlTarget) -> f32 {
@@ -477,4 +489,31 @@ fn no_jump_after_the_target_was_unreachable(cx: &mut TestAppContext) {
     shell.update(cx, |s, _| s.set_plugin_instances(plugin.clone()));
     turn(&shell, &link, cx, cc(7), 0.2);
     assert_eq!(*plugin.0.borrow(), [(700, 10.0)], "springt");
+}
+
+/// Ein zitternder Regler, auch ein schon zugewiesener, drängt sich beim Lernen nicht vor.
+#[gpui::test]
+fn learning_waits_for_a_clear_move(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    held_at_04(&shell, &link, cx);
+    shell.update(cx, |s, cx| s.start_midi_learn(PAN, cx));
+    let step = 1.0 / 127.0;
+    for i in 0..20 {
+        let shake = if i % 2 == 0 { step } else { -step };
+        link.turn(cc(7), 0.4 + shake);
+        link.turn(cc(2), 0.7 + shake);
+        tick(&shell, cx, Duration::ZERO);
+    }
+    assert!(learning(&shell, cx), "nur Zittern");
+    // Im selben Takt: der zitternde kommt zuerst, der bewegte zählt.
+    link.turn(cc(30), 0.2);
+    tick(&shell, cx, Duration::ZERO);
+    link.turn(cc(7), 0.4);
+    link.turn(cc(30), 0.3);
+    tick(&shell, cx, Duration::ZERO);
+    assert!(!learning(&shell, cx));
+    shell.read_with(cx, |s, _| {
+        assert_eq!(s.midi_learn.map.control_of(PAN), Some(cc(30)));
+        assert_eq!(s.midi_learn.map.control_of(VOLUME), Some(cc(7)));
+    });
 }

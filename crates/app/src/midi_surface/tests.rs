@@ -78,3 +78,17 @@ fn the_last_value_survives_two_threads() {
     last = s.take().last().map_or(last, |m| m.1);
     assert_eq!(last, 1.0);
 }
+
+#[test]
+fn the_controllers_come_in_the_order_they_were_moved() {
+    let s = ControlSurface::default();
+    s.claim(&[], true);
+    for (control, value) in [(cc(3, 90), 1), (cc(0, 7), 2), (cc(3, 90), 3), (cc(1, 1), 4)] {
+        s.offer(control, value);
+    }
+    let order = |s: &ControlSurface| s.take().iter().map(|m| m.0).collect::<Vec<_>>();
+    assert_eq!(order(&s), [cc(3, 90), cc(0, 7), cc(1, 1)]);
+    s.offer(cc(1, 1), 5);
+    s.offer(cc(3, 90), 5);
+    assert_eq!(order(&s), [cc(1, 1), cc(3, 90)], "je Abholen neu");
+}

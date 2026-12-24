@@ -5,6 +5,7 @@
 //! zusammen. Das Lernen, das Menü und das Weitergeben der Werte liegen in der Shell
 //! (`shell/midi_learn.rs`), die Datei schreibt die app.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rustdaw_model::{Project, TrackId};
@@ -201,6 +202,28 @@ impl MidiMap {
     /// Ob es keine Zuweisung gibt.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+/// Sucht beim Lernen den Controller, der gemeint ist.
+#[derive(Clone, Debug, Default)]
+pub struct Learn {
+    /// Wo jeder Controller stand, als das Lernen begann oder er sich zum ersten Mal meldete.
+    start: HashMap<MidiControl, f32>,
+}
+
+impl Learn {
+    /// `known` sind die Controller, deren Stellung schon bekannt ist.
+    pub fn new(known: impl IntoIterator<Item = (MidiControl, f32)>) -> Self {
+        Self {
+            start: known.into_iter().collect(),
+        }
+    }
+
+    /// Der gemeinte unter `moves` (in der Reihenfolge der Bewegung), `None`, solange keiner
+    /// deutlich bewegt wurde.
+    pub fn pick(&mut self, moves: &[ControlMove]) -> Option<ControlMove> {
+        moves.first().copied()
     }
 }
 

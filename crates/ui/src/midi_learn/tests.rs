@@ -191,3 +191,49 @@ fn each_movement_is_one_gesture_even_with_two_hands() {
     g.note(a, "Bass", -3.0, -2.0, t0);
     assert!(g.take_all().is_empty(), "am Ende wie am Anfang");
 }
+
+#[test]
+fn learning_takes_the_first_clear_move() {
+    let cc = |n| MidiControl::new(0, n).unwrap();
+    let at = |n, step: u8| ControlMove {
+        control: cc(n),
+        value: f32::from(step) / 127.0,
+    };
+    // CC 7 stand zuletzt bei 50.
+    let start = || Learn::new([(cc(7), 50.0 / 127.0)]);
+    let mut learn = start();
+    assert_eq!(learn.pick(&[at(7, 52), at(9, 80), at(9, 82)]), None);
+    assert_eq!(learn.pick(&[at(9, 83), at(7, 53)]), Some(at(9, 83)));
+    assert_eq!(start().pick(&[at(7, 47)]), Some(at(7, 47)), "Stand bekannt");
+    // Langsam geht auch: es zählt der Weg seit dem Anfang.
+    let mut learn = start();
+    assert_eq!(learn.pick(&[at(9, 10)]), None);
+    assert_eq!(learn.pick(&[at(9, 11)]), None);
+    assert_eq!(learn.pick(&[at(9, 12)]), None);
+    assert_eq!(learn.pick(&[at(9, 13)]), Some(at(9, 13)));
+}
+
+#[test]
+fn learning_takes_buttons_with_their_first_press() {
+    let control = MidiControl::new(0, 20).unwrap();
+    let press = ControlMove {
+        control,
+        value: 1.0,
+    };
+    assert_eq!(Learn::default().pick(&[press]), Some(press), "unbekannt");
+    // Eine Taste, die nur 127 sendet, stand schon dort.
+    let mut learn = Learn::new([(control, 1.0)]);
+    assert_eq!(learn.pick(&[press]), Some(press));
+    let mut learn = Learn::new([(control, 0.0)]);
+    assert_eq!(learn.pick(&[press]), Some(press));
+    // Ein Fader, der oben zittert, ist keine Taste.
+    let mut learn = Learn::new([(control, 1.0)]);
+    let below = ControlMove {
+        control,
+        value: 126.0 / 127.0,
+    };
+    for _ in 0..3 {
+        assert_eq!(learn.pick(&[below]), None);
+        assert_eq!(learn.pick(&[press]), None);
+    }
+}
