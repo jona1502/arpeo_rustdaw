@@ -67,9 +67,13 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
-    /// Pegel der letzten Zeit, faellt langsam.
+    /// Groesster Pegel der letzten [`RECENT_SECS`], danach faellt er schnell.
     recent: f32,
     recent_decay: f32,
+    recent_left: u32,
+    recent_samples: u32,
+    /// So lange gilt ein Anschlag, in Samples. Er oeffnet immer so schnell wie eingestellt.
+    hit_left: u32,
     /// So lange gilt ein Regler noch als gerade gedreht, in Samples.
     turned: u32,
     /// Die Absenkung geht wegen eines gedrehten Reglers zurueck, nicht wegen eines Anschlags.
@@ -80,6 +84,10 @@ pub struct Gate {
 
 /// So lange nach dem Drehen oeffnet das Gate fuer einen anliegenden Ton weich, in Sekunden.
 const TURNED_SECS: f32 = 0.05;
+/// Laenger als die halbe Schwingung eines tiefen Tons, sonst gaelte jede als Anschlag.
+const RECENT_SECS: f32 = 0.02;
+/// Um so viel lauter als eben ist ein Anschlag, 1 dB.
+const HIT: f32 = 1.12;
 /// Kuerzester Anstieg dabei in Millisekunden.
 const SOFT_ATTACK_MS: f32 = 20.0;
 
@@ -129,6 +137,9 @@ impl Gate {
             reduction_db: MAX_RANGE_DB,
             recent: 0.0,
             recent_decay: 0.0,
+            recent_left: 0,
+            recent_samples: 0,
+            hit_left: 0,
             turned: 0,
             soft: false,
             primed: false,
@@ -253,7 +264,8 @@ impl Gate {
         self.soft_step = MAX_RANGE_DB / (SOFT_ATTACK_MS * per_ms);
         self.release_step = MAX_RANGE_DB / (self.release_ms * per_ms);
         self.hold_samples = (self.hold_ms * per_ms).round() as u32;
-        self.recent_decay = (-1.0 / (TURNED_SECS * self.sr)).exp();
+        self.recent_decay = (-1.0 / (0.5 * RECENT_SECS * self.sr)).exp();
+        self.recent_samples = (RECENT_SECS * self.sr) as u32;
         self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
     }
 
@@ -277,9 +289,19 @@ impl Gate {
         let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
 
         self.turned = self.turned.saturating_sub(1);
-        if !self.open {
-            self.soft = self.turned > 0;
+        self.hit_left = self.hit_left.saturating_sub(1);
+        if self.env > self.recent * HIT {
+            self.hit_left = self.recent_samples;
         }
+        if self.env >= self.recent {
+            self.recent = self.env;
+            self.recent_left = self.recent_samples;
+        } else if self.recent_left > 0 {
+            self.recent_left -= 1;
+        } else {
+            self.recent = flush_denormal(self.recent * self.recent_decay);
+        }
+
         // Zustand offen/zu mit Hysterese und Haltezeit.
         if self.open {
             if level_db >= self.threshold_db - self.hysteresis_db {
@@ -291,12 +313,7 @@ impl Gate {
             }
         } else if level_db > self.threshold_db {
             self.open = true;
-            // War es eben schon so laut, oeffnet der Regler und kein Anschlag.
-            self.soft &= 20.0 * self.recent.max(MIN_LEVEL).log10() > self.threshold_db;
-            self.hold_left = self.hold_samples;
         }
-
-        self.recent = flush_denormal(self.env.max(self.recent * self.recent_decay));
 
         // Ziel der Absenkung (>= 0 dB) und Weg dorthin mit fester Steigung.
         let target = if self.open {
@@ -307,6 +324,14 @@ impl Gate {
             ((self.threshold_db - level_db) * (self.ratio - 1.0)).clamp(0.0, self.range_db)
         };
         self.primed = true;
+        // Weich, wenn der Regler oeffnet und kein Anschlag, dann bis zum Ende der Bewegung.
+        if self.hit_left > 0 {
+            self.soft = false;
+        } else if self.turned > 0 {
+            self.soft = true;
+        } else if self.reduction_db <= target {
+            self.soft = false;
+        }
         self.reduction_db = if target < self.reduction_db {
             let step = if self.soft {
                 self.attack_step.min(self.soft_step)
@@ -338,6 +363,8 @@ impl Effect for Gate {
         self.open = false;
         self.hold_left = 0;
         self.recent = 0.0;
+        self.recent_left = 0;
+        self.hit_left = 0;
         self.turned = 0;
         self.soft = false;
         self.primed = false;
