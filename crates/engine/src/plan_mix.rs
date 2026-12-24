@@ -1963,7 +1963,10 @@ fn push_param(
     (slot, param, kind): (u8, u8, InsertKind),
     value: f32,
 ) {
-    if *last == value || chain.kind(usize::from(slot)) != Some(kind) {
+    if *last == value
+        || chain.kind(usize::from(slot)) != Some(kind)
+        || chain.switches_latency(usize::from(slot), param)
+    {
         return;
     }
     if chain.set_param(usize::from(slot), param, value) {
