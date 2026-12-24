@@ -29,6 +29,8 @@ use crate::theme::{Theme, ThemeMode};
 const WINDOW_W: f32 = 540.0;
 /// Höchste Höhe des Inhalts, darüber scrollt er.
 const CONTENT_MAX_H: f32 = 460.0;
+/// Abstand zum oberen und unteren Rand des Hauptfensters, wenn der Platz knapp ist.
+const WINDOW_MARGIN: f32 = 12.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 28.0;
 /// Abstand, in dem das Fenster nach dem Ergebnis eines Plugin Scans fragt.
@@ -490,13 +492,9 @@ impl Render for SettingsWindow {
 
         let plugins = self.render_plugins(&t, cx);
 
-        let content = div()
-            .id("settings-content")
-            .debug_selector(|| "settings-content".into())
+        let rows = div()
             .flex()
             .flex_col()
-            .max_h(px(CONTENT_MAX_H))
-            .overflow_y_scroll()
             .child(section("Allgemein", &t))
             .child(theme_row)
             .child(
@@ -551,6 +549,16 @@ impl Render for SettingsWindow {
                 ),
             );
 
+        // Die Zeilen liegen in einer eigenen Spalte: direkt in der begrenzten Fläche würde Flex
+        // sie stauchen, statt dass die Fläche scrollt.
+        let content = div()
+            .id("settings-content")
+            .debug_selector(|| "settings-content".into())
+            .min_h_0()
+            .max_h(px(CONTENT_MAX_H))
+            .overflow_y_scroll()
+            .child(rows);
+
         let panel = div()
             .id("settings-window")
             .debug_selector(|| "settings-window".into())
@@ -562,6 +570,7 @@ impl Render for SettingsWindow {
             .flex_col()
             .gap(px(8.0))
             .w(px(WINDOW_W))
+            .max_h_full()
             .p(px(20.0))
             .rounded(px(POPUP_RADIUS))
             .border_1()
@@ -571,6 +580,7 @@ impl Render for SettingsWindow {
             .text_color(Hsla::from(t.text))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(FONT_POPUP_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .debug_selector(|| "settings-title".into())
@@ -578,7 +588,7 @@ impl Render for SettingsWindow {
             )
             .child(content)
             .child(
-                div().flex().justify_end().child(
+                div().flex().flex_none().justify_end().child(
                     chip("settings-close", "Schließen", true, &t)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
                 ),
@@ -590,6 +600,7 @@ impl Render for SettingsWindow {
             .top_0()
             .left_0()
             .size_full()
+            .py(px(WINDOW_MARGIN))
             .flex()
             .items_center()
             .justify_center()
