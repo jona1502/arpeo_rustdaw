@@ -119,9 +119,21 @@ impl Params {
             return;
         }
         for param in &self.list {
-            if param.stale.swap(false, Ordering::AcqRel) && !param.held.load(Ordering::Acquire) {
+            if param.held.load(Ordering::Acquire) {
+                // Kommt nach dem Loslassen dran.
+                if param.stale.load(Ordering::Acquire) {
+                    self.stale.store(true, Ordering::Release);
+                }
+            } else if param.stale.swap(false, Ordering::AcqRel) {
                 each(param.id, param.known());
             }
+        }
+    }
+
+    /// Mit dem Fenster ist auch jeder Griff daran weg.
+    pub(crate) fn release_all(&self) {
+        for param in &self.list {
+            param.held.store(false, Ordering::Release);
         }
     }
 }
@@ -129,6 +141,11 @@ impl Params {
 impl Param {
     pub(crate) fn known(&self) -> f64 {
         f64::from_bits(self.known.load(Ordering::Relaxed))
+    }
+
+    /// Die Bedienung ist auf dem Stand des Prozessors, ihr eigener Wert zählt also.
+    pub(crate) fn settled(&self) -> bool {
+        !self.stale.load(Ordering::Acquire) && !self.held.load(Ordering::Acquire)
     }
 
     /// Beide Seiten haben diesen Wert.

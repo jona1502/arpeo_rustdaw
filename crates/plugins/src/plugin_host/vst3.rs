@@ -5,15 +5,17 @@
 //! Bedienung ([`Params`]). Dreht jemand im Fenster, kommt der Wert über den Briefkasten in den
 //! nächsten Block.
 
+use std::collections::BTreeSet;
 use std::mem::zeroed;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicPtr;
 
 use ::vst3::Steinberg::Vst::{
-    AudioBusBuffers, BusDirection, BusDirections_, BusInfo, BusTypes_, Event, Event_::EventTypes_,
-    IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait,
-    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
-    IParameterChanges, MediaType, MediaTypes_, NoteOffEvent, NoteOnEvent, ParameterInfo,
+    AudioBusBuffers, BusDirection, BusDirections_, BusInfo, BusTypes_, ControllerNumbers_, Event,
+    Event_::EventTypes_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
+    IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
+    IEditControllerTrait, IEventList, IMidiMapping, IMidiMappingTrait, IParameterChanges,
+    MediaType, MediaTypes_, NoteOffEvent, NoteOnEvent, ParameterInfo,
     ParameterInfo_::ParameterFlags_, ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData,
     ProcessModes_, ProcessSetup, SpeakerArr, String128, SymbolicSampleSizes_, ViewType,
 };
@@ -50,6 +52,8 @@ struct Vst3 {
     context: ComWrapper<Context>,
     handler: ComWrapper<Handler>,
     params: Arc<Params>,
+    /// Parameter, die nur MIDI Regler entgegennehmen, nach Kennung sortiert.
+    midi: Vec<u32>,
     ports: Ports,
     notes: bool,
     has_view: bool,
@@ -135,6 +139,8 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         let params = Arc::new(read_params(&controller));
         let _ = handler.params.set(params.clone());
 
+        let midi = midi_params(&controller);
+
         let ports = read_ports(&component, &audio_side)?;
         let single = SymbolicSampleSizes_::kSample32 as i32;
         if audio_side.canProcessSampleSize(single) != kResultTrue {
@@ -154,6 +160,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             context,
             handler,
             params,
+            midi,
             ports,
             notes,
             has_view: false,
@@ -224,6 +231,42 @@ unsafe fn param_infos(controller: &ComPtr<IEditController>) -> Vec<ParameterInfo
         };
         (0..count).filter_map(read).collect()
     }
+}
+
+/// Parameter, die für das Plugin nur MIDI Regler sind. VST3 kennt keine Regler als Ereignis, manche
+/// Baukästen legen dafür je Kanal 130 Parameter an. Was sich automatisieren lässt, ist ein echter
+/// Parameter.
+///
+/// # Safety
+///
+/// Wie [`param_infos`].
+unsafe fn midi_params(controller: &ComPtr<IEditController>) -> Vec<u32> {
+    let Some(mapping) = controller.cast::<IMidiMapping>() else {
+        return Vec::new();
+    };
+    let mut mapped = BTreeSet::new();
+    for channel in 0..16 {
+        for number in 0..ControllerNumbers_::kCountCtrlNumber as i16 {
+            let mut id = 0;
+            // SAFETY: Vertrag der Funktion.
+            let found = unsafe { mapping.getMidiControllerAssignment(0, channel, number, &mut id) };
+            if found == kResultOk {
+                mapped.insert(id);
+            }
+        }
+    }
+    // SAFETY: Vertrag der Funktion.
+    let infos = unsafe { param_infos(controller) };
+    for info in infos {
+        if has(&info, ParameterFlags_::kCanAutomate) {
+            mapped.remove(&info.id);
+        }
+    }
+    mapped.into_iter().collect()
+}
+
+fn finite(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
 }
 
 fn has(info: &ParameterInfo, flags: i32) -> bool {
@@ -400,7 +443,9 @@ impl Vst3 {
         for param in self.params.iter().filter(|p| !p.read_only) {
             // SAFETY: Siehe oben.
             let value = unsafe { self.controller.getParamNormalized(param.id) };
-            if value.is_finite() && (value - param.known()).abs() > 1e-9 {
+            let differs = value.is_finite() && (value - param.known()).abs() > 1e-9;
+            // Erst nach dem Lesen fragen: kam gerade Automation, ist der Wert nur veraltet.
+            if differs && param.settled() {
                 param.settle(value);
                 set(mailbox, param.id, value * param.max);
             }
@@ -459,8 +504,7 @@ impl Instance for Vst3 {
             };
             // SAFETY: Haupt Thread, `text` nimmt den Text samt NUL auf.
             let (value, mut text) = unsafe {
-                let value = self.controller.getParamNormalized(info.id);
-                let value = if value.is_finite() { value } else { 0.0 };
+                let value = finite(self.controller.getParamNormalized(info.id));
                 let mut text: String128 = zeroed();
                 let shown = self
                     .controller
@@ -480,10 +524,10 @@ impl Instance for Vst3 {
                 name: wide_text(&info.title),
                 min: 0.0,
                 max: param.max,
-                default: info.defaultNormalizedValue.clamp(0.0, 1.0) * param.max,
+                default: finite(info.defaultNormalizedValue).clamp(0.0, 1.0) * param.max,
                 value: value.clamp(0.0, 1.0) * param.max,
                 stepped: info.stepCount > 0,
-                hidden: has(&info, hidden),
+                hidden: has(&info, hidden) || self.midi.binary_search(&info.id).is_ok(),
                 automatable: has(&info, ParameterFlags_::kCanAutomate) && !param.read_only,
                 text,
             });
@@ -564,13 +608,12 @@ impl Instance for Vst3 {
         if !self.handler.reactivate.swap(false, Ordering::AcqRel) {
             return;
         }
-        // Manche melden bei jedem Aktivieren eine neue Latenz, auch wenn sie gleich blieb.
-        // SAFETY: Haupt Thread, das Plugin ist aktiv.
-        if unsafe { self.audio_side.getLatencySamples() } == self.latency {
-            return;
-        }
+        // Die neue Latenz steht erst nach dem Aktivieren fest, also immer neu starten.
         self.stop_audio(link);
-        let restarted = self.activate().and_then(|()| self.start_audio(link));
+        let activated = self.activate();
+        // Manche melden bei jedem Aktivieren eine neue Latenz, das liefe sonst im Kreis.
+        self.handler.reactivate.store(false, Ordering::Release);
+        let restarted = activated.and_then(|()| self.start_audio(link));
         exit_unless_restarted(restarted);
     }
 
@@ -644,6 +687,7 @@ impl Instance for Vst3 {
                 open.view.setFrame(std::ptr::null_mut());
                 open.view.removed();
             }
+            self.params.release_all();
             self.core.signals.changed.store(true, Ordering::Release);
         }
         self.core.window = None;
