@@ -1327,7 +1327,7 @@ impl InsertChain {
                         *l *= g;
                         *r *= g;
                     }
-                } else if fx.has_buffers() {
+                } else {
                     // Eine Leitung im Effekt gaebe einen harten Anfang des Eingangs erst nach ihrer
                     // Zeit wieder, wenn die Blende laengst vorbei ist. Der Eingang eilt der Blende
                     // voraus, damit der Pegel dabei kaum sinkt.
