@@ -29,6 +29,24 @@ const TUNE: [(i32, f64, Lead); 14] = [
     (0, 0.7, Lead::Legato),
 ];
 
+/// Eine andere Melodie, nach der nichts eingestellt ist: kleine und weite Schritte, drei schnelle
+/// Noten, viel Gebundenes.
+const OTHER: [(i32, f64, Lead); 13] = [
+    (7, 0.45, Lead::Stop),
+    (5, 0.3, Lead::Legato),
+    (3, 0.3, Lead::Legato),
+    (0, 0.55, Lead::Breath),
+    (8, 0.4, Lead::Legato),
+    (7, 0.18, Lead::Legato),
+    (5, 0.18, Lead::Legato),
+    (3, 0.35, Lead::Legato),
+    (10, 0.5, Lead::Hiss),
+    (8, 0.25, Lead::Hiss),
+    (12, 0.6, Lead::Legato),
+    (3, 0.35, Lead::Stop),
+    (5, 0.8, Lead::Breath),
+];
+
 /// Wie gesungen wird.
 #[derive(Clone, Copy, Debug)]
 pub enum Miss {
@@ -41,10 +59,21 @@ pub enum Miss {
 /// Singt die Melodie um `root` falsch. Dazu die Noten, die `early` Sekunden spaeter beginnen als
 /// der Gesang.
 fn take(root: i32, miss: Miss, early: f64, style: Style, seed: u32) -> (Vec<f32>, Vec<Written>) {
+    take_of(&TUNE, root, miss, early, style, seed)
+}
+
+fn take_of(
+    tune: &[(i32, f64, Lead)],
+    root: i32,
+    miss: Miss,
+    early: f64,
+    style: Style,
+    seed: u32,
+) -> (Vec<f32>, Vec<Written>) {
     let mut side = seed;
     let mut at = 2_400;
     let mut written = Vec::new();
-    let sung: Vec<Note> = TUNE
+    let sung: Vec<Note> = tune
         .iter()
         .enumerate()
         .map(|(i, &(up, secs, lead))| {
@@ -520,96 +549,89 @@ fn melody_colour() {
     }
 }
 
+/// "Natuerlich" kommt bei bekannter Note fast so schnell an wie "Hart", auch wer zu frueh oder zu
+/// spaet ist. Gebundene Toene fallen nicht auf die alte Note zurueck.
 #[test]
-#[ignore = "Diagnose"]
-fn zz_loss() {
+fn natural_reaches_the_note_of_the_melody_in_time() {
+    for early in [0.0, 0.1, -0.1] {
+        let all = [41, 53].map(|r| score(false, false, true, Miss::Cents(150.0), early, r));
+        let right = (all[0].right + all[1].right) / 2.0;
+        println!("{early:+} s: {right:.1} %");
+        assert!(right > 95.0, "{early}: {right:.1} %");
+        assert!(all.iter().all(|s| s.clicks == 0));
+    }
+}
+
+/// Das Vibrato der Stimme bleibt neben der Melodie so gross wie auf ihr.
+#[test]
+fn vibrato_survives_the_melody() {
+    let x = voice(SR, 2.0, |t| {
+        note_hz(52.0 + 0.3 * (std::f64::consts::TAU * 5.5 * t).sin())
+    });
+    let swing = |fx: &mut Tuner| {
+        let y = play(fx, &x, &steps(&[(0, x.len(), 55)]));
+        let held = &pitches(&y)[800..1_800];
+        let (low, high) = (held.iter()).fold((f32::MAX, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+        high - low
+    };
+    let (with, without) = (
+        swing(&mut build(false, false, true)),
+        swing(&mut build(false, false, false)),
+    );
+    println!("Ausschlag {with:.2} statt {without:.2} Halbtoene");
+    assert!(with > 0.9 * without && without > 0.3);
+}
+
+/// Stimmen, Melodie und Lagen, nach denen nichts eingestellt ist, getrennt nach Fall. Dazu, was
+/// der Pruefer von einer Stimme haelt, die von sich aus richtig singt.
+#[test]
+#[ignore = "Messung"]
+fn fresh_voices_table() {
+    let miss = Miss::Cents(150.0);
+    let all = [
+        (0.0, Miss::Cents(0.0)),
+        (0.0, Miss::Cents(80.0)),
+        (0.0, miss),
+        (0.0, Miss::Cents(300.0)),
+        (0.0, Miss::Flat(0.1)),
+        (0.1, miss),
+        (-0.1, miss),
+        (-0.15, miss),
+    ];
+    let roots = [43, 50, 55, 62];
+    let voices = cases().map(|(name, style)| (name, Style { off: 0.0, ..style }));
+    let sung = |root: i32, miss, early, style, turn: u32| {
+        take_of(&OTHER, root, miss, early, style, 991 * root as u32 + turn)
+    };
+    for (name, style) in voices {
+        let right = roots.map(|root| {
+            let (x, w) = sung(root, Miss::Cents(0.0), 0.0, style, 0);
+            judge(&x, &x, &w, 0.0).right
+        });
+        println!(
+            "von sich aus richtig, {name}: {:.1} %",
+            right.iter().sum::<f64>() / 4.0
+        );
+    }
     for (hard, live) in [(false, false), (false, true), (true, false), (true, true)] {
-        for (early, miss) in [
-            (0.0, Miss::Cents(0.0)),
-            (0.0, Miss::Cents(150.0)),
-            (0.0, Miss::Flat(0.1)),
-            (0.1, Miss::Cents(150.0)),
-            (-0.1, Miss::Cents(150.0)),
-            (-0.15, Miss::Cents(150.0)),
-        ] {
-            let mut b = [0usize; 7];
-            for root in [41, 48, 53, 60] {
-                let (x, w) = take(root, miss, early, real(), root as u32 * 7 + 3);
-                let y = play(&mut build(hard, live, true), &x, &steps(&w));
-                let (h, s) = (pitches(&y), pitches(&x));
-                let sh = -(early * 1e3) as isize;
-                let sang = |w: &Written| {
-                    (w.0 / 48).saturating_add_signed(sh)
-                        ..((w.1 / 48).min(h.len()))
-                            .saturating_add_signed(sh)
-                            .min(h.len())
-                };
-                for ms in (0..h.len()).filter(|&m| s[m] > 0.0) {
-                    let ons: Vec<_> = w
-                        .iter()
-                        .filter(|w| (w.0 / 48..w.1 / 48).contains(&ms) || sang(w).contains(&ms))
-                        .collect();
-                    if ons.is_empty() {
-                        continue;
-                    }
-                    b[0] += 1;
-                    let ok = ons.iter().any(|w| {
-                        let o = h[ms] - w.2 as f32;
-                        h[ms] > 0.0 && (o - 12.0 * (o / 12.0).round()).abs() < 0.5
-                    });
-                    if ok {
-                        continue;
-                    }
-                    let start = w.iter().map(sang).filter(|r| r.contains(&ms)).next();
-                    let i = w.iter().position(|w| sang(w).contains(&ms));
-                    let k = if h[ms] == 0.0 {
-                        1
-                    } else if let (Some(r), Some(i)) = (start, i) {
-                        let leg = TUNE[i].2;
-                        if ms - r.start < 70 {
-                            if matches!(leg, Lead::Legato) { 2 } else { 3 }
-                        } else if r.end - ms < 40 {
-                            4
-                        } else {
-                            5
-                        }
-                    } else {
-                        6
-                    };
-                    b[k] += 1;
+        for (name, style) in voices {
+            let mut line = format!("Hart {hard}, Live {live}, {name}:");
+            let mut found = 0;
+            let mut moves = 100.0f64;
+            for (early, miss) in all {
+                let scores = roots.map(|root| {
+                    let (x, w) = sung(root, miss, early, style, 1);
+                    let y = play(&mut build(hard, live, true), &x, &steps(&w));
+                    judge(&y, &x, &w, early)
+                });
+                line += &format!(" {:.1}", scores.iter().map(|s| s.right).sum::<f64>() / 4.0);
+                found += scores.iter().map(|s| s.clicks).sum::<usize>();
+                if early == 0.0 {
+                    moves = scores.iter().fold(moves, |m, s| m.min(s.moves));
                 }
             }
-            let p = |i: usize| 100.0 * b[i] as f64 / b[0] as f64;
-            println!(
-                "H{hard} L{live} {early:+.2} {miss:?}: richtig {:.1} | stumm {:.1} gebunden {:.1} einsatz {:.1} ende {:.1} mitte {:.1} daneben {:.1}",
-                100.0 - (1..7).map(p).sum::<f64>(),
-                p(1),
-                p(2),
-                p(3),
-                p(4),
-                p(5),
-                p(6)
-            );
+            println!("{line} | Schritte ab {moves:.0} % Knackser {found}");
         }
-    }
-    for (name, st) in [
-        ("echt", real()),
-        (
-            "ohne Schleifen",
-            Style {
-                scoop: 0.0,
-                ..real()
-            },
-        ),
-    ] {
-        let m: Vec<f64> = [41, 48, 53, 60]
-            .iter()
-            .map(|&r| {
-                let (x, w) = take(r, Miss::Cents(0.0), 0.0, st, r as u32 * 7 + 3);
-                judge(&x, &x, &w, 0.0).right
-            })
-            .collect();
-        println!("unbearbeitet richtig gesungen {name}: {m:.1?}");
     }
 }
 
