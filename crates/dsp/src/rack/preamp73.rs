@@ -11,9 +11,10 @@
 //! heraus, nur um die feste Latenz spaeter. Konsole, EQ und Kompressor nutzen den Baustein mit.
 
 use super::amp::{
-    FADE_SECS, Halfband, REFERENCE, SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, soft_clip,
-    store, valid_rate,
+    FADE_SECS, REFERENCE, SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, soft_clip, store,
+    valid_rate,
 };
+use super::oversample::First;
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind, StereoBiquad};
 use crate::effect::Effect;
@@ -60,14 +61,14 @@ impl Shaper {
 
 /// Saettigung eines Kanals, siehe Moduldoku.
 pub(crate) struct Colour {
-    os: Halfband,
+    os: First,
     dc: f32,
 }
 
 impl Colour {
     pub(crate) fn new() -> Self {
         Self {
-            os: Halfband::new(32),
+            os: First::first(),
             dc: 0.0,
         }
     }
@@ -352,7 +353,7 @@ mod tests {
         let input = scaled(&noise(3_000, 5), 0.5);
         let out = render(&mut fx, &input);
         let lag = fx.latency_samples();
-        assert_eq!(lag, 31);
+        assert_eq!(lag, 8);
         for (a, b) in input.iter().zip(&out[lag..]) {
             assert!((a - b).abs() < 1e-5, "{a} {b}");
         }
