@@ -44,6 +44,7 @@ use crate::popup::preset_panel::PresetPanel;
 use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::tune_melody::Source;
 use crate::widgets::checkbox::checkbox;
 
 /// Durchmesser einer Regler Attrappe in Pixeln.
@@ -189,11 +190,12 @@ impl EffectLayer {
     }
 
     /// Gibt den offenen Tune Fenstern Messwert und Verzögerung, die `read` für ihren Platz
-    /// liefert, und die Tonart des Projekts (ADR 0070).
+    /// liefert, die Tonart des Projekts (ADR 0070) und die Spuren für die Melodie (ADR 0075).
     pub fn tick_tune(
         &self,
         read: impl Fn(Key) -> (Option<PitchFrame>, Option<f32>),
         project_key: Option<(u8, KeyMode)>,
+        tracks: &[Source],
         dt: f32,
         cx: &mut Context<Shell>,
     ) {
@@ -201,6 +203,7 @@ impl EffectLayer {
             let (frame, delay) = read(key);
             tune.update(cx, |t, cx| {
                 t.set_delay(delay, cx);
+                t.set_tracks(tracks, cx);
                 t.tick(frame, project_key, dt, cx);
             });
         }

@@ -152,10 +152,16 @@ fn the_tune_window_offers_midi_on_every_control(cx: &mut TestAppContext) {
             (i, _) if i == map.key_mode => "tune-key-mode".to_owned(),
             (i, _) if i == map.root => "tune-root-all".to_owned(),
             (i, _) if i == map.scale => "tune-scale-all".to_owned(),
+            (i, _) if i == map.goal => "tune-goal".to_owned(),
             _ => frame(kind, index),
         }
     };
-    let ids: Vec<_> = (0..kind.param_count()).map(|i| (i, id(i))).collect();
+    // Die Oktave steht nur bei einer Melodie da, die Wahl der Spur gehört nicht auf einen Regler.
+    let apart = [map.octave, map.source];
+    let ids: Vec<_> = (0..kind.param_count())
+        .filter(|i| !apart.contains(&Some(*i)))
+        .map(|i| (i, id(i)))
+        .collect();
     every_menu_opens(&shell, kind, &ids, cx);
     shell.update(cx, |shell, cx| shell.set_advanced_effects(false, cx));
     cx.run_until_parked();

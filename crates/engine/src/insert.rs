@@ -153,6 +153,7 @@ use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::guide::GuideView;
 use crate::notes::NOTE_BLOCK;
 use crate::reduction::ReductionWriter;
 use std::ops::Range;
@@ -1424,7 +1425,23 @@ impl InsertChain {
         key_l: &[Vec<f32>],
         key_r: &[Vec<f32>],
     ) {
-        self.process_wired(left, right, &mut TrackKeys { key_l, key_r });
+        self.process_guided(left, right, (key_l, key_r), None);
+    }
+
+    /// Wie `process_keyed`, dazu die Leitmelodien.
+    pub(crate) fn process_guided(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        (key_l, key_r): (&[Vec<f32>], &[Vec<f32>]),
+        guides: Option<GuideView>,
+    ) {
+        let mut keys = TrackKeys {
+            key_l,
+            key_r,
+            guides,
+        };
+        self.process_wired(left, right, &mut keys);
     }
 
     /// Wie `process`, Schluessel und weitere Ausgaenge der Plaetze laufen ueber `cables`.
@@ -1441,6 +1458,8 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        // Latenz der Plaetze davor.
+        let mut before = 0;
         let ms_per_sample = 1000.0 / self.sample_rate.max(1.0);
         let Self {
             slots,
@@ -1455,6 +1474,8 @@ impl InsertChain {
         let fade = declick.len as usize;
         for (index, s) in slots.iter_mut().enumerate() {
             s.aim_duck();
+            let late = before;
+            before += s.latency();
             // Der Vorgaenger rechnet auf dem Eingang des Platzes, solange er ausblendet.
             let fading = s.leaving.as_ref().map_or(0, |old| old.rest().min(n));
             let (ol, _) = old_l.split_at_mut(fading.min(NOTE_BLOCK));
@@ -1467,7 +1488,7 @@ impl InsertChain {
                 {
                     (*ol, *or) = (l, r);
                 }
-                let place = (index, old.sidechain);
+                let place = (index, old.sidechain, late);
                 run_mixed(&mut old.fx, &mut old.mix, place, [ol, or], scratch, cables);
             }
             let Some(fx) = s.fx.as_deref_mut() else {
@@ -1480,7 +1501,7 @@ impl InsertChain {
             if let Some(p) = probed.as_deref_mut() {
                 p.capture_pre(left, right);
             }
-            let place = (index, s.sidechain);
+            let place = (index, s.sidechain, late);
             run_mixed(
                 fx,
                 &mut s.mix,
@@ -1521,6 +1542,10 @@ pub(crate) trait Cables {
         sidechain: Option<usize>,
         range: Range<usize>,
     ) -> Option<(&[f32], &[f32])>;
+    /// Leitmelodien fuer die Kette (ADR 0075), `None` ohne.
+    fn guides(&self) -> Option<GuideView<'_>> {
+        None
+    }
     /// Nimmt die weiteren Ausgaenge der Instanz im Platz ab, direkt nach ihrem Stueck.
     fn take_taps(&mut self, _slot: usize, _range: Range<usize>, _fx: &mut ExternalInsert) {}
     /// Blendet sie danach mit `gains` wie den Haupt Ausgang des Platzes, ein Wert je Frame.
@@ -1531,9 +1556,14 @@ pub(crate) trait Cables {
 struct TrackKeys<'a> {
     key_l: &'a [Vec<f32>],
     key_r: &'a [Vec<f32>],
+    guides: Option<GuideView<'a>>,
 }
 
 impl Cables for TrackKeys<'_> {
+    fn guides(&self) -> Option<GuideView<'_>> {
+        self.guides
+    }
+
     fn key(
         &self,
         _slot: usize,
@@ -1551,9 +1581,10 @@ impl Cables for TrackKeys<'_> {
 /// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
 /// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
 /// hoert er auf sich selbst. Ein Plugin bekommt den Schluessel an seinen Sidechain Eingang.
+/// `late` ist die Latenz der Plaetze davor, um sie kommen die Noten einer Leitmelodie spaeter.
 fn run_fx(
     fx: &mut InsertFx,
-    (slot, sidechain): (usize, Option<usize>),
+    (slot, sidechain, late): (usize, Option<usize>, usize),
     left: &mut [f32],
     right: &mut [f32],
     cables: &mut impl Cables,
@@ -1568,6 +1599,16 @@ fn run_fx(
             x.process(left, right, key);
             cables.take_taps(slot, range, x);
         }
+        (InsertFx::Rack(_, x, _), _) => {
+            let guides = x.cue_source().zip(cables.guides());
+            match guides {
+                Some((source, guides)) => {
+                    let cue = guides.late(late).cue(source, offset);
+                    x.process_cued(left, right, &cue);
+                }
+                None => x.process(left, right),
+            }
+        }
         _ => fx.process(left, right),
     }
 }
@@ -1576,7 +1617,7 @@ fn run_fx(
 fn run_mixed(
     fx: &mut InsertFx,
     mix: &mut Mix,
-    place: (usize, Option<usize>),
+    place: (usize, Option<usize>, usize),
     [left, right]: [&mut [f32]; 2],
     scratch: &mut Scratch,
     cables: &mut impl Cables,

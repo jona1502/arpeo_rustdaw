@@ -19,6 +19,8 @@ use crate::effect::Effect;
 
 #[cfg(test)]
 pub(crate) mod checks;
+/// Leitmelodie aus einer anderen Spur.
+pub mod cue;
 mod oversample;
 mod util;
 
@@ -128,7 +130,12 @@ pub struct Param {
     pub unit: Unit,
     /// Ob der Regler die Latenz des Effekts aendert, siehe Moduldoku.
     pub latency: bool,
+    /// Ob der Regler eine Spur nennt, siehe [`Param::track`].
+    pub track: bool,
 }
+
+/// Groesster Wert eines Reglers, der eine Spur nennt. Bis hierher ist jede ganze Zahl genau.
+const MAX_TRACK: f32 = 16_777_215.0;
 
 impl Param {
     #[must_use]
@@ -142,6 +149,17 @@ impl Param {
             map: Map::Linear,
             unit,
             latency: false,
+            track: false,
+        }
+    }
+
+    /// Nennt eine Spur: ihre Kennung plus 1, 0 ist keine. Die Kennung bleibt beim Umsortieren und
+    /// Umbenennen gleich und wird nie neu vergeben. Kein Klang, also weder Automation noch Preset.
+    #[must_use]
+    pub const fn track(name: &'static str) -> Self {
+        Self {
+            track: true,
+            ..Self::linear(name, (0.0, MAX_TRACK), 0.0, Unit::None)
         }
     }
 
@@ -194,6 +212,7 @@ impl Param {
     pub fn accept(&self, value: f32) -> Option<f32> {
         let value = value.is_finite().then(|| value.clamp(self.min, self.max))?;
         Some(match self.map {
+            _ if self.track => value.round(),
             Map::Linear | Map::Log => value,
             Map::Toggle | Map::Choice(_) => value.round(),
         })
@@ -251,6 +270,17 @@ pub trait RackEffect: Effect + Send {
     /// Engine den Puffer fuer das Trockensignal.
     fn max_latency_samples(&self) -> usize {
         self.latency_samples()
+    }
+
+    /// Spur, deren Noten der Effekt gerade als Leitmelodie braucht, siehe [`Param::track`].
+    fn cue_source(&self) -> Option<u32> {
+        None
+    }
+
+    /// Wie `process`, dazu die Noten der Spur aus [`RackEffect::cue_source`]. Das erste Sample
+    /// der Puffer liegt bei 0 in `cue`. Allokiert nicht.
+    fn process_cued(&mut self, left: &mut [f32], right: &mut [f32], _cue: &cue::Cue) {
+        self.process(left, right);
     }
 
     /// Laengste Stille in ms, nach der noch etwas herauskommen kann.
