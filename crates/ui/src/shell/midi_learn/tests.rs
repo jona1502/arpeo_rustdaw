@@ -358,3 +358,38 @@ fn a_history_jump_counts_the_running_move(cx: &mut TestAppContext) {
     shell.read_with(cx, |s, cx| assert_eq!(pan(s, cx), 0.2));
     assert_eq!(frac(&shell, cx, VOLUME), moved);
 }
+
+#[gpui::test]
+fn another_edit_never_swallows_the_running_move(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    let start = frac(&shell, cx, VOLUME);
+    learn(&shell, &link, cx, VOLUME, cc(7), 0.0);
+    turn(&shell, &link, cx, cc(7), 1.0);
+    // Über die Spurliste, noch in der Bewegung.
+    shell.update(cx, |s, cx| {
+        s.song_page
+            .update(cx, |page, cx| page.delete_track(TrackId(1), cx));
+    });
+    cx.run_until_parked();
+    tick(&shell, cx, Duration::from_secs(1));
+    shell.update(cx, |s, cx| s.undo(cx));
+    assert_eq!(frac(&shell, cx, VOLUME), 1.0, "die Spur ist zurück");
+    assert_eq!(undo_steps(&shell, cx), 1);
+    assert_eq!(frac(&shell, cx, VOLUME), start);
+}
+
+#[gpui::test]
+fn a_step_of_the_beat_page_comes_after_the_running_move(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    let start = frac(&shell, cx, VOLUME);
+    learn(&shell, &link, cx, VOLUME, cc(7), 0.0);
+    turn(&shell, &link, cx, cc(7), 1.0);
+    shell.update(cx, |s, cx| {
+        let (track, step) = (TrackId(0), 0);
+        s.state.send_command(Command::ToggleStep { track, step });
+        s.undo(cx);
+    });
+    assert_eq!(frac(&shell, cx, VOLUME), 1.0, "nur der Step ist weg");
+    shell.update(cx, |s, cx| s.undo(cx));
+    assert_eq!(frac(&shell, cx, VOLUME), start);
+}
