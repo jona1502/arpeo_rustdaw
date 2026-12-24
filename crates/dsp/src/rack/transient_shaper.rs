@@ -163,7 +163,8 @@ impl RackEffect for TransientShaper {
 #[cfg(test)]
 mod tests {
     use super::super::util::probe::{
-        assert_no_clicks, assert_no_latency, run, scaled, secs, tail_gain, tone,
+        assert_no_clicks, assert_no_clicks_on, assert_no_latency, run, scaled, secs, tail_gain,
+        tone,
     };
     use super::*;
     use crate::rack::checks;
@@ -204,6 +205,12 @@ mod tests {
     #[test]
     fn knobs_do_not_click_and_nothing_is_delayed() {
         assert_no_clicks(|| TransientShaper::new(SR));
+        // Zwoelf Schlaege je Sekunde halten Anschlag und Ausklang in Bewegung.
+        let mut beats = tone(330.0, -14.0, secs(0.5));
+        for (i, v) in beats.iter_mut().enumerate() {
+            *v *= 0.55 + 0.45 * (std::f32::consts::TAU * 12.0 * i as f32 / SR).sin();
+        }
+        assert_no_clicks_on(&beats, || shaper(1.0, 1.0));
         assert_no_latency(&mut TransientShaper::new(SR));
     }
 
@@ -240,10 +247,13 @@ mod tests {
 
     #[test]
     fn a_steady_tone_is_left_alone() {
-        for f in [60.0, 440.0, 5_000.0] {
-            let input = tone(f, -12.0, secs(0.5));
-            let db = tail_gain(&input, &run(&mut shaper(1.0, 1.0), &input));
-            assert!(db.abs() < 0.3, "{f}: {db}");
+        for f in [25.0, 41.0, 60.0, 440.0, 5_000.0] {
+            let input = tone(f, -12.0, secs(1.0));
+            let out = run(&mut shaper(1.0, 1.0), &input);
+            let from = secs(0.8);
+            let rest: Vec<f32> = out.iter().zip(&input).map(|(a, b)| a - b).collect();
+            let db = to_db(rms(&rest[from..]) / rms(&input[from..]));
+            assert!(db < -40.0, "{f}: {db}");
         }
     }
 

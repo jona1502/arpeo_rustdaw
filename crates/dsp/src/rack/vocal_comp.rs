@@ -153,7 +153,8 @@ impl RackEffect for VocalComp {
 #[cfg(test)]
 mod tests {
     use super::super::util::probe::{
-        assert_no_clicks, assert_no_latency, run, scaled, secs, tail_gain, tone,
+        assert_no_clicks, assert_no_clicks_on, assert_no_latency, run, scaled, secs, tail_gain,
+        tone,
     };
     use super::*;
     use crate::rack::checks;
@@ -179,6 +180,8 @@ mod tests {
     #[test]
     fn knobs_do_not_click_and_nothing_is_delayed() {
         assert_no_clicks(|| VocalComp::new(SR));
+        // So leise, dass das Gate arbeitet.
+        assert_no_clicks_on(&tone(330.0, -48.0, secs(0.4)), || comp(0.5, -45.0));
         assert_no_latency(&mut comp(0.0, GATE_OFF_DB));
     }
 

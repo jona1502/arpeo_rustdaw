@@ -143,7 +143,7 @@ impl RackEffect for LevelLift {
 #[cfg(test)]
 mod tests {
     use super::super::util::probe::{
-        assert_no_clicks, assert_no_latency, run, secs, tail_gain, tone,
+        assert_no_clicks, assert_no_clicks_on, assert_no_latency, run, secs, tail_gain, tone,
     };
     use super::*;
     use crate::rack::checks;
@@ -165,6 +165,8 @@ mod tests {
     #[test]
     fn knobs_do_not_click_and_nothing_is_delayed() {
         assert_no_clicks(|| LevelLift::new(SR));
+        // So leise, dass die Anhebung arbeitet.
+        assert_no_clicks_on(&tone(330.0, -45.0, secs(0.4)), || LevelLift::new(SR));
         assert_no_latency(&mut LevelLift::new(SR));
     }
 

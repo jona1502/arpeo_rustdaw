@@ -256,6 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn a_short_bang_does_not_hold_the_fader_down() {
+        for db in [0.0, 20.0, 60.0] {
+            let mut rider = Rider::new(SR);
+            let quiet = voice(-24.0, 2.0);
+            run(&mut rider, &quiet);
+            run(&mut rider, &tone(300.0, db, secs(0.01)));
+            let after = voice(-24.0, 1.5);
+            let out = run(&mut rider, &after);
+            let got = tail_gain(&after, &out);
+            assert!((got - 4.0).abs() < 0.5, "{db}: {got}");
+        }
+    }
+
+    #[test]
     fn a_higher_speed_arrives_earlier_and_the_ride_is_smooth() {
         let at = |speed| {
             let mut rider = Rider::new(SR);

@@ -11,8 +11,9 @@
 //! der Frequenzgang flach, und ohne Absenkung kommt der Eingang unveraendert heraus. Die Stufen
 //! mischen die drei Ausgaenge eines festen Zustandsfilters, im Lauf aendern sich also nur Faktoren.
 //!
-//! Ab einem Bandpegel von -35 dB bleibt ein Band immer offen, laute Toene faerbt also auch langes
-//! Halten nicht. Ein leiser Ton, der laenger als 3 Sekunden steht, gilt dagegen als Rauschen. Nach dem Start und nach `reset` braucht das Lernen etwa eine Zehntelsekunde.
+//! Ab einem Bandpegel von -35 dB bleibt ein Band immer offen, laute Toene bleiben also auch bei
+//! langem Halten. Liegt ein Ton knapp darueber, senken die Nachbarbaender seinen Rand um hoechstens
+//! etwa 2 dB. Ein leiser Ton, der laenger als 3 Sekunden steht, gilt dagegen als Rauschen. Nach dem Start und nach `reset` braucht das Lernen etwa eine Zehntelsekunde.
 
 use super::util::{Knobs, Steps, aim, db_gain, follow, smoothstep, valid_rate};
 use super::{Param, RackEffect, Unit};
@@ -307,7 +308,8 @@ impl RackEffect for NoiseFader {
 #[cfg(test)]
 mod tests {
     use super::super::util::probe::{
-        assert_no_clicks, assert_no_latency, gain_at, run, scaled, secs, tail_gain, tone,
+        assert_no_clicks, assert_no_clicks_on, assert_no_latency, gain_at, run, scaled, secs,
+        tail_gain, tone,
     };
     use super::*;
     use crate::rack::checks;
@@ -343,6 +345,8 @@ mod tests {
     #[test]
     fn knobs_do_not_click_and_nothing_is_delayed() {
         assert_no_clicks(|| NoiseFader::new(SR));
+        // Ein leiser Ton, der so lange steht, gilt als Rauschen und wird gesenkt.
+        assert_no_clicks_on(&tone(330.0, -48.0, secs(4.0)), || NoiseFader::new(SR));
         assert_no_latency(&mut NoiseFader::new(SR));
     }
 

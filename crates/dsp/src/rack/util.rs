@@ -275,8 +275,12 @@ pub(super) mod probe {
     /// Jeder Regler von der Vorgabe auf beide Grenzen gedreht: kein Sprung im Signal, der
     /// deutlich groesser ist als die Schritte des Tons vorher und nachher.
     pub fn assert_no_clicks<F: RackEffect>(build: impl Fn() -> F) {
-        let input = tone(330.0, -14.0, secs(0.3));
-        let at = secs(0.15) + 37;
+        assert_no_clicks_on(&tone(330.0, -14.0, secs(0.3)), build);
+    }
+
+    /// Wie [`assert_no_clicks`] mit einem Signal, an dem der Effekt gerade arbeitet.
+    pub fn assert_no_clicks_on<F: RackEffect>(input: &[f32], build: impl Fn() -> F) {
+        let at = input.len() - secs(0.15) + 37;
         for (i, p) in build().params().iter().enumerate() {
             for value in [p.min, p.max] {
                 let mut fx = build();
@@ -284,7 +288,7 @@ pub(super) mod probe {
                 fx.process(&mut a, &mut input[..at].to_vec());
                 fx.set_param(i, value);
                 fx.process(&mut b, &mut input[at..].to_vec());
-                let calm = max_step(&a[at / 2..]).max(max_step(&b[b.len() / 2..]));
+                let calm = max_step(&a[at - secs(0.075)..]).max(max_step(&b[b.len() / 2..]));
                 let turn = [&a[at - 1..], &b[..]].concat();
                 let step = max_step(&turn);
                 assert!(
