@@ -163,6 +163,7 @@ impl Render for StretchDialog {
         );
         let panel = div()
             .id("stretch-dialog")
+            .debug_selector(|| "stretch-dialog".into())
             .key_context("StretchDialog")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -233,5 +234,22 @@ impl Render for StretchDialog {
                     ),
             )
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_long_name_stays_inside_the_smallest_window(cx: &mut gpui::TestAppContext) {
+        use crate::layout_tests::{SMALLEST, assert_inside, window};
+        let names = ["sehr-langer-name-ohne-luecke".repeat(8)];
+        let (_, cx) =
+            cx.add_window_view(|_, cx| StretchDialog::new(&names[0], None, Theme::dark(), cx));
+        cx.simulate_resize(gpui::size(px(SMALLEST.0), px(SMALLEST.1)));
+        cx.run_until_parked();
+        let all = window(cx);
+        assert_inside(cx, "stretch-dialog", all);
     }
 }

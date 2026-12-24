@@ -113,6 +113,7 @@ impl Render for BpmDialog {
         let t = self.theme;
         let panel = div()
             .id("bpm-dialog")
+            .debug_selector(|| "bpm-dialog".into())
             .key_context("BpmDialog")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -186,5 +187,21 @@ impl Render for BpmDialog {
                     ),
             )
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_long_name_stays_inside_the_smallest_window(cx: &mut gpui::TestAppContext) {
+        use crate::layout_tests::{SMALLEST, assert_inside, window};
+        let names = ["sehr-langer-name-ohne-luecke".repeat(8)];
+        let (_, cx) = cx.add_window_view(|_, cx| BpmDialog::new(&names, Theme::dark(), cx));
+        cx.simulate_resize(gpui::size(px(SMALLEST.0), px(SMALLEST.1)));
+        cx.run_until_parked();
+        let all = window(cx);
+        assert_inside(cx, "bpm-dialog", all);
     }
 }

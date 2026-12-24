@@ -109,7 +109,9 @@ pub(crate) fn check_row(id: &'static str, label: &str, on: bool, t: &Theme) -> S
 }
 
 fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> Stateful<Div> {
+    let id = id.into();
     div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .flex()
         .items_center()
