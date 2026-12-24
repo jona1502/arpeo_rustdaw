@@ -661,7 +661,8 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    /// Dreht jeden stetigen Regler im Klang von einer Grenze zur anderen und prueft auf Spruenge.
+    /// Dreht jeden stetigen Regler im Klang von einer Grenze zur anderen und zurueck und prueft auf
+    /// Spruenge.
     pub(crate) fn assert_no_clicks<T: RackEffect>(build: impl Fn(f32) -> T, limit: f32) {
         let params = build(SR).params();
         let input = scaled(&sine(200.0, 4_800), 0.25);
@@ -672,15 +673,13 @@ pub(crate) mod tests {
                 max_step(&render(&mut fx, &input))
             };
             let bound = steady(p.min).max(steady(p.max));
-            let mut fx = build(SR);
-            fx.set_param(i, p.min);
-            let out = run_with_change(&mut fx, &input, 2_400, |fx| fx.set_param(i, p.max));
-            assert!(
-                max_step(&out) < bound + limit,
-                "{}: {}",
-                p.name,
-                max_step(&out)
-            );
+            for (from, to) in [(p.min, p.max), (p.max, p.min)] {
+                let mut fx = build(SR);
+                fx.set_param(i, from);
+                let out = run_with_change(&mut fx, &input, 2_400, |fx| fx.set_param(i, to));
+                let step = max_step(&out);
+                assert!(step < bound + limit, "{} auf {to}: {step}", p.name);
+            }
         }
     }
 

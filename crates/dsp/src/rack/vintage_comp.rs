@@ -388,6 +388,29 @@ mod tests {
         fx
     }
 
+    #[test]
+    fn every_model_reduces_the_same_at_every_rate() {
+        for kind in 0..MODELS.len() {
+            let reduction = |sr: f32| {
+                let mut fx = VintageComp::new(sr);
+                for (i, v) in [(0, kind as f32), (1, -30.0)] {
+                    fx.set_param(i, v);
+                }
+                let mut l: Vec<f32> = (0..(0.4 * sr) as usize)
+                    .map(|i| 0.316 * (std::f32::consts::TAU * 1_000.0 * i as f32 / sr).sin())
+                    .collect();
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                fx.gain_reduction_db()
+            };
+            let want = reduction(48_000.0);
+            for sr in [44_100.0, 96_000.0, 192_000.0] {
+                let got = reduction(sr);
+                assert!((got - want).abs() < 0.5, "{kind} {sr}: {got} statt {want}");
+            }
+        }
+    }
+
     /// Spielt `secs` lang einen Sinus mit `db` Spitze und liefert die Absenkung am Ende.
     fn play(fx: &mut VintageComp, db: f32, secs: f32) -> f32 {
         let tone = scaled(&sine(1_000.0, (secs * SR) as usize), db_to_lin(db));
