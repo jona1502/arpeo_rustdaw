@@ -470,4 +470,24 @@ mod tests {
         });
         assert!(max_step(&out) < 0.03, "{}", max_step(&out));
     }
+
+    #[test]
+    fn the_curve_keeps_quiet_echoes_and_costs_loud_ones_little_by_default() {
+        let loss = |saturation: f32, amp: f32| {
+            let mut values = plain(20.0, 0.0);
+            values[5] = saturation;
+            let x: Vec<f32> = sine(500.0, 9_600).iter().map(|v| v * amp).collect();
+            to_db(rms(&run(values, &x, &x).0[4_800..]) / rms(&x[4_800..]))
+        };
+        for saturation in [0.0, 0.3] {
+            assert!(
+                loss(saturation, 0.4).abs() < 0.01,
+                "{}",
+                loss(saturation, 0.4)
+            );
+        }
+        assert!(loss(0.3, 0.9) > -1.2, "{}", loss(0.3, 0.9));
+        // Voll aufgedreht liegt die Grenze bei einem Drittel.
+        assert!((tape(100.0, 3.0, 0.0) - 1.0 / 3.0).abs() < 1e-6);
+    }
 }
