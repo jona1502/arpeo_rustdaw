@@ -1,7 +1,7 @@
 //! Leitmelodie fuer einen Effekt: welche Noten an welcher Stelle seines Eingangs dran sind.
 //!
 //! Die Noten stehen in Songzeit, der Effekt rechnet in Samples ab dem Anfang seines Blocks. Die
-//! Abbildung dazwischen besteht aus Abschnitten ([`Span`]): Schleife, Sprung und Stop beginnen
+//! Abbildung dazwischen besteht aus Abschnitten (`Span`): Schleife, Sprung und Stop beginnen
 //! einen neuen. Vergangene Abschnitte bleiben stehen, weil ein Effekt mit Latenz noch Material von
 //! davor ausgibt, ein bekannter Ruecksprung steht schon vorher darin.
 //!

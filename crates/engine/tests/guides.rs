@@ -126,7 +126,8 @@ fn the_notes_meet_the_voice_on_the_sample() {
 
 #[test]
 fn latency_before_the_effect_is_counted() {
-    let cases: [(&str, fn(&mut CommandSender)); 3] = [
+    type Turn = fn(&mut CommandSender);
+    let cases: [(&str, Turn); 3] = [
         ("davor in der Kette", |tx| {
             denoise(tx, VOICE, 0);
             tx.install(VOICE, 1, probe(LATE)).unwrap();
