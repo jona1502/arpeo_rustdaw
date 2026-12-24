@@ -153,6 +153,7 @@ use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::meter_fx::MeterFx;
 use crate::notes::NOTE_BLOCK;
 use crate::reduction::ReductionWriter;
 use std::ops::Range;
@@ -362,6 +363,8 @@ pub enum InsertFx {
     DeEsser(DeEsser),
     Denoise(Denoise, DryDelay),
     Rack(RackKind, Box<dyn RackEffect>, DryDelay),
+    /// `RackKind::Loudness`: laesst durch und gibt eine Kopie an den Messthread.
+    Loudness(MeterFx),
     External(ExternalInsert),
 }
 
@@ -403,6 +406,7 @@ impl InsertFx {
                 let dry = DryDelay::new(fx.latency_samples());
                 Self::Denoise(fx, dry)
             }
+            InsertKind::Rack(RackKind::Loudness) => Self::Loudness(MeterFx::default()),
             InsertKind::Rack(kind) => Self::rack(kind, kind.build(sample_rate)),
             InsertKind::External(token) => Self::External(ExternalInsert::absent(token)),
         }
@@ -425,6 +429,7 @@ impl InsertFx {
             Self::DeEsser(_) => InsertKind::DeEsser,
             Self::Denoise(..) => InsertKind::Denoise,
             Self::Rack(kind, ..) => InsertKind::Rack(*kind),
+            Self::Loudness(_) => InsertKind::Rack(RackKind::Loudness),
             Self::External(fx) => InsertKind::External(fx.token()),
         }
     }
@@ -502,6 +507,7 @@ impl InsertFx {
             Self::Reverb(_) => REVERB_PREDELAY_MAX_MS,
             Self::Chorus(_) | Self::Flanger(_) => MOD_DELAY_MAX_MS,
             Self::Rack(_, fx, _) => fx.silent_gap_ms(),
+            Self::Loudness(fx) => fx.silent_gap_ms(),
             Self::External(_) => EXTERNAL_GAP_MS,
             _ => 0.0,
         }
@@ -532,6 +538,7 @@ impl InsertFx {
             Self::DeEsser(fx) => fx.reset(),
             Self::Denoise(fx, _) => fx.reset(),
             Self::Rack(_, fx, _) => fx.reset(),
+            Self::Loudness(_) => {}
             Self::External(fx) => fx.all_notes_off(),
         }
     }
@@ -670,6 +677,7 @@ impl InsertFx {
                 _ => n.set_protect_highs(value),
             },
             Self::Rack(_, fx, _) => fx.set_param(usize::from(param), value),
+            Self::Loudness(fx) => fx.set_param(usize::from(param), value),
             Self::External(_) => return false,
         }
         true
@@ -691,6 +699,7 @@ impl InsertFx {
             Self::DeEsser(fx) => fx.process(left, right),
             Self::Denoise(fx, _) => fx.process(left, right),
             Self::Rack(_, fx, _) => fx.process(left, right),
+            Self::Loudness(fx) => fx.process(left, right),
             Self::External(fx) => fx.process(left, right, None),
         }
     }
@@ -860,6 +869,10 @@ impl InsertSlot {
         }
         if matches!(*old, InsertFx::External(_)) {
             return (Some(old), true);
+        }
+        // Ein Messgeraet hat nichts, was ausblenden koennte.
+        if matches!(*old, InsertFx::Loudness(_)) {
+            return (Some(old), false);
         }
         // Ist der Vorgaenger noch voll zu hoeren, war dieser hier es nie.
         let working = self.leaving.as_mut().filter(|b| b.left == fade as usize);
@@ -1282,11 +1295,31 @@ impl InsertChain {
         self.externals().for_each(|(fx, _)| fx.all_notes_off());
     }
 
-    /// Reicht den Stand der Wiedergabe an alle fremden Instanzen. `transport` wird nur gerechnet,
-    /// wenn es eine gibt.
-    pub(crate) fn set_transport(&mut self, transport: impl Fn() -> ExternalTransport) {
-        self.externals()
-            .for_each(|(fx, _)| fx.set_transport(transport()));
+    /// Reicht den Stand der Wiedergabe an alle fremden Instanzen und an die Lautheitsmesser, zu
+    /// denen das Signal um `late` Frames und die Latenz der Plaetze davor spaeter kommt.
+    /// `transport` wird nur gerechnet, wenn es jemand braucht.
+    pub(crate) fn set_transport(
+        &mut self,
+        transport: impl Fn() -> ExternalTransport,
+        mut late: usize,
+    ) {
+        for s in &mut self.slots {
+            let latency = s.latency();
+            match s.fx.as_deref_mut() {
+                Some(InsertFx::External(fx)) => fx.set_transport(transport()),
+                Some(InsertFx::Loudness(fx)) => {
+                    let t = transport();
+                    let speed = if t.playing {
+                        1.0 / t.samples_per_tick
+                    } else {
+                        0.0
+                    };
+                    fx.locate(t.ticks, speed, late);
+                }
+                _ => {}
+            }
+            late = late.saturating_add(latency);
+        }
     }
 
     /// Ob eine fremde Instanz eine Note haelt. Ihr Ausgang darf dann auch laenger still sein.
@@ -1541,6 +1574,17 @@ fn run_mixed(
     cables: &mut impl Cables,
 ) {
     let n = left.len().min(right.len());
+    // Ein Messgeraet aendert nichts, also gibt es nichts zu blenden: auch Einsetzen und Bypass
+    // bleiben bitgleich.
+    if let InsertFx::Loudness(meter) = fx {
+        mix.fresh = false;
+        mix.wet.set_target(if mix.bypass { 0.0 } else { 1.0 });
+        mix.wet.snap();
+        if !mix.bypass {
+            meter.process(left, right);
+        }
+        return;
+    }
     let latency = fx.latency_samples();
     let latent = latency > 0 || mix.in_transit();
     let mut done = 0;

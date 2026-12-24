@@ -170,6 +170,11 @@ impl Compensation {
         self.saturated
     }
 
+    /// Wie spaet das Signal am Anfang der Kette der Spur `i` ankommt, in Frames.
+    pub(crate) fn arrival(&self, i: usize) -> usize {
+        self.arrival.get(i).copied().unwrap_or(0)
+    }
+
     /// Rechnet alle Verzoegerungen aus `plan` neu. `latency(i)` ist die Latenz der Insert Kette
     /// der Spur `i`, `through(i, s)` nur die bis einschliesslich Platz `s`. Ohne Allokation.
     pub(crate) fn recompute(

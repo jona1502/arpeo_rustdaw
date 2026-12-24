@@ -15,6 +15,10 @@
 //!   zaehlt auch nichts. Liegt er noch ungenommen in der Engine, laeuft der Ring einmal voll und
 //!   danach wird nur gezaehlt.
 //!
+//! * **Stelle im Song.** Neben den Frames laeuft ein kleiner Ring mit [`SongMark`]: welches Frame
+//!   an welchem Tick klingt, mit der Latenz des Wegs davor. Eine Marke entsteht nur, wenn sich das
+//!   nicht aus der letzten ergibt (Start, Stop, Sprung, Schleife, Tempo).
+//!
 //! Den Abnehmer holt man mit `Engine::take_master_tap`, bevor die Engine in den Audio Callback
 //! wandert, wie `meters` und `position`. Je Ring gibt es genau einen Abnehmer (SPSC). Die Engine hat zwei Ringe mit denselben
 //! Frames: `take_master_tap` (Lautheit) und `take_capture_tap` (Mitschnitt, Audio Logger).
@@ -27,10 +31,39 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// mehr als zwischen zwei Leerungen des Messthreads anfallen.
 pub const TAP_FRAMES: usize = 1 << 16;
 
+/// Marken, die der Ring neben den Frames fasst.
+const MARKS: usize = 256;
+/// So weit darf die Stelle neben der erwarteten liegen, bevor eine Marke noetig ist, in Ticks.
+const MARK_TOLERANCE: f64 = 0.05;
+
+/// Wo ein Frame des Abgriffs im Song klingt. Gilt bis zur naechsten Marke.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SongMark {
+    /// Nummer des Frames wie [`MasterTap::next_frame`].
+    pub frame: u64,
+    /// Stelle im Song in Ticks.
+    pub tick: f64,
+    /// Ticks je Frame, 0 solange der Song steht (Stop, Vorzaehler, kein Plan).
+    pub ticks_per_frame: f64,
+}
+
+impl SongMark {
+    /// Stelle des Frames `frame` im Song, `None` solange er steht.
+    pub fn tick_at(&self, frame: u64) -> Option<f64> {
+        (self.ticks_per_frame > 0.0).then(|| self.reach(frame).max(0.0))
+    }
+
+    fn reach(&self, frame: u64) -> f64 {
+        // Frames einer Aufnahme von Tagen passen genau in ein f64.
+        self.tick + (frame as f64 - self.frame as f64) * self.ticks_per_frame
+    }
+}
+
 /// Leseseite des Abgriffs, gehoert genau einem Thread (dem Messthread der app).
 #[derive(Debug)]
 pub struct MasterTap {
     consumer: Consumer<f32>,
+    marks: Consumer<SongMark>,
     dropped: Arc<AtomicU64>,
     sample_rate: f32,
     /// Bisher gelesene Frames.
@@ -63,6 +96,18 @@ impl MasterTap {
         self.read_frames + self.dropped_frames()
     }
 
+    /// Holt die naechste Marke fuer ein Frame vor `before`. Erst die Frames lesen, dann ihre
+    /// Marken: die Engine legt sie in der anderen Reihenfolge ab.
+    pub fn take_mark(&mut self, before: u64) -> Option<SongMark> {
+        let due = self.marks.peek().is_ok_and(|m| m.frame < before);
+        due.then(|| self.marks.pop().ok()).flatten()
+    }
+
+    /// Ob es die Schreibseite nicht mehr gibt. Im Ring kann noch etwas liegen.
+    pub fn is_abandoned(&self) -> bool {
+        self.consumer.is_abandoned()
+    }
+
     /// Rate der Engine in Hz, mit der die Frames entstanden sind.
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
@@ -71,16 +116,50 @@ impl MasterTap {
 
 /// Eine Schreibseite eines Rings.
 #[derive(Debug)]
-struct Lane {
+pub(crate) struct Lane {
     producer: Producer<f32>,
+    marks: Producer<SongMark>,
+    /// Die zuletzt abgelegte Marke.
+    last: SongMark,
     dropped: Arc<AtomicU64>,
+    /// Alle angebotenen Frames, auch die verworfenen.
+    offered: u64,
 }
 
 impl Lane {
+    /// Das naechste Frame gehoert zu `tick`, klingt aber erst `late` Frames spaeter. Passt das
+    /// zur letzten Marke, entsteht keine neue. Ist der Ring voll, holt der naechste Aufruf es nach.
+    pub(crate) fn mark(&mut self, tick: f64, ticks_per_frame: f64, late: usize) {
+        let mark = SongMark {
+            frame: self.offered.saturating_add(late as u64),
+            tick,
+            ticks_per_frame,
+        };
+        let same = mark.ticks_per_frame == self.last.ticks_per_frame;
+        let stands = mark.ticks_per_frame == 0.0;
+        let due = (mark.tick - self.last.reach(mark.frame)).abs() > MARK_TOLERANCE;
+        if (!same || !stands && due) && self.marks.push(mark).is_ok() {
+            self.last = mark;
+        }
+    }
+
+    /// Wie [`Self::write`] fuer getrennte Kanaele.
+    pub(crate) fn write_pair(&mut self, left: &[f32], right: &[f32]) {
+        for (left, right) in left.chunks(PAIRS).zip(right.chunks(PAIRS)) {
+            let mut frames = [[0.0; 2]; PAIRS];
+            for (frame, (&l, &r)) in frames.iter_mut().zip(left.iter().zip(right)) {
+                *frame = [l, r];
+            }
+            let n = left.len().min(right.len());
+            self.write(frames.get(..n).unwrap_or_default());
+        }
+    }
+
     fn write(&mut self, frames: &[[f32; 2]]) {
         if frames.is_empty() || self.producer.is_abandoned() {
             return;
         }
+        self.offered = self.offered.saturating_add(frames.len() as u64);
         let fit = (self.producer.slots() / 2).min(frames.len());
         let lost = frames.len() - fit;
         if lost > 0 {
@@ -94,16 +173,25 @@ impl Lane {
     }
 }
 
-fn lane(sample_rate: f32, frames: usize) -> (Lane, MasterTap) {
+/// Frames, die [`Lane::write_pair`] auf einmal verschachtelt.
+const PAIRS: usize = 64;
+
+/// Legt einen Ring samt Marken an, ausserhalb des Audio Threads.
+pub(crate) fn lane(sample_rate: f32, frames: usize) -> (Lane, MasterTap) {
     let (producer, consumer) = RingBuffer::new(2 * frames.max(1));
+    let (marks, marks_out) = RingBuffer::new(MARKS);
     let dropped = Arc::new(AtomicU64::new(0));
     (
         Lane {
             producer,
+            marks,
+            last: SongMark::default(),
             dropped: Arc::clone(&dropped),
+            offered: 0,
         },
         MasterTap {
             consumer,
+            marks: marks_out,
             dropped,
             sample_rate,
             read_frames: 0,
@@ -120,6 +208,11 @@ pub(crate) struct TapWriter {
 }
 
 impl TapWriter {
+    /// Siehe [`Lane::mark`], nur fuer den ersten Ring: der Mitschnitt braucht keine Marken.
+    pub(crate) fn mark(&mut self, tick: f64, ticks_per_frame: f64, late: usize) {
+        self.first.mark(tick, ticks_per_frame, late);
+    }
+
     /// Schreibt die Frames eines Stuecks, ohne Allokation, Sperre oder Panic.
     pub(crate) fn write(&mut self, frames: &[[f32; 2]]) {
         self.first.write(frames);
@@ -193,6 +286,50 @@ mod tests {
         w.write(&frames(10, 20));
         assert_eq!(tap.read(&mut out), 16);
         assert_eq!(tap.next_frame(), 30);
+    }
+
+    #[test]
+    fn marks_appear_only_where_the_song_does_not_run_on() {
+        let (mut w, mut tap) = master_tap(48_000.0, 1_024);
+        let mut out = vec![0.0; 2 * 1_024];
+        // Steht, laeuft 30 Frames durch, springt, haelt an.
+        for (tick, per) in [
+            (0.0, 0.0),
+            (100.0, 0.5),
+            (105.0, 0.5),
+            (110.0, 0.5),
+            (7.0, 0.5),
+            (12.0, 0.0),
+        ] {
+            w.mark(tick, per, 3);
+            w.write(&frames(0, 10));
+        }
+        assert_eq!(tap.read(&mut out), 60);
+        let mark = |frame, tick, ticks_per_frame| SongMark {
+            frame,
+            tick,
+            ticks_per_frame,
+        };
+        assert_eq!(tap.take_mark(13), None, "gilt erst ab Frame 13");
+        assert_eq!(tap.take_mark(14), Some(mark(13, 100.0, 0.5)));
+        assert_eq!(tap.take_mark(60), Some(mark(43, 7.0, 0.5)));
+        let last = tap.take_mark(60).unwrap();
+        assert_eq!(last, mark(53, 12.0, 0.0));
+        assert_eq!(tap.take_mark(u64::MAX), None);
+        assert_eq!(mark(13, 100.0, 0.5).tick_at(33), Some(110.0));
+        assert_eq!(last.tick_at(80), None);
+    }
+
+    #[test]
+    fn a_lost_mark_is_made_up_for() {
+        let (mut w, mut tap) = master_tap(48_000.0, 4_096);
+        for i in 0..MARKS + 5 {
+            w.mark(1_000.0 * i as f64, 1.0, 0);
+            w.write(&frames(0, 1));
+        }
+        while tap.take_mark(u64::MAX).is_some() {}
+        w.mark(9.0, 1.0, 0);
+        assert_eq!(tap.take_mark(u64::MAX).map(|m| m.tick), Some(9.0));
     }
 
     #[test]
