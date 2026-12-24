@@ -1772,7 +1772,7 @@ impl Shell {
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);
         let running = self.state.transport.playing && !self.state.position_held();
-        let playing = running.then(|| PlayPoint {
+        let playing = running.then_some(PlayPoint {
             tick: self.state.position,
             at: now,
         });
