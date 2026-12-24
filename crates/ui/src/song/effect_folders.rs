@@ -189,18 +189,19 @@ fn rank(entry: &Entry, words: &[&str]) -> Option<u8> {
         return Some(1);
     }
     let text = format!("{name} {}", fold(&entry.choice.detail()));
-    let starts = |word: &str| {
-        text.split(|c: char| !c.is_alphanumeric())
-            .any(|part| part.starts_with(word))
-    };
-    if words.iter().all(|word| starts(word)) {
+    let parts = || text.split(|c: char| !c.is_alphanumeric());
+    if words.iter().all(|word| parts().any(|part| part == *word)) {
         return Some(2);
     }
-    if words.iter().all(|word| text.contains(word)) {
+    let starts = |word: &str| parts().any(|part| part.starts_with(word));
+    if words.iter().all(|word| starts(word)) {
         return Some(3);
     }
+    if words.iter().all(|word| text.contains(word)) {
+        return Some(4);
+    }
     let text = format!("{text} {}", fold(entry.folder));
-    words.iter().all(|word| text.contains(word)).then_some(4)
+    words.iter().all(|word| text.contains(word)).then_some(5)
 }
 
 /// Unterordner eines Eintrags.
