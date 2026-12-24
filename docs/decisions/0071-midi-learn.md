@@ -25,5 +25,5 @@ Regler am Keyboard oder Pult sollen Regler der Oberfläche führen: Fader und Pa
 * Die automatische Sicherung enthält die Zuweisungen nicht. Nach einem Absturz gelten die zuletzt gespeicherten.
 * Verschiebt jemand einen eingebauten Effekt in einen anderen Platz, folgt die Zuweisung nicht.
 * Es gibt einen MIDI Eingang zur Zeit, das Gerät steht deshalb nicht in der Zuweisung.
-* Controller mit relativen Werten und die 14 Bit Paare (Controller 32 bis 63 als feine Stufe) werden als einfache Controller mit 128 Stufen gelesen.
+* Controller mit relativen Werten und die 14 Bit Paare (Controller 32 bis 63 als feine Stufe) werden als einfache Controller mit 128 Stufen gelesen. Relative Regler senden meist nur kleine, gleiche Werte und lassen sich dann gar nicht lernen. Sie brauchen den absoluten Betrieb am Gerät.
 * Sends, Schalter der Spur und die Regler im Inspektor des Vollbild Mixers bieten das Menü nicht. Zugewiesene Regler tragen keine Marke, das Menü zeigt den Controller.
