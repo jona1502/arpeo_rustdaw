@@ -9,11 +9,12 @@
 //! gleich viel an, ist der Frequenzgang flach, und ohne Anhebung kommt der Eingang Bit fuer Bit
 //! heraus. Latenz hat dieser Weg nicht.
 //!
-//! Die Obertoene entstehen daneben, unter 88 kHz mit doppelter Rate: Jedes Band geht gefiltert
-//! und durch seine Huellkurve geteilt in ein Polynom dritten Grades und bekommt danach seinen
-//! Pegel zurueck. Ein Hochpass nimmt Gleichanteil und Differenztoene heraus. Sie kommen durch die
-//! Filter der doppelten Rate rund 0,6 ms spaeter, was bei neuen Toenen nicht zu hoeren ist und
-//! nichts ausloescht.
+//! Die Obertoene entstehen daneben: Jedes Band geht gefiltert und durch seine Huellkurve geteilt
+//! in ein Polynom dritten Grades und bekommt danach seinen Pegel zurueck. Ein Hochpass nimmt
+//! Gleichanteil und Differenztoene heraus. Unter 88 kHz laufen die oberen drei Baender dafuer mit
+//! doppelter Rate. Deren Filter verzoegern die Obertoene um rund 0,6 ms. Damit das mit dem Eingang
+//! keinen Kamm ergibt, folgt der lineare Teil des Polynoms dem Signal: Er zieht genau so viel ab,
+//! dass im Mittel kein Rest des Bandes selbst uebrig bleibt, nur Neues.
 //!
 //! Die Breite aendert nur die Seite (halbe Differenz), die Monosumme bleibt. Ueber 100 Prozent
 //! waechst sie nur oberhalb von etwa 150 Hz, der Bass bleibt in der Mitte.
@@ -77,6 +78,10 @@ const STRENGTH: [(f32, f32); BANDS] = [
 ];
 /// Ab dieser Abtastrate braucht das Polynom keine doppelte Rate.
 const FAST_SR: f32 = 88_000.0;
+/// So viele Baender von unten kommen immer ohne doppelte Rate aus.
+const PLAIN: usize = 2;
+/// Zeit, ueber die der lineare Teil des Polynoms gemittelt wird.
+const BALANCE_SECS: f32 = 0.05;
 /// Ueber dieser Frequenz darf die Breite wachsen.
 const WIDE_HZ: f32 = 150.0;
 
@@ -134,6 +139,12 @@ struct Maker {
     clean: Split,
     peak: f32,
     smooth: f32,
+    /// Faktor des linearen Teils, 3 bei einem Sinus.
+    linear: f32,
+    /// Leistung des Bandes und dieselbe mit dem Quadrat des geteilten Signals gewichtet, zuerst
+    /// seit dem letzten Schritt und dann geglaettet.
+    sums: (f32, f32),
+    means: (f32, f32),
 }
 
 impl Maker {
@@ -143,12 +154,26 @@ impl Maker {
             clean: Split::new(sr, below.copied().unwrap_or(50.0)),
             peak: 0.0,
             smooth: 0.0,
+            linear: 3.0,
+            sums: (0.0, 0.0),
+            means: (0.0, 0.0),
         }
     }
 
     fn reset(&mut self) {
         self.clean.reset();
-        (self.peak, self.smooth) = (0.0, 0.0);
+        (self.peak, self.smooth, self.linear) = (0.0, 0.0, 3.0);
+        (self.sums, self.means) = ((0.0, 0.0), (0.0, 0.0));
+    }
+
+    /// Ein Rechenschritt: stellt den linearen Teil nach.
+    fn balance(&mut self, keep: f32) {
+        let (power, weighted) = std::mem::take(&mut self.sums);
+        self.means.0 = flush_denormal(self.means.0 * keep + power);
+        self.means.1 = flush_denormal(self.means.1 * keep + weighted);
+        if self.means.0 > 1e-12 {
+            self.linear = 4.0 * self.means.1 / self.means.0;
+        }
     }
 
     /// Obertoene zu `x`, mit den Anteilen `even` und `odd`.
@@ -161,7 +186,10 @@ impl Maker {
         } else {
             // Der Betrag ist nie groesser als 1, fuer einen Sinus bleiben 2 f und 3 f.
             let n = x / size;
-            size * (even * (2.0 * n * n - 1.0) + odd * (4.0 * n * n - 3.0) * n)
+            let n2 = n * n;
+            self.sums.0 += x * x;
+            self.sums.1 += x * x * n2;
+            size * (even * (2.0 * n2 - 1.0) + odd * (4.0 * n2 - self.linear) * n)
         };
         self.clean.run(made).2
     }
@@ -180,8 +208,8 @@ impl Channel {
     fn new(sr: f32) -> Self {
         Self {
             shelves: EDGES.map(|hz| Split::new(sr, hz)),
-            splits: EDGES.map(|hz| Split::new(inner_rate(sr), hz)),
-            makers: std::array::from_fn(|i| Maker::new(inner_rate(sr), i)),
+            splits: std::array::from_fn(|i| Split::new(inner_rate(sr, i), EDGES[i])),
+            makers: std::array::from_fn(|i| Maker::new(inner_rate(sr, i), i)),
             double: Halfband::new(32),
         }
     }
@@ -195,9 +223,38 @@ impl Channel {
     }
 }
 
-/// Rate, mit der die Obertoene entstehen.
-fn inner_rate(sr: f32) -> f32 {
-    if sr < FAST_SR { 2.0 * sr } else { sr }
+/// Rate, mit der die Obertoene eines Bandes entstehen.
+fn inner_rate(sr: f32, band: usize) -> f32 {
+    if sr < FAST_SR && band >= PLAIN {
+        2.0 * sr
+    } else {
+        sr
+    }
+}
+
+/// Obertoene der Baender eines Kanals fuer ein Sample.
+fn shape(
+    (splits, makers): (&mut [Split], &mut [Maker]),
+    bands: &mut [Band],
+    weights: &[(f32, f32)],
+    x: f32,
+) -> (f32, f32) {
+    let (mut sum, mut rest) = (0.0, x);
+    let mut splits = splits.iter_mut();
+    for ((maker, band), weight) in makers.iter_mut().zip(bands).zip(weights) {
+        // Ueber der letzten Grenze bleibt der ganze Rest.
+        let source = match splits.next() {
+            Some(split) => {
+                let (low, _, high) = split.run(rest);
+                rest = high;
+                low
+            }
+            None => rest,
+        };
+        band.peak = band.peak.max(linked_peak(source, 0.0));
+        sum += maker.tick(source, *weight, band.release, band.smooth);
+    }
+    (sum, rest)
 }
 
 struct Band {
@@ -208,6 +265,7 @@ struct Band {
     lift: f32,
     amount: Ramp,
     release: f32,
+    smooth: f32,
 }
 
 /// Auffrischung in fuenf Baendern, siehe Moduldoku.
@@ -221,7 +279,6 @@ pub struct Vital {
     base: Ramp,
     /// Wurzel aus dem Verhaeltnis der Anhebungen an jeder Grenze.
     roots: [Ramp; BANDS - 1],
-    smooth: f32,
     /// Abweichung der Breite von 1.
     width: Ramp,
     /// Tiefpass der Seite fuer den Bass, der in der Mitte bleibt.
@@ -243,22 +300,21 @@ impl Vital {
     pub fn new(sample_rate: f32) -> Self {
         let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
         let steps = Steps::new(sr);
-        let inner = inner_rate(sr);
         Self {
             sr,
             steps,
             knobs: Knobs::new(&PARAMS, steps.rate(sr)),
-            bands: RELEASE_SECS.map(|secs| Band {
+            bands: std::array::from_fn(|i| Band {
                 peak: 0.0,
                 env: 0.0,
                 lift: 0.0,
                 amount: steps.ramp(0.0),
-                release: 1.0 - coef(secs, inner),
+                release: 1.0 - coef(RELEASE_SECS[i], inner_rate(sr, i)),
+                smooth: coef(SMOOTH_SECS, inner_rate(sr, i)),
             }),
             channels: [Channel::new(sr), Channel::new(sr)],
             base: steps.ramp(1.0),
             roots: [steps.ramp(1.0); BANDS - 1],
-            smooth: coef(SMOOTH_SECS, inner),
             width: steps.ramp(0.0),
             side_low: 0.0,
             side_k: 1.0 - (-TAU * WIDE_HZ / sr).exp(),
@@ -287,6 +343,10 @@ impl Vital {
             *gain = amount * band.lift;
             aim(&mut band.amount, amount, jump);
         }
+        let keep = 1.0 - coef(BALANCE_SECS, rate);
+        for maker in self.channels.iter_mut().flat_map(|ch| &mut ch.makers) {
+            maker.balance(keep);
+        }
         aim(&mut self.base, db_gain(gains[0]), jump);
         for (root, pair) in self.roots.iter_mut().zip(gains.windows(2)) {
             if let [below, above] = pair {
@@ -306,43 +366,29 @@ impl Vital {
             *odd *= amount;
         }
         let double = self.sr < FAST_SR;
-        let smooth = self.smooth;
-        let bands = &mut self.bands;
-        let mut shape = |splits: &mut [Split; BANDS - 1], makers: &mut [Maker; BANDS], x: f32| {
-            let mut sources = [x; BANDS];
-            let mut rest = x;
-            for (split, source) in splits.iter_mut().zip(&mut sources) {
-                let (low, _, high) = split.run(rest);
-                *source = low;
-                rest = high;
-            }
-            sources[BANDS - 1] = rest;
-            let mut sum = 0.0;
-            for (((maker, band), weight), source) in makers
-                .iter_mut()
-                .zip(bands.iter_mut())
-                .zip(weights)
-                .zip(sources)
-            {
-                band.peak = band.peak.max(linked_peak(source, 0.0));
-                sum += maker.tick(source, weight, band.release, smooth);
-            }
-            sum
-        };
+        let (low_weights, high_weights) = weights.split_at(PLAIN);
+        let (low_bands, high_bands) = self.bands.split_at_mut(PLAIN);
         let mut out = [0.0; 2];
         for ((ch, x), out) in self.channels.iter_mut().zip(input).zip(&mut out) {
-            let Channel {
-                splits,
-                makers,
-                double: half,
-                ..
-            } = ch;
-            *out = if double {
-                let pair = half.up(x).map(|x| shape(splits, makers, x));
-                half.down(pair)
-            } else {
-                shape(splits, makers, x)
+            let (low_splits, high_splits) = ch.splits.split_at_mut(PLAIN);
+            let (low_makers, high_makers) = ch.makers.split_at_mut(PLAIN);
+            let (low, rest) = shape((low_splits, low_makers), low_bands, low_weights, x);
+            let mut upper = |x| {
+                shape(
+                    (&mut *high_splits, &mut *high_makers),
+                    high_bands,
+                    high_weights,
+                    x,
+                )
+                .0
             };
+            *out = low
+                + if double {
+                    let pair = ch.double.up(rest).map(&mut upper);
+                    ch.double.down(pair)
+                } else {
+                    upper(rest)
+                };
         }
         out
     }
