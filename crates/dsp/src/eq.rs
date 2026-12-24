@@ -25,6 +25,8 @@ const KINDS: [FilterKind; NUM_BANDS] = [
 
 /// Dauer der Blende beim Schalten und bei einer grossen Aenderung eines Bandes in Sekunden.
 const FADE_SECS: f32 = 0.02;
+/// So lange laeuft ein neues Filter schon mit, bevor es zu hoeren ist, in Sekunden.
+const WARM_SECS: f32 = 0.01;
 
 const DEFAULT_FREQS: [f32; NUM_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
@@ -56,6 +58,9 @@ struct Band {
     change: Ramp,
     /// Das Filter war aus und beginnt mit dem naechsten Sample.
     fresh: bool,
+    /// So viele Samples laeuft `filter` noch ungehoert mit.
+    warm: u32,
+    warm_len: u32,
 }
 
 /// Ob ein Filter auf dem Weg von `a` nach `b` hoerbar durch die Werte dazwischen zwitschert.
@@ -81,6 +86,7 @@ impl Band {
         self.on.snap();
         self.change.set_target(1.0);
         self.change.snap();
+        self.warm = 0;
     }
 
     fn apply(&mut self) {
@@ -100,6 +106,7 @@ impl Band {
         self.apply();
         self.filter.snap();
         self.filter.settle(left, right);
+        self.warm = self.warm_len;
         self.change.set_target(0.0);
         self.change.snap();
         self.change.set_target(1.0);
@@ -120,6 +127,7 @@ impl Band {
                 self.fresh = false;
                 self.filter.snap();
                 self.filter.settle(*l, *r);
+                self.warm = self.warm_len;
             }
             if self.on.is_settled() && self.change.is_settled() {
                 if let (Some(l), Some(r)) = (left.get_mut(i..), right.get_mut(i..)) {
@@ -127,18 +135,21 @@ impl Band {
                 }
                 return;
             }
+            let audible = self.warm == 0;
+            self.warm = self.warm.saturating_sub(1);
+            let step = |r: &mut Ramp| ease(if audible { r.tick() } else { r.get() });
             let (dry_l, dry_r) = (*l, *r);
             let one = std::slice::from_mut;
             self.filter.process(one(l), one(r));
             if !self.change.is_settled() {
                 let (mut old_l, mut old_r) = (dry_l, dry_r);
                 self.old.process(one(&mut old_l), one(&mut old_r));
-                let g = ease(self.change.tick());
+                let g = step(&mut self.change);
                 *l = old_l + (*l - old_l) * g;
                 *r = old_r + (*r - old_r) * g;
             }
             if !self.on.is_settled() {
-                let g = ease(self.on.tick());
+                let g = step(&mut self.on);
                 *l = dry_l + (*l - dry_l) * g;
                 *r = dry_r + (*r - dry_r) * g;
             }
@@ -178,6 +189,8 @@ impl ParametricEq {
                 old: filter(),
                 change: Ramp::new(1.0, ramp_len(FADE_SECS, sr)),
                 fresh: false,
+                warm: 0,
+                warm_len: ramp_len(WARM_SECS, sr),
             }
         });
         Self {
@@ -246,6 +259,7 @@ impl Effect for ParametricEq {
             b.filter.set_sample_rate(sr);
             b.old.set_sample_rate(sr);
             b.change = Ramp::new(1.0, ramp_len(FADE_SECS, sr));
+            b.warm_len = ramp_len(WARM_SECS, sr);
             let on = b.on.target();
             b.on = Ramp::new(on, ramp_len(FADE_SECS, sr));
         }
