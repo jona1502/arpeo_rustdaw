@@ -16,10 +16,11 @@
 //!
 //! Der Ausgang wird so nachgefuehrt, dass ein Sinus mit Spitze -12 dB bei jedem Drive den gleichen
 //! Effektivwert behaelt. Leiseres wird mit viel Drive lauter, das ist die Kompression der
-//! Verzerrung. Latenz 39 Samples bei jeder Abtastrate, der Mix verzoegert das Trockensignal
+//! Verzerrung. Latenz 9 Samples bei jeder Abtastrate, der Mix verzoegert das Trockensignal
 //! gleich.
 
-use super::amp::{Halfband, REFERENCE, clean_input};
+use super::amp::{REFERENCE, clean_input};
+use super::oversample::{First, Second};
 use super::preamp73::dc_coef;
 use super::util::{Knobs, Steps, aim, db_gain, smoothstep, valid_rate};
 use super::{Param, RackEffect, Unit};
@@ -176,10 +177,8 @@ struct Drive {
 
 /// Zustand eines Kanals.
 struct Channel {
-    outer: Halfband,
-    inner: Halfband,
-    /// Macht die Latenz des inneren Filters zu einer ganzen Zahl Samples.
-    pad: f32,
+    outer: First,
+    inner: Second,
     low: f32,
     top: f32,
     last: f64,
@@ -193,13 +192,12 @@ struct Channel {
 
 impl Channel {
     fn new(sr: f32) -> Self {
-        let (outer, inner) = (Halfband::new(32), Halfband::new(16));
-        let latency = outer.latency() + inner.latency().div_ceil(2);
+        let (outer, inner) = (First::first(), Second::second());
+        let latency = outer.latency() + inner.latency() / 2;
         let shelf = |kind, hz| Biquad::new(sr, kind, hz, FRAC_1_SQRT_2, 0.0);
         Self {
             outer,
             inner,
-            pad: 0.0,
             low: 0.0,
             top: 0.0,
             last: 0.0,
@@ -214,7 +212,7 @@ impl Channel {
     fn reset(&mut self) {
         self.outer.reset();
         self.inner.reset();
-        (self.pad, self.low, self.top, self.dc) = (0.0, 0.0, 0.0, 0.0);
+        (self.low, self.top, self.dc) = (0.0, 0.0, 0.0);
         self.last = 0.0;
         self.dry.fill(0.0);
         self.pos = 0;
@@ -239,7 +237,7 @@ impl Channel {
         let wide = self.outer.up(x).map(|x| {
             let [a, b] = self.inner.up(x);
             let pair = [self.shape(a, d), self.shape(b, d)];
-            std::mem::replace(&mut self.pad, self.inner.down(pair))
+            self.inner.down(pair)
         });
         // Erst der Pegel, dann die Gleichanteil Sperre: sonst hebt ein Wechsel der Art ihren Rest an.
         let y = self.outer.down(wide) * d.level;
@@ -506,12 +504,12 @@ mod tests {
             fx.set_param(MIX, 0.0);
             let x = noise(4_000, 2);
             let d = fx.latency_samples();
-            assert_eq!(d, 39);
+            assert_eq!(d, 9);
             assert_eq!(render(&mut fx, &x)[d..], x[..x.len() - d]);
         }
         // Der sauberste Klang liegt auf derselben Verzoegerung.
         let measured = measured_latency(&mut pedal(&[(KIND, 3.0), (DRIVE, 0.0)]));
-        assert_eq!(measured, 39);
+        assert_eq!(measured, 9);
     }
 
     #[test]

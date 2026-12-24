@@ -15,15 +15,18 @@ pub struct FactoryPreset {
 }
 
 /// Regler, die zum Song gehören (Tonart, Stimmlage): ein Werkspreset lässt sie stehen.
-pub(super) const OF_THE_SONG: [&str; 7] = [
+pub(super) const OF_THE_SONG: [&str; 9] = [
     "Tonart",
     "Grundton",
     "Tonleiter",
     "Feinstimmung",
-    "Stimmung",
     "Stimmlage",
     // Eine Frage des Auftritts, nicht des Klangs.
     "Live",
+    // Welche Spur die Melodie vorgibt.
+    "Ziel",
+    "Oktave",
+    "Quelle",
 ];
 
 impl FactoryPreset {

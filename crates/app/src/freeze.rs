@@ -20,7 +20,7 @@ use rustdaw_io::AudioBuffer;
 use rustdaw_model::{AssetId, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
-use crate::plan_build::{AssetTiming, build_plan};
+use crate::plan_build::{AssetTiming, build_plan, guides};
 use crate::plugin_rack::{NamedPlugin, OfflinePlugins, PluginRack};
 
 /// Pegel der beiden Render Spuren: 2 hoch minus 4, damit das Zurückrechnen exakt ist.
@@ -111,6 +111,8 @@ pub fn render_track(
     // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
     sub.active_pad = None;
     let mut plan = build_plan(1, sample_rate, &sub, assets, audio);
+    // Ein Effekt der Spur kann den Noten einer anderen folgen.
+    plan.guides = guides(project, sample_rate, &plan.tempo);
     if !plan.has_content() {
         return Err("Die Spur hat nichts zu rendern".to_owned());
     }
@@ -702,6 +704,7 @@ mod ui_tests {
         frozen_file_name, track_hash,
     };
     use rustdaw_ui::song::publish::AssetSource;
+    use rustdaw_ui::tune_melody::Leads;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -736,7 +739,7 @@ mod ui_tests {
             TrackId(0),
             FrozenTrack {
                 path: PathBuf::from("/x/f.wav"),
-                hash: track_hash(p, TrackId(0)).unwrap(),
+                hash: track_hash(p, TrackId(0), &Leads::default()).unwrap(),
                 bpm: 120.0,
                 frames: 3 * SR as u64,
                 sample_rate: SR,

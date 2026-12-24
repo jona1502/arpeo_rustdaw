@@ -342,7 +342,7 @@ mod tests {
             r.fill(0.0);
             mixer.begin(plan);
             bank.render(plan, true, pos, &mut mixer, NOTE_BLOCK);
-            mixer.finish(&mut l, &mut r);
+            mixer.finish(&mut l, &mut r, None, 0);
             assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
             pos += NOTE_BLOCK as u64;
         }
