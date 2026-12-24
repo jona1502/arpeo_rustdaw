@@ -42,9 +42,10 @@ pub struct StreamCell {
     id: u64,
     key: StreamKey,
     inner: Box<Inner>,
-    /// Kopf der Quelle im Speicher (ADR 0031). Bleibt bei der Zelle, wandert also beim Plan
-    /// Tausch nicht mit dem Strom (er gehoert zur Schleife des jeweiligen Plans).
-    head: Option<Head>,
+    /// Koepfe der Quelle im Speicher (ADR 0031): am Schleifenanfang und an der Spielposition beim
+    /// Bau des Plans. Bleiben bei der Zelle, wandern also beim Plan Tausch nicht mit dem Strom
+    /// (sie gehoeren zum jeweiligen Plan).
+    heads: Vec<Head>,
 }
 
 /// Vorgeladene Frames der Quelle ab `start` (Frame der Quelle), getrennte Kanaele.
@@ -86,7 +87,7 @@ impl StreamCell {
         Some(Self {
             id: audio.stream_id()?,
             key,
-            head: None,
+            heads: Vec::new(),
             inner: Box::new(Inner {
                 source,
                 keep_alive,
@@ -98,7 +99,7 @@ impl StreamCell {
         })
     }
 
-    /// Legt den Kopf der Quelle ab: die Frames `[start, start + left.len())` der Quelle, vorab
+    /// Legt einen Kopf der Quelle ab, zusaetzlich zu den schon abgelegten: die Frames `[start, start + left.len())` der Quelle, vorab
     /// dekodiert (Steuerseite, vor dem Senden des Plans). Der Audio Thread spielt sie ohne Lesen
     /// des Stroms, solange dieser nicht auf der Position steht (ADR 0031). Der kuerzere Kanal
     /// bestimmt die Laenge.
@@ -106,11 +107,13 @@ impl StreamCell {
         let len = left.len().min(right.len());
         left.truncate(len);
         right.truncate(len);
-        self.head = (len > 0).then(|| Head {
-            start,
-            left: left.into_boxed_slice(),
-            right: right.into_boxed_slice(),
-        });
+        if len > 0 {
+            self.heads.push(Head {
+                start,
+                left: left.into_boxed_slice(),
+                right: right.into_boxed_slice(),
+            });
+        }
     }
 
     pub(crate) fn id(&self) -> u64 {
@@ -135,7 +138,7 @@ impl StreamCell {
     /// Pool oeffnet und fuellt diese Stroeme alle auf einmal. Zellen mit Gegenstueck bleiben
     /// untaetig, ihr frischer Strom wird nie gelesen. Nur Atomics, ohne Wecken, ohne Allokation.
     pub(crate) fn start(&mut self) {
-        self.preseek(self.key.offset);
+        self.preseek(self.key.offset, false);
     }
 
     pub(crate) fn left(&self, frames: usize) -> &[f32] {
@@ -150,17 +153,17 @@ impl StreamCell {
     /// die Wiedergabe dort ankommt. Deckt der Kopf `src` ab, geht der Strom hinter den Kopf. Tut
     /// nichts, wenn er schon dort steht oder die Suche dorthin aussteht. Nur Atomics (Suche ohne
     /// Wecken), kein Lesen, keine Allokation.
-    pub(crate) fn preseek(&mut self, src: u64) {
-        let target = match &self.head {
-            Some(h) if h.covers(src) => h.end(),
-            _ => src,
-        };
+    /// Mit `running` laeuft der Bereich gerade durch `src`: ein Strom, der schon knapp davor
+    /// wartet (siehe [`StreamCell::fetch`]), bleibt dort, eine neue Suche dauerte nur laenger.
+    pub(crate) fn preseek(&mut self, src: u64, running: bool) {
+        let target = Self::head_at(&self.heads, src).map_or(src, Head::end);
         let st = &mut *self.inner;
-        if st.source.ready() {
-            if st.source.position() == target {
-                return;
-            }
-        } else if st.pending == Some(target) {
+        let at = if st.source.ready() {
+            Some(st.source.position())
+        } else {
+            st.pending
+        };
+        if at.is_some_and(|at| at == target || (running && at > src && at - src <= SEEK_MARGIN)) {
             return;
         }
         st.source.seek(target);
@@ -188,8 +191,7 @@ impl StreamCell {
     pub(crate) fn fetch(&mut self, src: u64, count: usize, may_seek: bool) -> Option<usize> {
         let count = count.min(NOTE_BLOCK);
         let mut done = 0;
-        if let Some(h) = &self.head
-            && h.covers(src)
+        if let Some(h) = Self::head_at(&self.heads, src)
             && !Self::in_sync(&mut self.inner, src)
         {
             let n = count.min((h.end() - src) as usize);
@@ -222,6 +224,14 @@ impl StreamCell {
             None if done > 0 => Some(done),
             None => None,
         }
+    }
+
+    /// Der Kopf, der `src` abdeckt und am weitesten reicht.
+    fn head_at(heads: &[Head], src: u64) -> Option<&Head> {
+        heads
+            .iter()
+            .filter(|h| h.covers(src))
+            .max_by_key(|h| h.end())
     }
 
     /// Steht der Strom bereit genau auf `src`?

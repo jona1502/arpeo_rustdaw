@@ -248,6 +248,8 @@ impl Playback {
         // Andere Lanes im Feld: alle Effekt Werte neu senden.
         self.mixer.invalidate_lanes();
         self.begin_fade(gain, old, old_pos, rx);
+        // Uebergebene Stroeme stehen, wo ihr Bereich vorher war.
+        self.preseek_due = true;
         !had_content && self.has_content()
     }
 
@@ -315,7 +317,7 @@ impl Playback {
             }
             let src = region.source_offset_samples + pos.saturating_sub(region.start_sample);
             if let Some(cell) = stream_cell(streams, region) {
-                cell.preseek(src);
+                cell.preseek(src, pos > region.start_sample);
             }
         }
     }
