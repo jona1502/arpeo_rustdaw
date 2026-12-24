@@ -551,6 +551,8 @@ const RACK: [(&str, &[FxParam]); 34] = [
     (
         "Tune",
         &[
+            choice("Modus", &["Natürlich", "Hart"], &[0.0, 1.0], 0),
+            choice("Tonart", &["Auto", "Fest"], &[0.0, 1.0], 1),
             choice(
                 "Grundton",
                 &[
@@ -561,31 +563,97 @@ const RACK: [(&str, &[FxParam]); 34] = [
             ),
             choice(
                 "Tonleiter",
-                &["Chromatisch", "Dur", "Moll", "Pentatonisch"],
-                &[0.0, 1.0, 2.0, 3.0],
+                &[
+                    "Chromatisch",
+                    "Dur",
+                    "Moll",
+                    "Harmonisch Moll",
+                    "Dur Pentatonik",
+                    "Moll Pentatonik",
+                    "Blues",
+                    "Dorisch",
+                    "Mixolydisch",
+                    "Eigene",
+                ],
+                &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
                 0,
             ),
             knob(
                 "Tempo",
-                KnobSpec::new(0.0, 400.0, 20.0, Mapping::Linear, Unit::Ms),
+                KnobSpec::new(0.0, 400.0, 25.0, Mapping::Linear, Unit::Ms),
+            ),
+            knob(
+                "Übergang",
+                KnobSpec::new(0.0, 400.0, 60.0, Mapping::Linear, Unit::Ms),
+            ),
+            knob(
+                "Toleranz",
+                KnobSpec::new(0.0, 50.0, 0.0, Mapping::Linear, Unit::None),
             ),
             knob(
                 "Natürlich",
-                KnobSpec::new(0.0, 1.0, 0.2, Mapping::Linear, Unit::Percent),
+                KnobSpec::new(0.0, 1.0, 0.3, Mapping::Linear, Unit::Percent),
             ),
             knob(
-                "Feinstimmung",
-                KnobSpec::new(-100.0, 100.0, 0.0, Mapping::Linear, Unit::None),
+                "Vib. Tiefe",
+                KnobSpec::new(0.0, 100.0, 0.0, Mapping::Linear, Unit::None),
+            ),
+            knob(
+                "Vib. Rate",
+                KnobSpec::new(3.0, 9.0, 5.5, Mapping::Linear, Unit::Hz),
+            ),
+            knob(
+                "Vib. Start",
+                KnobSpec::new(0.0, 1000.0, 300.0, Mapping::Linear, Unit::Ms),
+            ),
+            knob(
+                "Formant",
+                KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::None),
+            ),
+            knob(
+                "Transponieren",
+                KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::None),
+            ),
+            knob(
+                "Stimmung",
+                KnobSpec::new(415.0, 466.0, 440.0, Mapping::Linear, Unit::Hz),
             ),
             choice(
                 "Stimmlage",
-                &["Tief", "Mittel", "Hoch"],
-                &[0.0, 1.0, 2.0],
-                1,
+                &["Auto", "Bass", "Tenor", "Alt", "Sopran"],
+                &[0.0, 1.0, 2.0, 3.0, 4.0],
+                0,
             ),
             knob(
                 "Mix",
                 KnobSpec::new(0.0, 1.0, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            toggle("C", true),
+            toggle("C#", true),
+            toggle("D", true),
+            toggle("D#", true),
+            toggle("E", true),
+            toggle("F", true),
+            toggle("F#", true),
+            toggle("G", true),
+            toggle("G#", true),
+            toggle("A", true),
+            toggle("A#", true),
+            toggle("H", true),
+            knob(
+                "Flex",
+                KnobSpec::new(0.0, 1.0, 0.0, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Vibrato",
+                KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::None),
+            ),
+            choice("Live", &["Aus", "An"], &[0.0, 1.0], 0),
+            choice("Ziel", &["Tonart", "Melodie"], &[0.0, 1.0], 0),
+            choice("Oktave", &["Nächste", "Genau"], &[0.0, 1.0], 0),
+            knob(
+                "Quelle",
+                KnobSpec::new(0.0, 16777215.0, 0.0, Mapping::Linear, Unit::None),
             ),
         ],
     ),
