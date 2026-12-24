@@ -341,6 +341,73 @@ fn a_tap_arrives_together_with_every_other_path() {
     assert_eq!(arrival(make(None), &[(0, 0, 300)]) + 300, plain);
 }
 
+/// Aendert sich der Ausgleich, waehrend die Quelle schlaeft, gilt er ab ihrem ersten Ton.
+#[test]
+fn a_sleeping_tap_wakes_up_with_the_new_delay() {
+    const LATE: usize = 480_000;
+    let make = |output: Option<usize>| {
+        let mut click = region(0, 0.0);
+        click.audio = Arc::new(ClipAudio::mono(vec![0.2]));
+        (click.start_sample, click.len_samples) = (100, 1);
+        let mut late = click.clone();
+        late.start_sample = LATE as u64 + 6_000;
+        let mut p = plan(vec![click, late]);
+        p.tracks[2].output = output;
+        p.taps = vec![PlanTap {
+            track: 0,
+            slot: 0,
+            output: 0,
+            target: 1,
+        }];
+        p
+    };
+    let hits = |from: Option<usize>, to: Option<usize>| -> Vec<usize> {
+        let (mut e, mut tx) = start(make(from), &[(0, 0, 0), (2, 0, 1000)]);
+        for _ in 0..LATE / 12_000 {
+            level(&mut e);
+        }
+        tx.set_plan(Box::new(make(to)))
+            .unwrap_or_else(|_| panic!("Ring voll"));
+        let mut out = vec![0.0f32; 12_000 * 2];
+        out.chunks_mut(2 * 512).for_each(|block| e.render(block));
+        let frames = out.chunks(2).enumerate();
+        frames
+            .filter_map(|(i, f)| (f[0].abs() > 1e-4).then_some(i))
+            .collect()
+    };
+    let expected = hits(None, None);
+    assert_eq!(expected.len(), 1);
+    assert_eq!(hits(Some(1), None), expected, "Ausgleich faellt weg");
+    assert_eq!(hits(None, Some(1)), expected, "Ausgleich kommt dazu");
+}
+
+/// Bekommt das Ziel seinen ersten Effekt, klingt der weitere Ausgang ohne Loch weiter.
+#[test]
+fn a_tap_keeps_its_line_when_the_target_gets_a_chain() {
+    let make = |chain: Option<usize>| {
+        let mut p = plan(vec![region(0, 0.1)]);
+        p.tracks[1].inserts = chain;
+        p.tracks[2].output = Some(1);
+        p.taps = vec![PlanTap {
+            track: 0,
+            slot: 0,
+            output: 0,
+            target: 1,
+        }];
+        p
+    };
+    let (mut e, mut tx) = start(make(None), &[(0, 0, 0), (2, 0, 1000)]);
+    level(&mut e);
+    let steady = level(&mut e);
+    assert!(near(steady, reference(0.2)));
+    tx.set_plan(Box::new(make(Some(5))))
+        .unwrap_or_else(|_| panic!("Ring voll"));
+    let mut out = vec![0.0f32; 4_096 * 2];
+    out.chunks_mut(2 * 512).for_each(|block| e.render(block));
+    let low = out.chunks(2).map(|f| f[0]).fold(f32::MAX, f32::min);
+    assert!(near(low, steady), "{low} statt {steady}");
+}
+
 #[test]
 fn a_chain_stays_awake_for_its_taps_and_its_key() {
     // Nach einer Sekunde kommt nichts mehr hinein, nur der weitere Ausgang klingt weiter.

@@ -46,20 +46,21 @@ impl TapDelays {
         let count = count.min(PLAN_MAX_CABLES);
         let mut kept = [false; PLAN_MAX_CABLES];
         let mut placed = [false; PLAN_MAX_CABLES];
-        for (k, (line, placed)) in self
-            .line_of
-            .iter_mut()
-            .zip(&mut placed)
-            .enumerate()
-            .take(count)
-        {
-            let Some((id, _)) = wanted(k) else { continue };
-            let found = self.ids.iter().position(|&x| x == Some(id));
-            if let Some(at) = found
-                && let Some(kept) = kept.get_mut(at)
-                && !*kept
-            {
-                (*line, *kept, *placed) = (at, true, true);
+        // Erst wer genau passt. Danach reicht derselbe Ausgang: bekommt das Ziel eine Kette oder
+        // rueckt es im Plan weiter, klingt die Leitung durch.
+        for exact in [true, false] {
+            for (k, (line, placed)) in self.line_of.iter_mut().zip(&mut placed).enumerate() {
+                if *placed || k >= count {
+                    continue;
+                }
+                let Some((id, _)) = wanted(k) else { continue };
+                let same = |x: TapId| x == id || (!exact && (x.0, x.1, x.2) == (id.0, id.1, id.2));
+                let mut lines = self.ids.iter_mut().zip(&mut kept).enumerate();
+                let found = lines.find(|(_, (x, kept))| !**kept && x.is_some_and(same));
+                if let Some((at, (old, kept))) = found {
+                    (*old, *kept) = (Some(id), true);
+                    (*line, *placed) = (at, true);
+                }
             }
         }
         for (id, &kept) in self.ids.iter_mut().zip(&kept) {
@@ -108,10 +109,15 @@ impl TapDelays {
         self.lines.iter_mut().for_each(Line::clear);
     }
 
-    /// Ob in der Leitung des Abgriffs `k` noch etwas steckt.
-    pub(crate) fn holds(&self, k: usize) -> bool {
+    /// Ob in der Leitung des Abgriffs `k` noch etwas steckt. Wenn nicht, springt er auf sein Ziel:
+    /// ohne Signal liefe er nicht weiter und mischte beim naechsten Ton beide Verzoegerungen.
+    pub(crate) fn holds(&mut self, k: usize) -> bool {
         let at = self.line_of.get(k).copied().unwrap_or(0);
-        self.lines.get(at).is_some_and(|l| l.filled() > 0)
+        let holds = self.lines.get(at).is_some_and(|l| l.filled() > 0);
+        if !holds && let (Some(tap), Some(&goal)) = (self.taps.get_mut(at), self.goals.get(at)) {
+            tap.snap(goal);
+        }
+        holds
     }
 
     /// Schickt ein Stueck des Abgriffs `k` durch seine Leitung, ohne `signal` Stille. `false`, wenn

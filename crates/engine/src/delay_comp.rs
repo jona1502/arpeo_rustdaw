@@ -634,8 +634,8 @@ impl Compensation {
         busy
     }
 
-    /// Ob in der Leitung des Abgriffs `k` im Plan noch etwas steckt.
-    pub(crate) fn cable_holds(&self, k: usize) -> bool {
+    /// Ob in der Leitung des Abgriffs `k` im Plan noch etwas steckt, siehe [`TapDelays::holds`].
+    pub(crate) fn cable_holds(&mut self, k: usize) -> bool {
         self.cables.holds(k)
     }
 
