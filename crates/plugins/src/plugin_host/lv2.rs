@@ -18,7 +18,7 @@ use livi::{EmptyPortConnections, Features, FeaturesBuilder, PortIndex, PortType,
 use super::*;
 use crate::discover::default_search_paths;
 use crate::lv2::{has_property, has_sound_ports, midi_inputs, open_bundle, supports};
-use crate::lv2_presets::Presets;
+use crate::lv2_presets::{Presets, restore};
 use crate::lv2_ui::{Link as UiLink, Pipe, Ui};
 
 /// So groß ist die Folge der Ereignisse eines Anschlusses mindestens, in Bytes.
@@ -481,8 +481,10 @@ impl Instance for Lv2 {
 
     fn load_preset(&mut self, index: usize) -> Result<(), String> {
         let presets = self.presets.as_ref().ok_or("Presets sind nicht gelesen")?;
+        let state = presets.read(index, &self.features)?;
+        // Erst jetzt wartet der Audio Thread.
         let mut instance = lock(&self.instance);
-        let values = presets.apply(index, &self.features, instance.raw().instance())?;
+        let values = restore(&state, &self.features, instance.raw().instance());
         for (symbol, value) in values {
             let port = self.shared.symbols.iter().find(|(s, _)| *s == symbol);
             if let Some(&(_, port)) = port {

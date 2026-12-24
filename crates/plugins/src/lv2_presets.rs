@@ -15,7 +15,7 @@ use livi::Features;
 use livi::lilv::World;
 use livi::lilv::instance::Instance;
 use livi::lilv::node::Node;
-use livi::lilv::state::SetPortValue;
+use livi::lilv::state::{SetPortValue, State};
 use lv2_sys::{LV2_Feature, LV2_State_Flags};
 
 use crate::control::MAX_PRESETS;
@@ -47,7 +47,8 @@ impl Presets {
         let label = uri(LABEL);
         let text = |node: &Node| {
             let name = world.get(Some(node), Some(&label), None)?;
-            Some(name.as_str()?.trim().to_owned())
+            let name = name.as_str()?.trim();
+            Some(if name.is_empty() { "Ohne Namen" } else { name }.to_owned())
         };
         let mut list: Vec<(String, Node)> = world
             .find_nodes(None, &applies, Some(&uri(plugin)))
@@ -70,7 +71,7 @@ impl Presets {
             .collect();
         list.sort_by_cached_key(|(name, _)| name.to_lowercase());
         let mut seen = BTreeSet::new();
-        list.retain(|(_, node)| seen.insert(node.as_uri().map(str::to_owned)));
+        list.retain(|(_, node)| seen.insert(node.turtle_token()));
         Self { world, list }
     }
 
@@ -78,34 +79,48 @@ impl Presets {
         self.list.iter().map(|(name, _)| name.clone()).collect()
     }
 
-    /// Gibt der Instanz den Zustand des Presets und liefert die Werte seiner Regler als Name des
-    /// Anschlusses und Wert.
-    pub(crate) fn apply(
-        &self,
-        index: usize,
-        features: &Features,
-        instance: &Instance,
-    ) -> Result<Vec<(String, f32)>, String> {
+    /// Liest ein Preset. Das kann Dateien brauchen und läuft deshalb ohne die Instanz.
+    pub(crate) fn read(&self, index: usize, features: &Features) -> Result<State, String> {
         let (_, node) = self.list.get(index).ok_or("Preset gibt es nicht")?;
         let _ = self.world.load_resource(node);
-        let none = LV2_Feature {
-            URI: std::ptr::null(),
-            data: std::ptr::null_mut(),
-        };
-        // SAFETY: `lilv` und `lv2-sys` beschreiben dieselbe Struktur aus `lv2.h`. Den Eintrag für
-        // den Arbeiter überspringt `take`, `livi` nennt davor die beiden Abbildungen der Namen.
+        let none = no_feature();
+        // SAFETY: Siehe `no_feature`.
         let none = unsafe { &*std::ptr::from_ref(&none).cast() };
-        let mut maps = features.iter_features(none).take(2);
-        let map = maps.next().ok_or("Abbildung der Namen fehlt")?.data;
-        // SAFETY: Die Daten zu `urid#map` sind nach LV2 eine `LV2_URID_Map`, sie lebt so lange wie
-        // `features`. Alles läuft im Haupt Thread, `lilv` ruft sie nur auf.
-        let state = unsafe { self.world.new_state(&mut *map.cast(), node) };
-        let state = state.ok_or("Preset nicht lesbar")?;
-        let flags = LV2_State_Flags(0);
-        let mut values = Values::new(features);
-        let maps = features.iter_features(none).take(2);
-        state.restore(instance, Some(&mut values), flags, maps);
-        Ok(values.list)
+        let map = features.iter_features(none).next();
+        let map = map.ok_or("Abbildung der Namen fehlt")?.data;
+        // SAFETY: Zuerst nennt `livi` `urid#map`. Die Daten dazu sind nach LV2 eine `LV2_URID_Map`
+        // aus Griff und Funktion, beide gelten so lange wie `features`. `lilv` bekommt eine Kopie,
+        // denn das Plugin benutzt das Original vielleicht gerade.
+        let mut map = unsafe { std::ptr::read(map.cast()) };
+        let state = self.world.new_state(&mut map, node);
+        state.ok_or_else(|| "Preset nicht lesbar".to_owned())
+    }
+}
+
+/// Gibt der Instanz den Zustand und liefert die Werte seiner Regler als Name des Anschlusses und
+/// Wert.
+pub(crate) fn restore(
+    state: &State,
+    features: &Features,
+    instance: &Instance,
+) -> Vec<(String, f32)> {
+    let mut values = Values::new(features);
+    let none = no_feature();
+    // SAFETY: Siehe `no_feature`.
+    let none = unsafe { &*std::ptr::from_ref(&none).cast() };
+    // Die beiden Abbildungen der Namen, ohne den Arbeiter.
+    let maps = features.iter_features(none).take(2);
+    state.restore(instance, Some(&mut values), LV2_State_Flags(0), maps);
+    values.list
+}
+
+/// Steht für das Angebot des Arbeiters, das `iter_features` ans Ende stellt und hier niemand
+/// braucht. `lilv` und `lv2-sys` beschreiben dieselbe Struktur aus `lv2.h`, der Verweis darauf darf
+/// also die Seite wechseln.
+fn no_feature() -> LV2_Feature {
+    LV2_Feature {
+        URI: std::ptr::null(),
+        data: std::ptr::null_mut(),
     }
 }
 

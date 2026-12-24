@@ -161,13 +161,17 @@ pub fn plugin_body(
     if let Some(view) = presets {
         let loaded = view.preset.and_then(|i| view.presets.get(i));
         let label = loaded.map_or_else(|| "Presets".into(), |name| short(name).into());
-        buttons = buttons.child(button("presets", label).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                shell.effects.toggle_presets(instance);
-                cx.notify();
-            }),
-        ));
+        buttons = buttons.child(
+            button("presets", label)
+                .debug_selector(|| "plugin-presets".into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                        shell.effects.toggle_presets(instance);
+                        cx.notify();
+                    }),
+                ),
+        );
     }
     let restarts = |h: &PluginHealth| {
         matches!(
@@ -261,6 +265,7 @@ fn preset_list(
                     let marked = loaded == Some(index);
                     div()
                         .id(index)
+                        .debug_selector(|| format!("plugin-preset-{index}"))
                         .w_full()
                         .h(px(ROW_H))
                         .px(px(8.0))

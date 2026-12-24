@@ -46,8 +46,8 @@ struct View {
 
 struct Vst3 {
     core: Core,
-    /// Parameter und Stelle hinter jedem Namen aus [`Instance::presets`].
-    presets: Vec<(u32, u32)>,
+    /// Parameter und sein Wert von 0 bis 1 hinter jedem Namen aus [`Instance::presets`].
+    presets: Vec<(u32, f64)>,
     component: ComPtr<IComponent>,
     audio_side: ComPtr<IAudioProcessor>,
     controller: ComPtr<IEditController>,
@@ -309,6 +309,7 @@ unsafe fn midi_params(controller: &ComPtr<IEditController>) -> Vec<u32> {
 struct Bank {
     name: String,
     param: u32,
+    steps: i32,
     names: Vec<String>,
 }
 
@@ -372,6 +373,7 @@ unsafe fn programs(controller: &ComPtr<IEditController>) -> Vec<Bank> {
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| wide_text(&info.title)),
                 param: info.id,
+                steps: info.stepCount,
                 names: (0..count as u32).map(name).collect(),
             });
         }
@@ -703,8 +705,9 @@ impl Instance for Vst3 {
         self.presets.clear();
         let mut names = Vec::new();
         for bank in banks {
-            for (at, name) in (0..).zip(bank.names) {
-                self.presets.push((bank.param, at));
+            for (at, name) in (0u32..).zip(bank.names) {
+                let value = f64::from(at) / f64::from(bank.steps);
+                self.presets.push((bank.param, value));
                 names.push(if many {
                     format!("{}: {name}", bank.name)
                 } else {
@@ -717,10 +720,13 @@ impl Instance for Vst3 {
 
     /// Ein Programm wählt VST3 über einen Parameter, der Rest geht den Weg jedes Reglers.
     fn load_preset(&mut self, index: usize) -> Result<(), String> {
-        let &(id, at) = self.presets.get(index).ok_or("Preset gibt es nicht")?;
-        let known = self.params.get(id).is_some_and(|p| !p.read_only);
-        let mailbox = self.handler.mailbox.get().filter(|_| known);
-        set(mailbox.ok_or("Programm nicht wählbar")?, id, f64::from(at));
+        let &(id, value) = self.presets.get(index).ok_or("Preset gibt es nicht")?;
+        let param = self.params.get(id).filter(|p| !p.read_only);
+        let (param, mailbox) = param
+            .zip(self.handler.mailbox.get())
+            .ok_or("Programm nicht wählbar")?;
+        // Wie viele Stufen es gibt, kann sich seit dem Start geändert haben.
+        set(mailbox, id, value * param.max);
         Ok(())
     }
 

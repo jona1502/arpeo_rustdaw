@@ -819,12 +819,7 @@ impl Runner {
         let mut unsaved = false;
         // Das Fenster ging zu, der letzte Stand darin ist noch zu sichern.
         let mut gui_open = false;
-        // Erst jetzt, das Plugin spielt schon: die Suche kann einen Moment dauern.
-        if let Ok(presets) = control.presets()
-            && !presets.is_empty()
-        {
-            self.shared.update(|l| l.presets = presets.into());
-        }
+        let mut searched = false;
         let next = loop {
             let wait = poll.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(wait) {
@@ -894,6 +889,13 @@ impl Runner {
             }
             if Instant::now() < poll {
                 continue;
+            }
+            // Erst wenn nichts mehr ansteht: das Plugin spielt schon, die Suche kann dauern.
+            if !std::mem::replace(&mut searched, true)
+                && let Ok(presets) = control.presets()
+                && !presets.is_empty()
+            {
+                self.shared.update(|l| l.presets = presets.into());
             }
             poll = Instant::now() + POLL;
             let Ok(status) = control.status() else {
