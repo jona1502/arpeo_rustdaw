@@ -544,6 +544,14 @@ mod tests {
         // Überschreiben ändert die Zeit des Ordners nicht.
         std::fs::write(&file, "ccc").unwrap();
         assert_ne!(FileStamp::of(&dir).unwrap(), before);
+        // Auch hinter einem Link.
+        let real = dir.with_file_name("real.so");
+        std::fs::write(&real, "1").unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link.so")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("kreis")).unwrap();
+        let before = FileStamp::of(&dir).unwrap();
+        std::fs::write(&real, "22").unwrap();
+        assert_ne!(FileStamp::of(&dir).unwrap(), before);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

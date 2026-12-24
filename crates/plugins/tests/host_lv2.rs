@@ -6,7 +6,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use rustdaw_plugins::client::{Note, PluginAudio, PluginControl, Processed, Transport};
+use rustdaw_plugins::client::{
+    HostConfig, HostError, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
+};
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 use rustdaw_plugins::{PluginFormat, PluginKind};
 
@@ -63,7 +65,8 @@ fn an_effect_processes_and_keeps_its_sidechain_silent() {
     );
 
     let params = control.params().unwrap();
-    assert_eq!(params.len(), 2, "nur Eingänge");
+    assert_eq!(params.len(), 3, "nur Eingänge");
+    assert!(params[2].hidden, "Offline führt der Host");
     let gain = &params[0];
     assert_eq!((gain.id, gain.name.as_str()), (LV2_GAIN_PARAM, "Gain"));
     assert_eq!((gain.min, gain.max, gain.default), (0.0, 4.0, 1.0));
@@ -91,6 +94,27 @@ fn the_plugin_follows_the_tempo() {
         let got = block(&mut audio, 0.0, 0.0).0[0];
         assert!((got - tempo as f32 / 1000.0).abs() < 1e-6, "{got}");
     }
+}
+
+#[test]
+fn an_export_stays_offline_after_loading_a_state() {
+    let (mut live, _audio) = start_lv2(LV2_GAIN, 64);
+    live.set_param(LV2_GAIN_PARAM, 0.0).unwrap();
+    wait_for("Regler", || param(&mut live, LV2_GAIN_PARAM) == 0.0);
+    let state = live.save_state().unwrap();
+    let mut config = HostConfig::new(lv2_bundle(), LV2_GAIN, 48_000.0, 64);
+    config.offline = true;
+    let (mut export, mut audio) = spawn(&host(), &config).unwrap();
+    export.load_state(&state).unwrap();
+    assert_eq!(block(&mut audio, 0.0, 0.0).0, vec![1.0; 64]);
+}
+
+/// `livi` bricht bei solchen Grenzen ab, der Host muss sie vorher ablehnen.
+#[test]
+fn a_plugin_with_impossible_bounds_is_refused() {
+    let config = HostConfig::new(lv2_bundle(), "urn:arpeo:test:broken", 48_000.0, 64);
+    let got = spawn(&host(), &config).err().unwrap();
+    assert!(matches!(got, HostError::Unsupported(_)), "{got:?}");
 }
 
 /// Mit Gain 0 gibt das Plugin das Tempo aus.

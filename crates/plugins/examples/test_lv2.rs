@@ -3,9 +3,10 @@
 //!
 //! * `urn:arpeo:test:gain`: Stereo Effekt mit Regler, Sidechain, Latenz und Wiedergabe Position:
 //!   Ausgang = Eingang mal Gain, dazu der Sidechain. Mit Gain 0 steht im Ausgang stattdessen
-//!   ein Tausendstel des zuletzt gemeldeten Tempos. Seine Oberfläche stellt beim Öffnen den Gain auf 0.5 und zählt in
+//!   ein Tausendstel des zuletzt gemeldeten Tempos, beim Rechnen für einen Export plus 1. Seine Oberfläche stellt beim Öffnen den Gain auf 0.5 und zählt in
 //!   `ticks`, wie oft sie bedient wird.
-//! * `urn:arpeo:test:synth`: Instrument, hält den Anschlag der letzten Note. Kein Audio Eingang.
+//! * `urn:arpeo:test:synth`: Instrument, hält den Anschlag der letzten Note. Der Audio Eingang bleibt
+//!   ungenutzt, wie bei Samplern, die aufnehmen können.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
@@ -18,7 +19,7 @@ use lv2_sys::{
 
 /// Gemeldete Latenz in Frames.
 const LATENCY: f32 = 32.0;
-const PORTS: usize = 9;
+const PORTS: usize = 10;
 
 /// Feste Texte und Tabellen sind unveränderlich, die Zeiger darin gelten für immer.
 struct Table<T>(T);
@@ -123,6 +124,7 @@ unsafe extern "C" fn run_gain(handle: LV2_Handle, frames: u32) {
             }
         });
         this.bpm = bpm;
+        let offline = *this.ports[9].cast::<f32>();
         let gain = *this.ports[5].cast::<f32>();
         // Der Sidechain steht absichtlich zwischen den beiden Eingängen.
         let side = this.ports[1].cast::<f32>();
@@ -131,7 +133,7 @@ unsafe extern "C" fn run_gain(handle: LV2_Handle, frames: u32) {
             let output = this.ports[output].cast::<f32>();
             for i in 0..frames as usize {
                 *output.add(i) = if gain == 0.0 {
-                    bpm / 1000.0
+                    bpm / 1000.0 + offline
                 } else {
                     *input.add(i) * gain + *side.add(i)
                 };
@@ -224,6 +226,7 @@ unsafe extern "C" fn ui_instantiate(
         let resize = &*resize.cast::<LV2UI_Resize>();
         if feature(features, c"http://lv2plug.in/ns/extensions/ui#parent").is_null()
             || port(c"gibtsnicht") != u32::MAX
+            || port(c"ctl") != 7
             || (resize.ui_resize.unwrap())(resize.handle, 320, 200) != 0
         {
             return null_mut();

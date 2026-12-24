@@ -81,7 +81,10 @@ const LV2_TTL: &str = r#"
   [ a lv2:ControlPort , lv2:InputPort ; lv2:index 8 ; lv2:symbol "ticks" ; lv2:name "Ticks" ;
     lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 100000 ; lv2:portProperty lv2:integer ;
     lv2:scalePoint [ <http://www.w3.org/2000/01/rdf-schema#label> "nie" ;
-      <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ] ] .
+      <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ] ] ,
+  [ a lv2:ControlPort , lv2:InputPort ; lv2:index 9 ; lv2:symbol "free" ; lv2:name "Free" ;
+    lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ;
+    lv2:designation lv2:freeWheeling ] .
 
 <urn:arpeo:test:gain#ui> a ui:X11UI ; lv2:binary <test.so> ;
   lv2:requiredFeature ui:parent , ui:idleInterface , ui:portMap .
@@ -93,7 +96,15 @@ const LV2_TTL: &str = r#"
   [ a atom:AtomPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol "midi" ; lv2:name "MIDI" ;
     atom:bufferType atom:Sequence ; atom:supports midi:MidiEvent ;
     lv2:designation lv2:control ] ,
-  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ; lv2:name "Out" ] .
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ; lv2:name "Out" ] ,
+  [ a lv2:AudioPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol "in" ; lv2:name "In" ] .
+
+<urn:arpeo:test:broken> a lv2:Plugin ; lv2:binary <test.so> ; doap:name "Test Broken" ;
+  lv2:requiredFeature urid:map ;
+  lv2:port
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 0 ; lv2:symbol "out" ; lv2:name "Out" ] ,
+  [ a lv2:ControlPort , lv2:InputPort ; lv2:index 1 ; lv2:symbol "x" ; lv2:name "X" ;
+    lv2:default 1.0 ; lv2:minimum 2.0 ; lv2:maximum 0.0 ] .
 "#;
 
 pub const LV2_GAIN: &str = "urn:arpeo:test:gain";
