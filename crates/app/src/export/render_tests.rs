@@ -363,7 +363,7 @@ fn wired(sidechain: Option<TrackId>, output: Option<TrackId>) -> rustdaw_model::
             path: "/x.clap".into(),
             instance: 1,
             instrument: false,
-            cables,
+            cables: Box::new(cables),
         }),
     }
 }

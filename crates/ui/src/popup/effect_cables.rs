@@ -79,7 +79,7 @@ impl Wiring {
         let reason = |r: Result<(), RouteError>| r.err().map(|e| e.to_string());
         let others = project.tracks.iter().filter(|t| t.id != track);
         // Ein Kabel auf die eigene Spur, etwa nach dem Verschieben, zählt als frei.
-        let mut cables = slot.external()?.cables.clone();
+        let mut cables = slot.external()?.cables.as_ref().clone();
         cables.sidechain = cables.sidechain.filter(|s| *s != track);
         for target in &mut cables.outputs {
             *target = target.filter(|t| *t != track);
@@ -334,7 +334,7 @@ mod tests {
                 path: "/x.clap".into(),
                 instance: 1,
                 instrument: false,
-                cables: PluginCables::default(),
+                cables: Box::default(),
             }),
         };
         p

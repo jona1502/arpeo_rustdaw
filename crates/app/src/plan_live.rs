@@ -175,10 +175,10 @@ mod tests {
                     path: "/x.clap".into(),
                     instance: 1,
                     instrument: false,
-                    cables: rustdaw_model::PluginCables {
+                    cables: Box::new(rustdaw_model::PluginCables {
                         sidechain,
                         ..Default::default()
-                    },
+                    }),
                 }),
             };
             p

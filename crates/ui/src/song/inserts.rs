@@ -184,7 +184,7 @@ impl SetSlotEdit {
 }
 
 fn cables(slot: &Slot) -> Option<&PluginCables> {
-    slot.external().map(|p| &p.cables)
+    slot.external().map(|p| p.cables.as_ref())
 }
 
 fn plugin_name(slot: &Slot) -> &str {

@@ -427,7 +427,7 @@ fn a_missing_plugin_reports_why_and_leaves_the_track_running() {
 /// Zwei Spuren: der Synth und dahinter ein VST3 Effekt, verbunden mit `cables`.
 fn with_effect(cables: PluginCables, on_synth: bool) -> Project {
     let mut effect = vst3_gain(2);
-    effect.cables = cables;
+    effect.cables = Box::new(cables);
     let first = vec![slot(plugin(SYNTH, 1))];
     let mut p = project(if on_synth {
         [first, vec![slot(effect.clone())]].concat()

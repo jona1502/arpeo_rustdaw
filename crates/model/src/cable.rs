@@ -67,7 +67,7 @@ impl Track {
     /// Die Kabel aller Plugins der Spur, mit ihrem Platz.
     pub fn cables(&self) -> impl Iterator<Item = (usize, &PluginCables)> {
         let slots = self.inserts.iter().enumerate();
-        slots.filter_map(|(i, s)| Some((i, &Slot::external(s)?.cables)))
+        slots.filter_map(|(i, s)| Some((i, Slot::external(s)?.cables.as_ref())))
     }
 }
 
@@ -180,7 +180,7 @@ mod tests {
                 path: "/x.clap".into(),
                 instance: 1,
                 instrument: false,
-                cables,
+                cables: Box::new(cables),
             }),
         };
     }

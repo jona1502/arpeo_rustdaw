@@ -657,7 +657,7 @@ mod tests {
     #[test]
     fn a_track_with_a_cable_cannot_be_frozen() {
         let has = |_: AssetId| true;
-        let plug = |p: &mut Project, track: usize, cables| {
+        let plug = |p: &mut Project, track: usize, cables: rustdaw_model::PluginCables| {
             p.tracks[track].inserts[2] = Slot::Plugin {
                 name: "P".into(),
                 bypass: false,
@@ -666,7 +666,7 @@ mod tests {
                     path: "/x.clap".into(),
                     instance: 1,
                     instrument: false,
-                    cables,
+                    cables: Box::new(cables),
                 }),
             };
         };

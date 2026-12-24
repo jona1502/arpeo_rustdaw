@@ -978,7 +978,7 @@ pub(crate) mod tests {
                 path: "/x.clap".into(),
                 instance: 1,
                 instrument: false,
-                cables,
+                cables: Box::new(cables),
             }),
         };
         p.tracks[1].inserts[6] = slot.clone();
