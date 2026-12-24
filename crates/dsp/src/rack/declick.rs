@@ -190,7 +190,8 @@ impl Work {
         let b2 = b2.get_mut(..behind).unwrap_or(&mut []);
         let [before, after] = &mut self.weights;
         let after = after.get_mut(..behind).unwrap_or(&mut []);
-        (taper(before), taper(after));
+        taper(before);
+        taper(after);
         let weights = [&*before, &*after];
         for (copy, from) in [
             (&mut f1[..], &self.left[..]),

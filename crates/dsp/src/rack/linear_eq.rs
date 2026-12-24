@@ -350,7 +350,7 @@ impl LinearEq {
         }
     }
 
-    fn to_time(&mut self) {
+    fn bring_to_time(&mut self) {
         let done =
             self.inverse
                 .process_with_scratch(&mut self.spec, &mut self.answer, &mut self.scratch);
@@ -405,7 +405,7 @@ impl LinearEq {
     fn write_answer(&mut self) {
         let last = self.spec.len() - 1;
         (self.spec[0].im, self.spec[last].im) = (0.0, 0.0);
-        self.to_time();
+        self.bring_to_time();
         let centre = self.centre();
         self.answer.rotate_right(centre);
         let used = (PARTS[0] + LARGE * PARTS[1]) * self.block;
@@ -455,7 +455,7 @@ impl LinearEq {
     fn work(&mut self) {
         match self.step {
             STEPS => return,
-            CEPSTRUM => self.to_time(),
+            CEPSTRUM => self.bring_to_time(),
             FOLD => self.fold(),
             ANSWER => self.write_answer(),
             step if step < CEPSTRUM => self.write_curve(step),

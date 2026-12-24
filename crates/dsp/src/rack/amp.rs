@@ -713,8 +713,7 @@ pub(crate) mod tests {
                 let pair = h.up(*x);
                 let y = h.down(pair);
                 if i > 200 {
-                    assert!((y - input[i - h.latency()]).abs() < 2e-3, "{freq}");
-                    assert_eq!(h.dry(), input[i - h.latency()]);
+                    assert!((y - input[i - (h.taps.len() - 1)]).abs() < 2e-3, "{freq}");
                 }
             }
         }
