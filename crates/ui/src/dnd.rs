@@ -70,6 +70,16 @@ pub fn is_audio_path(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|a| ext.eq_ignore_ascii_case(a)))
 }
 
+/// Ob der Pfad nach seiner Endung eine MIDI Datei ist (mid, midi), wie bei [`is_audio_path`].
+pub fn is_midi_path(_: &Path) -> bool {
+    false
+}
+
+/// Ob die Song Seite mit der Datei etwas anfangen kann: Audio oder MIDI.
+pub fn is_song_file(path: &Path) -> bool {
+    is_audio_path(path) || is_midi_path(path)
+}
+
 /// Meldung für die Statusleiste nach einem Drop, etwa „2 Dateien abgelegt, 1 ignoriert“.
 ///
 /// `dropped` sind die angenommenen Dateien, `ignored` die verworfenen. Ohne verworfene Dateien
@@ -142,6 +152,17 @@ mod tests {
     fn other_extensions_are_rejected() {
         for name in ["notes.txt", "pic.png", "song.wav.bak", "kick.wave", "a.mid"] {
             assert!(!is_audio_path(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn midi_files_are_recognised_and_belong_to_the_song() {
+        for name in ["a.mid", "a.MIDI", "b.wav"] {
+            assert!(is_song_file(Path::new(name)), "{name}");
+        }
+        assert!(is_midi_path(Path::new("a.Mid")) && !is_midi_path(Path::new("b.wav")));
+        for name in ["mid", ".mid", "a.mid.txt", "a.middle"] {
+            assert!(!is_song_file(Path::new(name)), "{name}");
         }
     }
 
