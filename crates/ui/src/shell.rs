@@ -1445,6 +1445,7 @@ impl Shell {
         self.song_page
             .update(cx, |page, cx| page.set_overview(overview, cx));
         self.state.set_audio_log(self.prefs.audio_log_minutes());
+        self.effects.set_advanced(self.prefs.advanced_effects(), cx);
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));

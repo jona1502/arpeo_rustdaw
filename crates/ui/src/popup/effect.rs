@@ -107,7 +107,7 @@ impl EffectLayer {
                 Some(set) if set.kind == kind => set.set_theme(theme, cx),
                 _ => {
                     let values = self.values.values(*key, kind);
-                    let set = KnobSet::build(*key, kind, &values, theme, true, cx);
+                    let set = KnobSet::build(*key, kind, &values, theme, self.advanced, cx);
                     self.windows.set_size(*key, set.size());
                     self.knobs.insert(*key, set);
                 }
