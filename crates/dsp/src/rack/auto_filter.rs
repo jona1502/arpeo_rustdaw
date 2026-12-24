@@ -7,8 +7,9 @@
 //! bleibt stehen.
 //!
 //! Hohe Resonanz hebt die Grenzfrequenz stark an. Zum Ausgleich sinkt der Pegel mit steigender
-//! Resonanz, der Bandpass bleibt in der Bandmitte bei 0 dB. Ein Wechsel der Art blendet in 10 ms
-//! zwischen altem und neuem Filter ueber.
+//! Resonanz, der Bandpass bleibt in der Bandmitte bei 0 dB. Der Ausgleich liegt vor dem Filter:
+//! was darin schon schwingt, wird beim Zudrehen der Resonanz nicht nachtraeglich lauter. Ein
+//! Wechsel der Art blendet in 10 ms vom alten Filter auf ein neues, das leer beginnt.
 
 use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
@@ -76,7 +77,7 @@ impl Pair {
             FilterMode::LowPass | FilterMode::HighPass => damping.min(1.0).sqrt().sqrt(),
         };
         let [l, r] = &mut self.filters;
-        [l.process(input[0]) * level, r.process(input[1]) * level]
+        [l.process(input[0] * level), r.process(input[1] * level)]
     }
 
     fn reset(&mut self) {
@@ -192,9 +193,11 @@ impl AutoFilter {
     fn switch_mode(&mut self) {
         let mode = mode_of(self.values[0]);
         if self.fade.is_settled() && mode != self.now.mode {
-            // Der Zustand beider Filter ist gleich, nur der Abgriff wechselt.
-            self.old = self.now.clone();
+            // Der Ausgleich ist je Art verschieden, alte Zustaende passen deshalb nicht.
+            std::mem::swap(&mut self.old, &mut self.now);
+            self.now.reset();
             self.now.set_mode(mode);
+            self.until_update = 0;
             self.fade.set_target(0.0);
             self.fade.snap();
             self.fade.set_target(1.0);
