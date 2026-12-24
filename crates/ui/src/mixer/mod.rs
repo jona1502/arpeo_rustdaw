@@ -8,6 +8,7 @@ pub mod master;
 pub mod menu;
 pub mod meter_view;
 pub mod meters;
+pub mod move_effect;
 pub mod output;
 pub mod strip;
 pub mod view;

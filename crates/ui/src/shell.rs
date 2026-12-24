@@ -978,7 +978,12 @@ impl Shell {
                 SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RemoveLane(edit) => shell.state.record((**edit).clone()),
-                SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Manage(edit) => {
+                    shell.state.record((**edit).clone());
+                    if let TrackManageEdit::Duplicate(copy) = &**edit {
+                        shell.fill_duplicate(copy, cx);
+                    }
+                }
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
@@ -2809,6 +2814,7 @@ impl Shell {
                 self.move_effects(e.slot_order(true), cx);
                 self.state.record(e);
             }
+            MixerEdit::MoveEffect(e) => self.state.record(e),
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }
