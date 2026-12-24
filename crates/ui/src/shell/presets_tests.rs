@@ -134,6 +134,7 @@ fn loading_a_preset_reaches_the_engine_and_is_one_undo_step(cx: &mut TestAppCont
     let want = factory(COMP)[0].resolve(COMP, &before);
     assert_ne!(want, before);
     assert_eq!(t.values(), want);
+    assert_eq!(t.panel(|p| p.loaded().cloned()), Some(Choice::Factory(0)));
     let last = |probe: &RecordingLink, index: usize| {
         let sent = probe.insert_params();
         sent.iter().rev().find(|p| p.3 == index).map(|p| p.4)
@@ -151,6 +152,7 @@ fn loading_a_preset_reaches_the_engine_and_is_one_undo_step(cx: &mut TestAppCont
         s.undo(cx);
     });
     assert_eq!(t.values(), before);
+    assert_eq!(t.panel(|p| p.loaded().cloned()), None, "nicht mehr geladen");
     assert_eq!(last(&t.probe, 5), Some(7.0), "auch die Engine");
     t.shell.update(t.cx, |s, cx| {
         assert!(!s.state.history().can_undo(), "genau ein Schritt");

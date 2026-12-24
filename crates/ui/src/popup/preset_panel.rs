@@ -107,6 +107,11 @@ impl PresetPanel {
         self.own.as_ref()
     }
 
+    /// Das zuletzt geladene Preset, das die Liste hervorhebt.
+    pub fn loaded(&self) -> Option<&Choice> {
+        self.loaded.as_ref()
+    }
+
     /// Die offene Rückfrage.
     pub fn question(&self) -> Option<&Question> {
         self.question.as_ref()
