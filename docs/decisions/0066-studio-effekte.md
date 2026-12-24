@@ -31,7 +31,7 @@ Zu den 13 eingebauten Effekten kommen 35 weitere, damit ein Song ohne gekaufte P
 * `Lin EQ` hält die Phase nur in Mitten und Höhen (unter 5 Grad Abweichung ab 600 Hz), in den Tiefen dreht er sie wie ein gewöhnlicher EQ. Durchgehend gerade Phase bräuchte 45 ms.
 * `Maxi` und der Limiter halten eine Absenkung mindestens 9 und 10 ms. Das hält Bässe trotz kurzer Vorausschau sauber und kostet bei dichtem Material 0,2 bis 0,3 dB Lautheit.
 * `Atem` erkennt einen Atem erst, während er läuft: Die ersten 100 bis 160 ms bleiben hörbar, danach sinkt er um etwa 14 dB. Er lässt Atem vor dem ersten Ton, Schnappen unter 160 ms und Atem ohne Lücke zum Vokal stehen, damit Laute wie „h“ und „ch“ heil bleiben.
-* `Raum` rechnet seine Räume selbst, eigene Raumaufnahmen lassen sich nicht laden.
+* `Raum` rechnet seine Räume selbst, eigene Raumaufnahmen lassen sich nicht laden. Lange FFT rechnet er in zwölf Stücken über viele Blöcke verteilt. Der teuerste Block von 64 Samples braucht so bei 192 kHz rund 115 von 333 µs statt 440, bei 48 kHz weiter rund 100 von 1333.
 * Eine Hallminderung ist erprobt und verworfen: Fünf Verfahren blieben bei einer Stimme mit 0,8 s Hall unter 2 dB Gewinn, und einige schadeten trockenem Ausklingen.
 * Geprüft ist der Klang mit Messungen an künstlichen Signalen. Ein Hörtest mit echten Aufnahmen steht aus, die Vorgaben können sich danach noch ändern.
 * Offen: Hall aus Raumaufnahmen, Zeiten im Takt. Die Anzeige der Absenkung kam mit ADR 0067, eigene Presets mit ADR 0068.
