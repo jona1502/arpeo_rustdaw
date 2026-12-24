@@ -36,8 +36,8 @@ impl Edit for TuneEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn insert_values(&self, redo: bool) -> Option<InsertState> {
-        Some(self.state(redo))
+    fn insert_values(&self, redo: bool) -> Vec<InsertState> {
+        vec![self.state(redo)]
     }
 
     fn label(&self) -> String {
@@ -96,7 +96,7 @@ impl Shell {
             changes,
             label: label.to_owned(),
         };
-        self.apply_insert_state(Some(edit.state(true)), cx);
+        self.apply_insert_state(edit.state(true), cx);
         self.state.record(edit);
         cx.notify();
     }

@@ -127,7 +127,7 @@ pub struct InsertChanges {
     /// Werte, die der Schritt beim letzten Überqueren verlor, etwa mit einem entfernten Effekt.
     pub lost: Vec<InsertState>,
     /// Werte, die der Edit selbst nennt (siehe [`Edit::insert_values`]).
-    pub values: Option<InsertState>,
+    pub values: Vec<InsertState>,
 }
 
 /// Eine rückgängig zu machende Änderung des Nutzers.
@@ -145,10 +145,10 @@ pub trait Edit: fmt::Debug {
     /// Nimmt die Änderung am Projekt zurück. Standard: ändert nichts.
     fn revert_project(&self, _project: &mut Project) {}
 
-    /// Reglerwerte eines Effekts, die nach dem Wiederholen (`redo`) oder Zurücknehmen gelten. Sie
+    /// Reglerwerte der Effekte, die nach dem Wiederholen (`redo`) oder Zurücknehmen gelten. Sie
     /// liegen außerhalb des Projekts (ADR 0017), die Shell setzt sie. Standard: keine.
-    fn insert_values(&self, _redo: bool) -> Option<InsertState> {
-        None
+    fn insert_values(&self, _redo: bool) -> Vec<InsertState> {
+        Vec::new()
     }
 
     /// Wie der Edit Insert Plätze umsortiert, beim (erneuten) Anwenden (`redo`) oder Zurücknehmen.

@@ -22,10 +22,12 @@ use crate::design::{
     SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
     TRACK_NAME_GAP, TRACK_SWATCH,
 };
+use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
 use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
 use crate::pages::song::{SongEvent, SongPage};
+use crate::popup::effect_logic::InsertOwner;
 use crate::shell::midi_learn::midi_click;
 use crate::song::master_row::{
     MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_detail, menu_items, menu_label,
@@ -383,6 +385,25 @@ pub fn menu(
         .on_mouse_down_out(cx.listener(|page, _: &MouseDownEvent, _, cx| {
             page.close_master_menu(cx);
         }));
+    panel = panel.child(
+        div()
+            .id("master-menu-chains")
+            .debug_selector(|| "master-menu-chains".into())
+            .flex()
+            .items_center()
+            .h(px(INSERT_MENU_ITEM_H))
+            .px(px(INSERT_MENU_PAD_X))
+            .text_size(px(FONT_CHIP))
+            .cursor_pointer()
+            .text_color(Hsla::from(t.text))
+            .hover(move |s| s.bg(Hsla::from(t.control)))
+            .child(CHAINS_ENTRY)
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.close_master_menu(cx);
+                let owner = InsertOwner::Master;
+                cx.emit(SongEvent::OpenChains { owner, at });
+            })),
+    );
     for item in items {
         let id = match item {
             MenuItem::Effect(i) => format!("master-menu-effect-{i}"),

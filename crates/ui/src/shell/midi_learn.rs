@@ -107,7 +107,7 @@ impl Shell {
     }
 
     /// Wartet auf den nächsten bewegten Controller für `target`.
-    fn start_midi_learn(&mut self, target: ControlTarget, cx: &mut Context<Self>) {
+    pub(super) fn start_midi_learn(&mut self, target: ControlTarget, cx: &mut Context<Self>) {
         // Was schon bewegt wurde, gilt noch den alten Zuweisungen.
         self.midi_tick(Instant::now(), cx);
         self.midi_learn.menu = None;

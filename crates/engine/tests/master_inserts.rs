@@ -102,8 +102,10 @@ fn an_emptied_master_chain_is_bit_identical_to_a_fresh_engine() {
     set_kind(&mut tx, 9, None);
     let a = render(&mut fresh, 4096, 128);
     let b = render(&mut used, 4096, 128);
-    // Die Vorausschau des Begrenzers haelt noch ein paar Frames von vorher.
-    let skip = fresh.latency_samples() + 128;
+    // Der Effekt blendet 10 ms aus, und die Vorausschau des Begrenzers haelt noch ein paar Frames
+    // von vorher.
+    let fade = SR as usize / 100;
+    let skip = fresh.latency_samples() + fade + 128;
     for (i, (x, y)) in a.iter().zip(&b).enumerate().skip(skip) {
         assert_eq!(x[0].to_bits(), y[0].to_bits(), "Frame {i}");
         assert_eq!(x[1].to_bits(), y[1].to_bits(), "Frame {i}");

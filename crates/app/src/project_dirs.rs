@@ -87,6 +87,11 @@ pub fn presets_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf
     data_root(xdg, home).map(|d| d.join("presets"))
 }
 
+/// Ordner der eigenen Effektketten: `chains` neben [`presets_root`].
+pub fn chains_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    data_root(xdg, home).map(|d| d.join("chains"))
+}
+
 /// Der Datenordner von Arpeo, `None` ohne absoluten Pfad.
 fn data_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let absolute = |v: Option<&OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
@@ -343,6 +348,8 @@ mod tests {
         let r = presets_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
         assert_eq!(r, PathBuf::from("/x/arpeo/presets"));
         assert_eq!(presets_root(Some(OsStr::new("rel")), None), None);
+        let chains = chains_root(Some(OsStr::new("/x")), None);
+        assert_eq!(chains, Some(PathBuf::from("/x/arpeo/chains")));
     }
 
     #[test]
