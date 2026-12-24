@@ -528,3 +528,165 @@ fn normalize_drops_cables_to_self_unknown_tracks_and_circles() {
     let at = |i: usize| p.mix_order.iter().position(|&x| x == i).unwrap();
     assert!(at(2) < at(1) && at(0) < at(1));
 }
+
+/// Links das eigene Signal, rechts der Schluessel, beide um `latency` spaeter.
+struct Meet {
+    line: Vec<[f32; 2]>,
+    latency: usize,
+    keyed: bool,
+}
+
+/// Verzoegert nur (`keyed` falsch) oder zeigt den Schluessel.
+fn meet(latency: usize, keyed: bool) -> Box<Meet> {
+    Box::new(Meet {
+        line: vec![[0.0; 2]; latency],
+        latency,
+        keyed,
+    })
+}
+
+impl ExternalFx for Meet {
+    fn token(&self) -> u64 {
+        1_000 + self.latency as u64
+    }
+    fn latency_samples(&self) -> usize {
+        self.latency
+    }
+    fn takes_notes(&self) -> bool {
+        false
+    }
+    fn note(&mut self, _: ExternalNote) {}
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_keyed(left, right, None);
+    }
+    fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+    ) {
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            if self.keyed {
+                *r = key.map_or(0.0, |k| k.0[i]);
+            }
+            self.line.push([*l, *r]);
+            [*l, *r] = self.line.remove(0);
+        }
+    }
+    fn all_notes_off(&mut self) {}
+    fn set_param(&mut self, _: u32, _: f32) -> bool {
+        true
+    }
+    fn set_transport(&mut self, _: ExternalTransport) {}
+}
+
+/// Ein Impuls an derselben Stelle auf Spur 0 (stumm, Quelle) und Spur 1 mit dem Schluessel in
+/// Platz 1. `places` sind Kette, Platz und Latenz weiterer Effekte.
+fn impulses(places: &[(usize, usize, usize)], bus: bool) -> (Engine, CommandSender) {
+    let mut p = plan(vec![]);
+    let mut click = vec![0.0; LEN];
+    click[10_000] = 0.5;
+    p.regions = [0, 1]
+        .map(|track| AudioRegion {
+            audio: Arc::new(ClipAudio::mono(click.clone())),
+            ..region(track, 0.0)
+        })
+        .to_vec();
+    p.tracks[0].mute = true;
+    p.tracks[1].pan = 0.0;
+    p.tracks[2].pan = 0.0;
+    p.tracks[1].output = bus.then_some(2);
+    p.keys = vec![PlanKey {
+        track: 1,
+        slot: 1,
+        source: 0,
+    }];
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    tx.set_plan(Box::new(p))
+        .unwrap_or_else(|_| panic!("Ring voll"));
+    tx.install_external(InsertTarget::Plan(1), 1, meet(0, true))
+        .unwrap();
+    for &(chain, slot, latency) in places {
+        tx.install_external(InsertTarget::Plan(chain), slot, meet(latency, false))
+            .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    e.prepare();
+    (e, tx)
+}
+
+fn frames(e: &mut Engine, n: usize, block: usize) -> Vec<[f32; 2]> {
+    let mut out = vec![0.0f32; 2 * n];
+    for b in out.chunks_mut(2 * block) {
+        e.render(b);
+    }
+    out.as_chunks::<2>().0.to_vec()
+}
+
+/// Wo die Latenz auch liegt: im Effekt trifft der Schluessel auf dieselbe Stelle des Songs.
+#[test]
+fn the_key_meets_its_track_on_the_sample() {
+    for places in [
+        &[][..],
+        &[(0, 0, 300)],
+        &[(1, 0, 300)],
+        &[(0, 0, 700), (1, 0, 300)],
+        &[(0, 0, 300), (1, 0, 700)],
+        &[(0, 0, 300), (1, 2, 200), (2, 0, 100)],
+    ] {
+        for bus in [false, true] {
+            for block in [64, 333] {
+                let (mut e, _tx) = impulses(places, bus);
+                let late = e.latency_samples();
+                let out = frames(&mut e, 14_000, block);
+                let peak = |side: usize| {
+                    let loud = |f: &[f32; 2]| f[side].abs() > 0.1;
+                    let hits: Vec<usize> = (0..out.len()).filter(|&i| loud(&out[i])).collect();
+                    assert_eq!(hits.len(), 1, "{places:?} {bus} Seite {side}");
+                    hits[0]
+                };
+                assert_eq!(peak(0), 10_000 + late, "{places:?} {bus}");
+                assert_eq!(peak(1), 10_000 + late, "{places:?} {bus} Schluessel");
+            }
+        }
+    }
+}
+
+/// Kommt vor der Quelle ein Effekt mit Latenz dazu, wandern beide Signale ohne Knack mit.
+#[test]
+fn a_new_latency_before_the_source_does_not_click() {
+    let (mut e, mut tx) = impulses(&[], false);
+    let mut p = plan(vec![]);
+    let tone: Vec<f32> = (0..LEN)
+        .map(|i| 0.4 * (std::f32::consts::TAU * 220.0 * i as f32 / SR as f32).sin())
+        .collect();
+    p.regions = [0, 1]
+        .map(|track| AudioRegion {
+            audio: Arc::new(ClipAudio::mono(tone.clone())),
+            ..region(track, 0.0)
+        })
+        .to_vec();
+    p.tracks[0].mute = true;
+    p.tracks[1].pan = 0.0;
+    p.keys = vec![PlanKey {
+        track: 1,
+        slot: 1,
+        source: 0,
+    }];
+    tx.set_plan(Box::new(p))
+        .unwrap_or_else(|_| panic!("Ring voll"));
+    let mut out = frames(&mut e, 8_000, 256);
+    tx.install_external(InsertTarget::Plan(0), 0, meet(480, false))
+        .unwrap();
+    out.extend(frames(&mut e, 8_000, 256));
+    let steepest = |from: usize, to: usize, side: usize| {
+        let steps = out[from..to].windows(2);
+        steps.fold(0.0f32, |m, w| m.max((w[1][side] - w[0][side]).abs()))
+    };
+    for side in [0, 1] {
+        let (before, after) = (steepest(5_000, 7_900, side), steepest(7_900, 16_000, side));
+        assert!(after < 1.6 * before, "Seite {side}: {after} statt {before}");
+    }
+    let last = &out[14_000..];
+    assert!(last.iter().all(|f| (f[0] - f[1]).abs() < 1e-3));
+}
