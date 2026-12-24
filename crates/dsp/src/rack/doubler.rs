@@ -64,6 +64,8 @@ struct Voice {
     phase: f32,
     /// 1, wenn die Stimme zaehlt, gleitet beim Umschalten.
     level: f32,
+    /// Platz im Bild von -1 bis 1, gleitet beim Umschalten.
+    place: f32,
 }
 
 /// Zusatzstimmen neben dem Direktsignal.
@@ -128,6 +130,7 @@ impl Doubler {
                 fade: 0.0,
                 phase: 0.0,
                 level: 0.0,
+                place: 0.0,
             }; VOICES],
             search_wait: 0,
         };
@@ -141,6 +144,15 @@ impl Doubler {
 
     fn wanted_level(&self, voice: usize) -> f32 {
         if voice < self.count() { 1.0 } else { 0.0 }
+    }
+
+    /// Die dritte von drei Stimmen sitzt in der Mitte.
+    fn wanted_place(&self, voice: usize) -> f32 {
+        if voice == 2 && self.count() == 3 {
+            0.0
+        } else {
+            PAN[voice]
+        }
     }
 
     /// Sprungweite in Samples, bei der das Signal um `delay` am besten zu sich selbst passt.
@@ -244,6 +256,7 @@ impl Doubler {
                 fade: 0.0,
                 phase: 0.0,
                 level: self.wanted_level(i),
+                place: self.wanted_place(i),
             };
         }
     }
@@ -293,17 +306,22 @@ impl Effect for Doubler {
             let width = self.width.next(k);
             let gain = self.gain.next(k);
             let direct = self.direct.next(k);
-            let count = self.count();
             let mut wet = [0.0f32; 2];
             for i in 0..VOICES {
                 let wanted = self.wanted_level(i);
                 let level = self.voices[i].level + (wanted - self.voices[i].level) * k;
                 self.voices[i].level = level;
+                // Eine ausklingende Stimme bleibt, wo sie ist, eine stumme springt.
+                if level < 1e-4 {
+                    self.voices[i].place = self.wanted_place(i);
+                } else if wanted > 0.0 {
+                    self.voices[i].place += (self.wanted_place(i) - self.voices[i].place) * k;
+                }
+                let place = self.voices[i].place;
                 if level < 1e-4 && wanted == 0.0 {
                     continue;
                 }
                 let v = self.voice(i, base, bend, sway, pace) * level;
-                let place = if i == 2 && count == 3 { 0.0 } else { PAN[i] };
                 // Gleiche Leistung an jedem Platz.
                 wet[0] += v * (0.5 - 0.5 * place * width).max(0.0).sqrt();
                 wet[1] += v * (0.5 + 0.5 * place * width).max(0.0).sqrt();
