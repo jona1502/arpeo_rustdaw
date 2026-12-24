@@ -292,6 +292,26 @@ mod tests {
     }
 
     #[test]
+    fn many_time_signatures_are_written_in_one_pass() {
+        let sigs = [TimeSig::new(3, 4).unwrap(), TimeSig::COMMON];
+        let mut p = empty_project();
+        let mut want = Vec::new();
+        let mut tick = 0;
+        for i in 0..100_000_u32 {
+            // Abstände von einem und zwei Takten.
+            let (bar, sig) = (1 + i + i / 2, sigs[i as usize % 2]);
+            p.tempo_map.set_time_sig(bar, sig);
+            want.push(tick);
+            tick += u64::from(1 + i % 2) * sig.ticks_per_bar();
+        }
+        let start = std::time::Instant::now();
+        let got: Vec<u64> = file_from(&p).time_sigs.iter().map(|s| s.tick).collect();
+        assert!(got == want, "falsche Zeiten");
+        // Quadratisch dauert das in diesem Bau weit über eine halbe Minute.
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    #[test]
     fn a_song_without_notes_is_not_written() {
         let out = TempFile::new("leer");
         assert!(StandardMidi.write(&out.0, &empty_project()).is_err());
