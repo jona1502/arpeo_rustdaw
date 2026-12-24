@@ -381,7 +381,7 @@ fn a_stem_keeps_the_sidechain_of_its_track() {
         slot: 0,
         kind: InsertKind::Compressor,
         bypass: false,
-        values: vec![-60.0, 100.0, 0.0, 0.01, 50.0],
+        values: vec![-40.0, 100.0, 0.0, 0.01, 50.0, 24.0],
         plugin: None,
     };
     let ins = vec![(member, vec![gate])];
