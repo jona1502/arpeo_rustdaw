@@ -56,6 +56,8 @@ type Knobs = (InsertKind, Vec<Option<f32>>);
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Sent {
     kind: Option<InsertKind>,
+    /// Die Art geht noch einmal hin, die Engine behält dabei die laufende Instanz.
+    again: bool,
     /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
     bypass: bool,
     /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
@@ -111,6 +113,19 @@ impl InsertMirror {
             rack_revision: 0,
             hold: None,
         }
+    }
+
+    /// Ob der Wert dieses Reglers gerade zurückgehalten wird.
+    pub fn is_waiting(&self, track: TrackId, slot: usize, param: u8) -> bool {
+        let i = usize::from(param);
+        let chain = self.chains.get(&track).and_then(|&c| self.engine.get(c));
+        let sent = chain.and_then(|slots| slots.get(slot));
+        let (Some(sent), Some((kind, values))) = (sent, self.params.get(&(track, slot))) else {
+            return false;
+        };
+        let value = |v: &[Option<f32>]| v.get(i).copied().flatten();
+        sent.kind == Some(*kind)
+            && waits(self.hold, *kind, param, value(values), value(&sent.params))
     }
 
     /// Hält die Werte zurück, die `hold` nennt, `None` gibt sie mit dem nächsten Abgleich frei.
@@ -190,8 +205,9 @@ impl InsertMirror {
             if let Some(v) = sent.params.get_mut(usize::from(param)) {
                 *v = None;
             }
-        } else if rebuild && sent.kind.is_some() {
-            sent.kind = None;
+        } else if rebuild && let Some(kind) = sent.kind {
+            sent.again = true;
+            forget(&mut sent.params, kind, self.hold);
         } else {
             return;
         }
@@ -343,6 +359,33 @@ pub(crate) fn resolve(rack: Option<&PluginRack>, kind: InsertKind) -> Option<Ins
     }
 }
 
+/// Vergisst gesendete Werte, damit sie noch einmal hingehen. Was `hold` nennt, bleibt: die Instanz
+/// läuft weiter, ein wartender Wert wartet auch danach.
+pub(crate) fn forget(sent: &mut [Option<f32>], kind: InsertKind, hold: Option<Hold>) {
+    for (param, sent) in (0..).zip(sent) {
+        if !hold.is_some_and(|held| held(kind, param)) {
+            *sent = None;
+        }
+    }
+}
+
+/// Ob der Wert `want` des Parameters wegen `hold` wartet, die Engine also noch einen anderen hat.
+pub(crate) fn waits(
+    hold: Option<Hold>,
+    kind: InsertKind,
+    param: u8,
+    want: Option<f32>,
+    sent: Option<f32>,
+) -> bool {
+    // Nie gesendet: die Instanz hat ihren Startwert.
+    let start = || match kind {
+        InsertKind::Rack(rack) => rack.params().get(usize::from(param)).map(|p| p.default),
+        _ => None,
+    };
+    let held = hold.is_some_and(|held| held(kind, param));
+    held && want.is_some() && want != sent.or_else(start)
+}
+
 /// Setzt `kind` (aus [`resolve`]) in den Platz, `model` ist die Art im Modell. `false`, wenn der
 /// Befehl nicht in den Ring passte oder die Instanz des Plugins gerade nicht zu haben ist.
 pub(crate) fn install(
@@ -377,12 +420,15 @@ fn sync_slot(
 ) -> bool {
     let kind = want.and_then(|(k, _)| resolve(rack, k));
     let fresh = sent.kind != kind;
-    if fresh {
+    if fresh || sent.again {
         if !install(tx, rack, target, slot, want.map(|(k, _)| k), kind) {
             return false;
         }
         sent.kind = kind;
-        sent.params.clear();
+        sent.again = false;
+        if fresh {
+            sent.params.clear();
+        }
     }
     let (Some(kind), Some((_, bypass))) = (kind, want) else {
         return true;

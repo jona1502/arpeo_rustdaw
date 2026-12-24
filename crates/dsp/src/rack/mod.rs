@@ -4,7 +4,7 @@
 //! ab und die Oberflaeche ihre Regler. Ein neuer Effekt braucht nur seine Datei und einen
 //! Eintrag in der Liste der Arten.
 //!
-//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit [`Param::latency`]:
+//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit `Param::latency`:
 //!
 //! * `latency_samples` meldet den neuen Wert direkt nach `set_param`, nie mehr als
 //!   `max_latency_samples`. `process` und `reset` aendern ihn nicht.
@@ -216,6 +216,38 @@ impl Param {
     }
 }
 
+/// Was eine Tonhoehen Korrektur gerade hoert und tut, nur fuer die Anzeige.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PitchReading {
+    /// Der laufende Ton, `None` in Pausen und bei stimmlosen Lauten.
+    pub tone: Option<PitchTone>,
+    /// Erkannte Tonart, `None`, solange keine feststeht. Sie bleibt in Pausen stehen.
+    pub key: Option<PitchKey>,
+    /// Sicherheit der erkannten Tonart, 0 bis 1.
+    pub certainty: f32,
+    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
+    pub notes: u16,
+}
+
+/// Ein gesungener Ton und seine Korrektur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PitchTone {
+    /// Gesungene Tonhoehe in Halbtoenen (MIDI, 69 ist A mit 440 Hz).
+    pub pitch: f32,
+    /// Zielnote in Halbtoenen.
+    pub target: f32,
+    /// Was die Korrektur gerade hinzugibt, in Cent. Gesungen plus Korrektur ist der Ausgang.
+    pub cents: f32,
+}
+
+/// Eine Tonart in Dur oder Moll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PitchKey {
+    /// Grundton, 0 ist C.
+    pub tonic: u8,
+    pub minor: bool,
+}
+
 /// Ein Effekt mit Reglertabelle.
 pub trait RackEffect: Effect + Send {
     /// Die Regler, der Index gilt in [`RackEffect::set_param`]. Aendert sich nie, denn Projekte
@@ -257,6 +289,12 @@ pub trait RackEffect: Effect + Send {
     /// nichts absenkt. Laeuft im Audio Thread nach jedem Stueck. Bei mehreren Baendern zaehlt
     /// das am staerksten gesenkte, Regler wie Ausgleich, Ausgang und Mix zaehlen nicht.
     fn reduction_db(&self) -> Option<f32> {
+        None
+    }
+
+    /// Was der Effekt gerade hoert, nur fuer die Anzeige. `None` nur bei Arten, die keine
+    /// Tonhoehe messen, ohne Ton ist allein `tone` leer. Laeuft im Audio Thread nach jedem Stueck.
+    fn pitch_reading(&self) -> Option<PitchReading> {
         None
     }
 }

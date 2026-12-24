@@ -261,7 +261,7 @@ pub enum TimelineEvent {
     ToolChanged(Tool),
 }
 
-/// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
+/// Audio oder MIDI Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
 /// Besitzer (die Song Seite) ruft damit `SongPage::import_files`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilesDropped {

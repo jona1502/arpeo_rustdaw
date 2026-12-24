@@ -1,6 +1,6 @@
-//! Die Liste "Presets" eines Effektfensters (ADR 0068).
+//! Die Liste "Presets" eines Effektfensters (ADR 0068) und die Liste der Ketten (ADR 0073).
 //!
-//! Klappt unter der Titelleiste auf: oben die Werkseinstellung und die Werkspresets, darunter die
+//! Die Presets klappen unter der Titelleiste auf, die Ketten neben dem Menü des Platzes: oben die Werkseinstellung und die Werkspresets, darunter die
 //! eigenen, unten das Feld zum Speichern. Die Ansicht liest und schreibt keine Dateien und kennt
 //! keine Reglerwerte, sie meldet Wünsche ([`PresetPanelEvent`]) an die Shell. Überschreiben und
 //! Löschen fragen vorher nach. Enter speichert oder bestätigt, Escape bricht die Frage ab, sonst
@@ -9,85 +9,107 @@
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
     StatefulInteractiveElement, Styled, TextOverflow, Window, div, px,
 };
 
+use crate::assets::FONT_FAMILY;
 use crate::assets::{Icon, icon};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_SMALL, POPUP_RADIUS};
-use crate::fx_params::FxKind;
-use crate::fx_presets::{Preset, PresetList, clean_name, factory};
+use crate::fx_presets::{Preset, PresetEntry, PresetList, clean_name};
 use crate::theme::Theme;
 use crate::widgets::field_bg;
 
 /// Breite der Liste in Pixeln.
 pub const PANEL_W: f32 = 300.0;
 /// Größte Höhe des Teils, der rollt.
-const LIST_H: f32 = 260.0;
+const LIST_H: f32 = 340.0;
+/// Platz für Überschrift, Meldung, Fußzeile und Rand der Liste. In kleinen Fenstern bleibt er frei.
+const AROUND_LIST: f32 = 170.0;
 const ROW_H: f32 = 24.0;
 /// So viele übersprungene Dateien nennt die Liste einzeln.
 const SKIPPED_SHOWN: usize = 3;
 /// Name des Eintrags mit allen Vorgaben.
 pub const DEFAULT_NAME: &str = "Werkseinstellung";
 
+/// Die festen Teile der Liste.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PanelContent {
+    /// Überschrift, `None` ohne.
+    pub title: Option<String>,
+    /// Ob es den Eintrag [`DEFAULT_NAME`] gibt.
+    pub with_default: bool,
+    /// Namen der Einträge ab Werk.
+    pub factory: Vec<&'static str>,
+}
+
 /// Was geladen werden soll.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Choice {
+pub enum Choice<T = Preset> {
     /// Alle Regler auf ihre Vorgabe.
     Default,
-    /// Das Werkspreset mit diesem Index in [`factory`].
+    /// Der Eintrag ab Werk mit diesem Index in [`PanelContent::factory`].
     Factory(usize),
-    /// Ein eigenes.
-    Own(Preset),
+    /// Ein eigener.
+    Own(T),
 }
 
 /// Was die Liste der Shell meldet.
 #[derive(Clone, Debug, PartialEq)]
-pub enum PresetPanelEvent {
+pub enum PresetPanelEvent<T = Preset> {
     /// Laden.
-    Load(Choice),
-    /// Die Reglerwerte unter diesem Namen speichern.
+    Load(Choice<T>),
+    /// Laden und ersetzen, was da ist, die Rückfrage [`Question::Replace`] ist bestätigt.
+    Replace(Choice<T>),
+    /// Den jetzigen Stand unter diesem Namen speichern.
     Save {
         /// Gesäuberter Name.
         name: String,
         /// Ob der Nutzer das Ersetzen bestätigt hat.
         overwrite: bool,
     },
-    /// Das eigene Preset löschen, schon bestätigt.
+    /// Den eigenen Eintrag löschen, schon bestätigt.
     Delete(String),
     /// Liste schließen.
     Close,
 }
 
 /// Eine offene Rückfrage.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Question {
-    /// Preset mit diesem Namen ersetzen?
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question<T = Preset> {
+    /// Eigenen Eintrag mit diesem Namen ersetzen?
     Overwrite(String),
-    /// Preset mit diesem Namen löschen?
+    /// Eigenen Eintrag mit diesem Namen löschen?
     Delete(String),
+    /// Beim Laden ersetzen, was da ist?
+    Replace {
+        /// Was geladen werden soll.
+        choice: Choice<T>,
+        /// Die Frage, sie nennt, was verschwindet.
+        text: String,
+    },
 }
 
 /// Die Liste.
-pub struct PresetPanel {
-    kind: FxKind,
+pub struct PresetPanel<T: PresetEntry = Preset> {
+    content: PanelContent,
     /// Die eigenen, `None` solange gelesen wird.
-    own: Option<PresetList>,
+    own: Option<PresetList<T>>,
     name: String,
-    question: Option<Question>,
+    question: Option<Question<T>>,
     /// Ergebnis der letzten Handlung und ob es ein Fehler ist.
     message: Option<(String, bool)>,
     /// Name des zuletzt geladenen, für die Hervorhebung.
-    loaded: Option<Choice>,
+    loaded: Option<Choice<T>>,
     theme: Theme,
     focus: FocusHandle,
 }
 
-impl PresetPanel {
-    /// Neue Liste für die Art `kind`, die eigenen kommen mit [`Self::set_list`].
-    pub fn new(kind: FxKind, theme: Theme, cx: &mut Context<Self>) -> Self {
+impl<T: PresetEntry> PresetPanel<T> {
+    /// Neue Liste, die eigenen kommen mit [`Self::set_list`].
+    pub fn new(content: PanelContent, theme: Theme, cx: &mut Context<Self>) -> Self {
         Self {
-            kind,
+            content,
             own: None,
             name: String::new(),
             question: None,
@@ -98,18 +120,13 @@ impl PresetPanel {
         }
     }
 
-    /// Die Art, für die die Liste gilt.
-    pub fn kind(&self) -> FxKind {
-        self.kind
-    }
-
-    /// Die eigenen Presets, `None` solange gelesen wird.
-    pub fn own(&self) -> Option<&PresetList> {
+    /// Die eigenen Einträge, `None` solange gelesen wird.
+    pub fn own(&self) -> Option<&PresetList<T>> {
         self.own.as_ref()
     }
 
-    /// Das zuletzt geladene Preset, das die Liste hervorhebt.
-    pub fn loaded(&self) -> Option<&Choice> {
+    /// Der zuletzt geladene Eintrag, den die Liste hervorhebt.
+    pub fn loaded(&self) -> Option<&Choice<T>> {
         self.loaded.as_ref()
     }
 
@@ -121,7 +138,7 @@ impl PresetPanel {
     }
 
     /// Die offene Rückfrage.
-    pub fn question(&self) -> Option<&Question> {
+    pub fn question(&self) -> Option<&Question<T>> {
         self.question.as_ref()
     }
 
@@ -138,10 +155,10 @@ impl PresetPanel {
         }
     }
 
-    /// Zeigt die gelesenen Presets oder warum das Lesen scheiterte.
-    pub fn set_list(&mut self, list: Result<PresetList, String>, cx: &mut Context<Self>) {
+    /// Zeigt die gelesenen Einträge oder warum das Lesen scheiterte.
+    pub fn set_list(&mut self, list: Result<PresetList<T>, String>, cx: &mut Context<Self>) {
         self.own = Some(list.unwrap_or_else(|e| {
-            self.message = Some((format!("Presets nicht lesbar: {e}"), true));
+            self.message = Some((format!("Eigene nicht lesbar: {e}"), true));
             PresetList::default()
         }));
         cx.notify();
@@ -154,13 +171,17 @@ impl PresetPanel {
     }
 
     /// Stellt eine Rückfrage, etwa weil die Datei inzwischen da ist.
-    pub fn ask(&mut self, question: Question, cx: &mut Context<Self>) {
+    pub fn ask(&mut self, question: Question<T>, cx: &mut Context<Self>) {
         self.message = None;
+        if matches!(question, Question::Replace { .. }) {
+            // Noch ist nichts geladen.
+            self.loaded = None;
+        }
         self.question = Some(question);
         cx.notify();
     }
 
-    fn load(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    fn load(&mut self, choice: Choice<T>, cx: &mut Context<Self>) {
         self.question = None;
         self.message = None;
         self.loaded = Some(choice.clone());
@@ -177,7 +198,7 @@ impl PresetPanel {
         let known = self
             .own
             .as_ref()
-            .is_some_and(|l| l.presets.iter().any(|p| p.name == name));
+            .is_some_and(|l| l.presets.iter().any(|p| p.name() == name));
         if known {
             return self.ask(Question::Overwrite(name), cx);
         }
@@ -197,6 +218,7 @@ impl PresetPanel {
                 overwrite: true,
             }),
             Some(Question::Delete(name)) => cx.emit(PresetPanelEvent::Delete(name)),
+            Some(Question::Replace { choice, .. }) => cx.emit(PresetPanelEvent::Replace(choice)),
             None => {}
         }
         cx.notify();
@@ -235,9 +257,9 @@ impl PresetPanel {
     }
 }
 
-impl EventEmitter<PresetPanelEvent> for PresetPanel {}
+impl<T: PresetEntry> EventEmitter<PresetPanelEvent<T>> for PresetPanel<T> {}
 
-impl Focusable for PresetPanel {
+impl<T: PresetEntry> Focusable for PresetPanel<T> {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus.clone()
     }
@@ -279,12 +301,12 @@ fn one_line(text: String) -> gpui::Div {
         .child(text)
 }
 
-impl PresetPanel {
-    fn row(&self, id: String, name: &str, choice: Choice, cx: &mut Context<Self>) -> AnyElement {
+impl<T: PresetEntry> PresetPanel<T> {
+    fn row(&self, id: String, name: &str, choice: Choice<T>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let on = self.loaded.as_ref() == Some(&choice);
         let own = match &choice {
-            Choice::Own(p) => Some(p.name.clone()),
+            Choice::Own(p) => Some(p.name().to_owned()),
             _ => None,
         };
         let selector = id.clone();
@@ -340,20 +362,23 @@ impl PresetPanel {
             .child(text)
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let muted = Hsla::from(self.theme.text_muted);
         let mut list = div()
             .id("preset-list")
+            .debug_selector(|| "preset-list".into())
             .flex()
             .flex_col()
-            .max_h(px(LIST_H))
+            .max_h(room.min(px(LIST_H)).max(px(3.0 * ROW_H)))
             .overflow_y_scroll()
             .text_size(px(FONT_CHIP))
-            .child(self.heading("Ab Werk"))
-            .child(self.row("preset-default".into(), DEFAULT_NAME, Choice::Default, cx));
-        for (i, p) in factory(self.kind).iter().enumerate() {
+            .child(self.heading("Ab Werk"));
+        if self.content.with_default {
+            list = list.child(self.row("preset-default".into(), DEFAULT_NAME, Choice::Default, cx));
+        }
+        for (i, name) in self.content.factory.iter().enumerate() {
             let id = format!("preset-factory-{i}");
-            list = list.child(self.row(id, p.name, Choice::Factory(i), cx));
+            list = list.child(self.row(id, name, Choice::Factory(i), cx));
         }
         list = list.child(self.heading("Eigene"));
         let note = |text: &'static str| {
@@ -372,7 +397,7 @@ impl PresetPanel {
             Some(own) => {
                 for (i, p) in own.presets.iter().enumerate() {
                     let id = format!("preset-own-{i}");
-                    list = list.child(self.row(id, &p.name, Choice::Own(p.clone()), cx));
+                    list = list.child(self.row(id, p.name(), Choice::Own(p.clone()), cx));
                 }
             }
         }
@@ -414,6 +439,7 @@ impl PresetPanel {
                     "Überschreiben",
                 ),
                 Question::Delete(n) => (format!("\u{201e}{n}\u{201c} löschen?"), "Löschen"),
+                Question::Replace { text, .. } => (text.clone(), "Ersetzen"),
             };
             return div()
                 .flex()
@@ -461,7 +487,7 @@ impl PresetPanel {
     }
 }
 
-impl Render for PresetPanel {
+impl<T: PresetEntry> Render for PresetPanel<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let message = self.message.as_ref().map(|(text, bad)| {
@@ -472,8 +498,19 @@ impl Render for PresetPanel {
                 .text_color(Hsla::from(color))
                 .child(text.clone())
         });
+        let room = window.viewport_size().height - px(AROUND_LIST);
+        let title = self.content.title.clone().map(|title| {
+            one_line(title)
+                .flex_none()
+                .px(px(8.0))
+                .pt(px(4.0))
+                .text_size(px(FONT_CHIP))
+                .font_weight(FontWeight::MEDIUM)
+        });
         div()
             .id("preset-panel")
+            // Die Liste liegt neben der Wurzel der Shell, von dort erbt sie die Schrift nicht.
+            .font_family(FONT_FAMILY)
             .key_context("PresetPanel")
             .track_focus(&self.focus)
             .occlude()
@@ -501,7 +538,8 @@ impl Render for PresetPanel {
                     cx.stop_propagation();
                 }),
             )
-            .child(self.list(cx))
+            .children(title)
+            .child(self.list(room, cx))
             .children(self.skipped())
             .children(message)
             .child(self.footer(window, cx))

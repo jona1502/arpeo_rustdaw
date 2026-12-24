@@ -20,7 +20,7 @@ use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
     LatencyReader, LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl,
-    MonitorInput, Motion, PositionReader, ReductionReader, SongPosition, demo_engine,
+    MonitorInput, Motion, PitchReading, PositionReader, ReductionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -30,6 +30,7 @@ use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
 use crate::input_channels::InputChannels;
 use crate::insert_params::switches_latency;
+use crate::insert_sync::Hold;
 use crate::latency::frames_to_micros;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
@@ -839,6 +840,8 @@ pub struct BridgeCore {
     master_take_active: bool,
     /// Ob eine Aufnahme vom Eingang läuft.
     input_take_active: bool,
+    /// Welche Regler die Latenz ihres Effekts ändern.
+    latency_params: Hold,
     /// Hinweis, dass eine Latenz erst nach der Aufnahme umschaltet: `None` noch nicht gegeben,
     /// `Some(true)` wartet auf die Oberfläche.
     latency_hint: Option<bool>,
@@ -931,6 +934,7 @@ impl BridgeCore {
             master_take_active: false,
             input_take_active: false,
             latency_hint: None,
+            latency_params: switches_latency,
             master_take_starts: VecDeque::new(),
             master_take_failed: Vec::new(),
             audio_log_pending: VecDeque::new(),
@@ -1109,7 +1113,8 @@ impl BridgeCore {
     /// Setzt den Zugang zu den MIDI Ports (der Start mit Audio nimmt `midir`).
     pub fn set_midi_backend(&mut self, backend: Box<dyn MidiBackend>) {
         let input = self.midi.input().map(str::to_owned);
-        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot));
+        let surface = Arc::clone(self.midi.surface());
+        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot)).with_surface(surface);
         self.midi.set_input(input);
     }
 
@@ -1162,21 +1167,18 @@ impl BridgeCore {
             self.latency_hint = None;
         }
         if let Some(plans) = &mut self.plans {
-            plans.set_hold(recording.then_some(switches_latency));
-        }
-    }
-
-    /// Merkt den Hinweis vor, wenn dieser Wert warten muss.
-    fn hint_latency(&mut self, kind: InsertKind, param: u8) {
-        let recording = self.input_take_active || self.master_take_active;
-        if recording && switches_latency(kind, param) {
-            self.latency_hint.get_or_insert(true);
+            plans.set_hold(recording.then_some(self.latency_params));
         }
     }
 
     /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
     pub fn take_midi_played(&mut self) -> Vec<(u8, u8)> {
         self.midi.take_played()
+    }
+
+    /// Die Plätze der Regler, die der Oberfläche gehören (ADR 0071).
+    pub fn control_surface(&self) -> &crate::midi_surface::ControlSurface {
+        self.midi.surface()
     }
 
     /// Schickt ein Live Ereignis an die aktuelle Engine, `false` wenn es verloren ging.
@@ -1514,9 +1516,11 @@ impl BridgeCore {
         value: f32,
     ) {
         self.sync_hold();
-        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
-            plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
+            let waits = plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
+            if waits {
+                self.latency_hint.get_or_insert(true);
+            }
         }
     }
 
@@ -1564,6 +1568,18 @@ impl BridgeCore {
             .map_or(0.0, |target| self.reductions.read(target, slot))
     }
 
+    /// Was die Tonhöhen Korrektur im Platz `slot` der Spur (`None` ist der Master) gerade hört
+    /// (ADR 0070).
+    pub fn insert_pitch(&self, track: Option<TrackId>, slot: usize) -> Option<PitchReading> {
+        self.reductions.read_pitch(self.insert_target(track)?, slot)
+    }
+
+    /// Verzögerung des Effekts im Platz `slot` der Spur (`None` ist der Master) in Millisekunden,
+    /// `None`, solange er nicht rechnet (ADR 0070).
+    pub fn insert_delay(&self, track: Option<TrackId>, slot: usize) -> Option<f32> {
+        self.reductions.read_delay(self.insert_target(track)?, slot)
+    }
+
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
     pub fn set_master_insert_param(
         &mut self,
@@ -1573,9 +1589,11 @@ impl BridgeCore {
         value: f32,
     ) {
         self.sync_hold();
-        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
-            plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
+            let waits = plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
+            if waits {
+                self.latency_hint.get_or_insert(true);
+            }
         }
     }
 
@@ -2057,6 +2075,30 @@ pub fn live_of(msg: rustdaw_ui::link::LiveMsg) -> LiveNote {
     }
 }
 
+/// Die Messwerte der Tonhöhen Korrektur, wie die Oberfläche sie kennt (ADR 0070).
+#[cfg(feature = "gui")]
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+fn pitch_frame(reading: &PitchReading) -> rustdaw_ui::link::PitchFrame {
+    use rustdaw_model::KeyMode;
+    rustdaw_ui::link::PitchFrame {
+        tone: reading.tone.map(|tone| rustdaw_ui::link::ToneFrame {
+            pitch: tone.pitch,
+            target: tone.target,
+            cents: tone.cents,
+        }),
+        key: reading.key.map(|key| {
+            let mode = if key.minor {
+                KeyMode::Minor
+            } else {
+                KeyMode::Major
+            };
+            (key.tonic, mode)
+        }),
+        certainty: reading.certainty,
+        notes: reading.notes,
+    }
+}
+
 #[cfg(all(feature = "audio", feature = "gui"))]
 impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn send(&mut self, cmd: Command) {
@@ -2115,6 +2157,30 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         self.core.borrow_mut().take_midi_played()
     }
 
+    fn take_controls(&mut self) -> Vec<rustdaw_ui::midi_learn::ControlMove> {
+        use rustdaw_ui::midi_learn::{ControlMove, MidiControl};
+        let moves = self.core.borrow().control_surface().take();
+        moves
+            .into_iter()
+            .filter_map(|((channel, number), value)| {
+                let control = MidiControl::new(channel, number)?;
+                Some(ControlMove { control, value })
+            })
+            .collect()
+    }
+
+    fn controls_epoch(&self) -> u64 {
+        self.core.borrow().control_surface().epoch()
+    }
+
+    fn claim_controls(&mut self, controls: &[rustdaw_ui::midi_learn::MidiControl], learning: bool) {
+        let claimed: Vec<_> = controls.iter().map(|c| (c.channel(), c.number())).collect();
+        self.core
+            .borrow()
+            .control_surface()
+            .claim(&claimed, learning);
+    }
+
     fn set_audio_log(&mut self, minutes: u32) {
         self.core.borrow_mut().set_audio_log(minutes);
     }
@@ -2167,6 +2233,21 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             InsertOwner::Master => None,
         };
         self.core.borrow().insert_reduction(track, slot)
+    }
+
+    fn insert_pitch(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> Option<rustdaw_ui::link::PitchFrame> {
+        let reading = self.core.borrow().insert_pitch(owner.track(), slot)?;
+        Some(pitch_frame(&reading))
+    }
+
+    fn insert_delay(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> Option<f32> {
+        self.core.borrow().insert_delay(owner.track(), slot)
     }
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
@@ -3656,6 +3737,24 @@ mod tests {
     }
 
     #[test]
+    fn knobs_of_a_new_track_wait_for_its_plan() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        // Eine duplizierte Spur: die Oberfläche schickt ihre Werte vor dem Song Stand.
+        core.set_insert_param(TrackId(5), 2, InsertKind::Eq, 2, 6.0);
+        out.send_inserts(vec![eq_on(5, 2)]);
+        out.send_plan(dc_plan(2), vec![TrackId(5)]);
+        let _ = events(&mut core);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+    }
+
+    #[test]
     fn the_analyzer_follows_the_chain_of_a_song_track_and_the_master() {
         use rustdaw_engine::InsertTarget;
         let (mut core, mut engine) = BridgeCore::demo(SR);
@@ -3755,6 +3854,58 @@ mod tests {
     }
 
     #[test]
+    fn a_place_without_a_voice_reports_no_pitch() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        assert_eq!(core.insert_pitch(Some(TrackId(4)), 0), None, "keine Spur");
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        for track in [Some(TrackId(4)), Some(TrackId(99)), None] {
+            assert_eq!(core.insert_pitch(track, 0), None, "{track:?}");
+        }
+        let delay = core.insert_delay(Some(TrackId(4)), 0);
+        assert!(
+            delay.is_some_and(|ms| ms > 0.0),
+            "der Limiter schaut voraus"
+        );
+        assert_eq!(core.insert_delay(Some(TrackId(99)), 0), None);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_pitch_reading_keeps_its_values_for_the_window() {
+        use rustdaw_model::KeyMode;
+        let reading = PitchReading {
+            tone: Some(rustdaw_engine::PitchTone {
+                pitch: 57.2,
+                target: 57.0,
+                cents: -20.0,
+            }),
+            key: Some(rustdaw_engine::PitchKey {
+                tonic: 9,
+                minor: true,
+            }),
+            certainty: 0.8,
+            notes: 0b101,
+        };
+        let frame = pitch_frame(&reading);
+        assert_eq!(frame.key, Some((9, KeyMode::Minor)));
+        let tone = frame.tone.unwrap();
+        assert_eq!((tone.pitch, tone.target, tone.cents), (57.2, 57.0, -20.0));
+        assert_eq!(frame.certainty, 0.8);
+        let pause = pitch_frame(&PitchReading {
+            tone: None,
+            ..reading
+        });
+        assert_eq!((pause.tone, pause.key), (None, frame.key));
+        assert_eq!(frame.notes, 0b101);
+    }
+
+    #[test]
     fn a_new_engine_gets_the_inserts_and_knobs_again() {
         let (mut core, mut old) = BridgeCore::demo(SR);
         let (out, inbox) = crate::plan_link::plan_channel();
@@ -3791,45 +3942,83 @@ mod tests {
         assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
     }
 
-    /// Jeder Regler der Studio Effekte, der die Latenz ändert, wartet auf das Ende der Aufnahme.
+    /// Die Verdrahtung der Sperre, geprüft an der Obergrenze des Limiters: sie steht hier für einen
+    /// Regler, der die Latenz ändert, und ist am Pegel zu hören.
     #[test]
-    fn no_latency_switches_during_a_take() {
-        use rustdaw_engine::InsertTarget;
-        for &rack in rustdaw_dsp::rack::RackKind::ALL {
-            let kind = InsertKind::Rack(rack);
-            let switch = (0..kind.param_count()).find(|&p| switches_latency(kind, p));
-            let Some(param) = switch else {
-                continue;
-            };
+    fn a_latency_value_waits_for_the_end_of_every_take_and_says_so() {
+        let limiter = InsertKind::Limiter;
+        for (master_slot, master_take) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let what = format!("Master Platz {master_slot}, Master Aufnahme {master_take}");
             let (mut core, mut engine) = BridgeCore::demo(SR);
+            core.latency_params = |kind, param| (kind, param) == (InsertKind::Limiter, 0);
             let (out, inbox) = crate::plan_link::plan_channel();
             core.connect_plans(inbox);
-            let mut slots = limiter_on(4, 0);
-            slots.slots[0] = Some((kind, false));
-            out.send_inserts(vec![slots]);
+            if master_slot {
+                out.send_master(limiter_on(0, 0).slots);
+            } else {
+                out.send_inserts(vec![limiter_on(4, 0)]);
+            }
             out.send_plan(dc_plan(1), vec![TrackId(4)]);
             let _ = events(&mut core);
             core.send(Command::Play);
-            let _ = last_left(&mut engine, 9_600);
-            let chain = core.insert_target(Some(TrackId(4))).expect("Kette");
-            assert!(matches!(chain, InsertTarget::Plan(_)));
-            let before = engine.latency_samples();
-            core.set_input_take(true);
-            core.set_insert_param(TrackId(4), 0, kind, param, 1.0);
-            let _ = events(&mut core);
-            let _ = last_left(&mut engine, 9_600);
-            assert_eq!(
-                engine.latency_samples(),
-                before,
-                "{kind:?} waehrend der Aufnahme"
-            );
-            assert!(core.take_latency_hint().is_some());
-            assert_eq!(core.take_latency_hint(), None, "nur einmal je Aufnahme");
-            core.set_input_take(false);
-            let _ = events(&mut core);
-            let _ = last_left(&mut engine, 9_600);
-            assert_ne!(engine.latency_samples(), before, "{kind:?} danach");
+            let turn = |core: &mut BridgeCore, db: f32| {
+                if master_slot {
+                    core.set_master_insert_param(0, limiter, 0, db);
+                } else {
+                    core.set_insert_param(TrackId(4), 0, limiter, 0, db);
+                }
+            };
+            let hear = |core: &mut BridgeCore, engine: &mut Engine| {
+                let _ = events(core);
+                last_left(engine, 4_800)
+            };
+            turn(&mut core, -20.0);
+            let before = hear(&mut core, &mut engine);
+            assert_eq!(core.take_latency_hint(), None, "{what}: ohne Aufnahme");
+
+            let dir = std::env::temp_dir().join(format!(
+                "arpeo-latency-hold-{}-{master_slot}",
+                std::process::id()
+            ));
+            if master_take {
+                core.start_master_take_in(Some(dir.clone()));
+            } else {
+                core.set_input_take(true);
+            }
+            // Derselbe Wert noch einmal, etwa aus einem Preset: es wartet nichts.
+            turn(&mut core, -20.0);
+            assert_eq!(core.take_latency_hint(), None, "{what}: unverändert");
+            turn(&mut core, -40.0);
+            let during = hear(&mut core, &mut engine);
+            assert!((during - before).abs() < 1e-4, "{what}: {before} {during}");
+            assert!(core.take_latency_hint().is_some(), "{what}");
+            turn(&mut core, -39.0);
+            assert_eq!(core.take_latency_hint(), None, "{what}: nur einmal");
+
+            if master_take {
+                core.stop_master_take();
+            } else {
+                core.set_input_take(false);
+            }
+            let after = hear(&mut core, &mut engine);
+            assert!(after < 0.5 * before, "{what}: {before} {after}");
+            let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Die Brücke sperrt genau die Regler, die ihr Effekt als solche ausweist.
+    #[test]
+    fn the_bridge_holds_the_params_that_switch_the_latency() {
+        let (core, _engine) = BridgeCore::demo(SR);
+        for &rack in rustdaw_dsp::rack::RackKind::ALL {
+            for (param, p) in (0..).zip(rack.params()) {
+                let held = (core.latency_params)(InsertKind::Rack(rack), param);
+                assert_eq!(held, p.latency, "{rack:?} {param}");
+            }
+        }
+        assert!(!(core.latency_params)(InsertKind::Limiter, 0));
     }
 
     /// Positionen in den Ereignissen.

@@ -13,11 +13,15 @@ pub mod buffer_watch;
 pub mod cached_probe;
 pub mod capture;
 #[cfg(feature = "gui")]
+pub mod chain_presets;
+#[cfg(feature = "gui")]
 pub mod chord_decode;
 pub mod clip_loader;
 #[cfg(feature = "gui")]
 pub mod clip_status;
 pub mod clip_sync;
+#[cfg(feature = "gui")]
+pub mod controller_file;
 #[cfg(feature = "gui")]
 pub mod decode_probe;
 #[cfg(feature = "gui")]
@@ -41,7 +45,10 @@ pub mod master_sync;
 #[cfg(test)]
 mod melody_tests;
 pub mod metronome;
+#[cfg(feature = "gui")]
+pub mod midi_files;
 pub mod midi_input;
+pub mod midi_surface;
 pub mod migrate;
 pub mod offline;
 pub mod pad_plan;
@@ -56,6 +63,8 @@ pub mod plugin_fx;
 #[cfg(feature = "gui")]
 pub mod plugin_port;
 pub mod plugin_rack;
+#[cfg(feature = "gui")]
+mod preset_files;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;

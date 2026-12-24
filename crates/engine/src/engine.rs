@@ -179,8 +179,11 @@ impl std::error::Error for CommandQueueFull {}
 const FX_CAPACITY: usize = COMMAND_CAPACITY;
 /// Plaetze im Rueckgabe Ring. Hoechstens so viele Instanzen kommen zurueck, wie Befehle seit dem
 /// letzten Leeren durch den Sender verarbeitet wurden (hoechstens ein voller Befehlsring plus
-/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve.
-const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
+/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve. Dazu kommen die, die beim
+/// Leeren noch ausblendeten, hoechstens eine je Platz aller Ketten
+/// (die des Plans, dazu Master und Testmuster).
+const BACK_CAPACITY: usize =
+    COMMAND_CAPACITY + 2 + (crate::PLAN_MIX_TRACKS + 8) * crate::INSERT_SLOTS;
 /// Plaetze im Rueckgabe Ring der Plaene. Zwischen zwei Leerungen durch den Sender (jedes
 /// `set_plan`, `send` und `reclaim`) leben hoechstens die Plaene im Ring, der aktuelle und der
 /// ausblendende, alle koennen zurueckkommen. Dazu ein Platz Reserve.
@@ -417,6 +420,8 @@ pub struct Engine {
     master: f32,
     swing: f32,
     tracks: Vec<Track>,
+    /// Ob in einer Kette noch ein ersetzter Effekt ausblenden kann.
+    leaving: bool,
     /// Ein Sampler je Spur, gleiche Reihenfolge wie `tracks`.
     samplers: Vec<Sampler<MAX_VOICES>>,
     step: usize,
@@ -553,6 +558,7 @@ impl Engine {
             faders,
             master_ramp: Ramp::new(master, ramp),
             started: false,
+            leaving: false,
             inserts,
             key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
@@ -770,6 +776,22 @@ impl Engine {
         .and_then(|c| c.sidechain(slot))
     }
 
+    /// Schickt Effekte zurueck, die fertig ausgeblendet sind.
+    fn collect_left(&mut self) {
+        if !std::mem::take(&mut self.leaving) {
+            return;
+        }
+        let master = std::iter::once(&mut self.master_inserts);
+        let chains = self.inserts.iter_mut().chain(master);
+        for chain in chains.chain(self.playback.chains_mut()) {
+            while let Some(old) = chain.take_left() {
+                self.rx.give_back(old);
+            }
+            chain.mark_leaving();
+            self.leaving |= chain.is_leaving();
+        }
+    }
+
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
     fn chain_mut(&mut self, target: InsertTarget) -> Option<&mut InsertChain> {
         match target {
@@ -860,6 +882,7 @@ impl Engine {
                         (None, Some(fx)) => Some(fx),
                         _ => None,
                     };
+                    self.leaving = true;
                     if let Some(old) = old {
                         self.rx.give_back(old);
                     }
@@ -1156,6 +1179,7 @@ impl Engine {
         self.click_r = click_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
+        self.collect_left();
         self.frames_rendered += frames.len() as u64;
         let sounds_at = self.frames_rendered + self.latency as u64;
         let run = self.playback.run(self.frames_rendered);

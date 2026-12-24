@@ -12,7 +12,7 @@ use super::lane_target::LaneOwner;
 use crate::history::{Commands, Edit};
 
 /// Die Lanes des Besitzers zum Ändern, `None` ohne die Spur.
-fn lanes_mut(project: &mut Project, owner: LaneOwner) -> Option<&mut Vec<AutoLane>> {
+pub(crate) fn lanes_mut(project: &mut Project, owner: LaneOwner) -> Option<&mut Vec<AutoLane>> {
     match owner {
         LaneOwner::Master => Some(&mut project.master_lanes),
         LaneOwner::Track(id) => project.track_mut(id).map(|t| &mut t.lanes),

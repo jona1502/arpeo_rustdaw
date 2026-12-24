@@ -17,7 +17,7 @@ pub const LEVEL: u8 = 0;
 pub const LIVE: u8 = 1;
 
 const PARAMS: [Param; 2] = [
-    Param::linear("Pegel", (0.5, 2.0), 1.0, Unit::None),
+    Param::linear("Pegel", (0.1, 10.0), 1.0, Unit::None),
     Param::choice("Live", &["Aus", "An"], 0).with_latency(),
 ];
 

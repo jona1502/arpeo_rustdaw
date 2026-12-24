@@ -6,8 +6,6 @@
 use rustdaw_model::{Project, TrackId, TrackKind};
 
 use crate::fx_params::FxKind;
-use crate::history::{Commands, Edit, InsertState};
-use crate::popup::effect_logic::Key;
 
 /// Nummer des Reglers "Ziel" (0 Tonart, 1 Melodie).
 pub const GOAL: usize = 31;
@@ -71,45 +69,9 @@ pub fn keep_source(kind: FxKind, before: &[f32], values: &mut [f32]) {
     }
 }
 
-/// Die Wahl der Melodie als Undo Schritt.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChooseMelodyEdit {
-    /// Der Platz.
-    pub key: Key,
-    /// Art des Effekts.
-    pub kind: FxKind,
-    /// Alle Werte vorher.
-    pub from: Vec<f32>,
-    /// Alle Werte nachher.
-    pub to: Vec<f32>,
-}
-
-impl Edit for ChooseMelodyEdit {
-    fn apply(&self, _out: &mut Commands) {}
-
-    fn revert(&self, _out: &mut Commands) {}
-
-    fn insert_values(&self, redo: bool) -> Option<InsertState> {
-        Some(InsertState {
-            key: self.key,
-            kind: self.kind,
-            values: if redo { &self.to } else { &self.from }.clone(),
-        })
-    }
-
-    fn approx_bytes(&self) -> usize {
-        std::mem::size_of_val(self) + (self.from.len() + self.to.len()) * std::mem::size_of::<f32>()
-    }
-
-    fn label(&self) -> String {
-        "Melodie für Tune wählen".to_owned()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::popup::effect_logic::InsertOwner;
     use rustdaw_model::{Rgb, Track};
 
     fn song() -> Project {
@@ -164,19 +126,6 @@ mod tests {
         assert_eq!(choose(&start, Some(TrackId(MAX_ID + 1))), None);
         let last = choose(&start, Some(TrackId(MAX_ID))).unwrap();
         assert_eq!(last[SOURCE] as u32 - 1, MAX_ID);
-    }
-
-    #[test]
-    fn undo_gives_back_every_knob() {
-        let from = vec![0.5; SOURCE + 1];
-        let edit = ChooseMelodyEdit {
-            key: (InsertOwner::Track(TrackId(4)), 2),
-            kind: FxKind::from_name("Tune").unwrap(),
-            from: from.clone(),
-            to: choose(&from, Some(TrackId(9))).unwrap(),
-        };
-        assert_eq!(edit.insert_values(false).unwrap().values, from);
-        assert_eq!(edit.insert_values(true).unwrap().values, edit.to);
     }
 
     #[test]

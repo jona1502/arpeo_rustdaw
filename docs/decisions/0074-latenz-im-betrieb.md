@@ -14,6 +14,7 @@ Status: angenommen. Berührt weder `model` noch `protocol`. Ändert den Vertrag 
   4. In 10 ms zum Effekt an der neuen Stelle. Im selben Takt blenden die Leitungen der anderen Spuren, der Sends, Busse und des Klicks.
 * **Weich ohne Knick.** Diese Blenden und die des Ausgleichs beginnen und enden mit Steigung 0. Eine gerade Rampe knickt an beiden Enden, der Prüfer im Test hört das.
 * **Schnelles Hin und Her** fasst der Platz zusammen: Es gilt der letzte Wert, eine begonnene Blende läuft zu Ende. Während ein Plan Wechsel überblendet, wartet das Umschalten.
+* **Zusammen mit Einsetzen und Entfernen** ([0073](0073-effektketten.md)): Ein Effekt, der noch einblendet, schaltet erst danach um. Wird er mitten im Umschalten ersetzt, nimmt er seine laufenden Blenden mit in das Ausblenden.
 * **Während einer Aufnahme gesperrt**, vom Eingang wie vom Master. Die Aufnahme rechnet mit der Latenz ihres Beginns, danach läge sie um die Differenz versetzt. Die Brücke hält den Wert zurück, egal ob er vom Regler, aus einem Preset oder vom Rückgängig kommt, schickt ihn nach dem Ende und sagt es in der Statuszeile.
 * **Vor dem ersten Block** gilt der neue Wert sofort. Laden, Einfrieren und Export brauchen deshalb nichts Eigenes.
 * **Keine Automation.** Ein Export schneidet die Latenz des Anfangs ab. Schaltet eine Lane mitten im Lied um, verrutscht der Rest der Datei. Die Lane gibt es im Menü nicht, die Engine übergeht sie auch in einem Plan.

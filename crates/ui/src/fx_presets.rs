@@ -5,7 +5,7 @@
 //! [`EffectPresets`], immer aus einem Hintergrund Task.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::fx_params::FxKind;
 use crate::fx_values::{defaults, normalize};
@@ -32,13 +32,34 @@ pub struct Preset {
     pub values: Vec<(String, f32)>,
 }
 
-/// Die eigenen Presets eines Effekts.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PresetList {
+/// Was eine Liste zeigt und eine Ablage speichert: ein Preset oder eine Kette.
+pub trait PresetEntry: Clone + PartialEq + 'static {
+    /// Der Name in der Liste.
+    fn name(&self) -> &str;
+}
+
+impl PresetEntry for Preset {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Die eigenen Presets eines Effekts oder die eigenen Ketten.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetList<T = Preset> {
     /// Nach Name sortiert.
-    pub presets: Vec<Preset>,
+    pub presets: Vec<T>,
     /// Übersprungene Dateien, je eine Meldung mit Dateiname und Grund.
     pub skipped: Vec<String>,
+}
+
+impl<T> Default for PresetList<T> {
+    fn default() -> Self {
+        Self {
+            presets: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
 }
 
 /// Warum ein Preset nicht gespeichert wurde.
@@ -61,6 +82,41 @@ pub trait EffectPresets: Send + Sync {
 
     /// Löscht das Preset `name`. Fehlt es schon, ist das kein Fehler.
     fn delete(&self, effect: &str, name: &str) -> Result<(), String>;
+}
+
+/// Ablage einer Liste, etwa der eigenen Ketten. Für die Aufrufe gilt dasselbe wie bei
+/// [`EffectPresets`].
+pub trait PresetStore<T>: Send + Sync {
+    /// Alle Einträge.
+    fn list(&self) -> Result<PresetList<T>, String>;
+
+    /// Legt `entry` ab. Einen vorhandenen ersetzt nur, wer `overwrite` setzt.
+    fn save(&self, entry: &T, overwrite: bool) -> Result<(), SaveError>;
+
+    /// Löscht den Eintrag `name`. Fehlt er schon, ist das kein Fehler.
+    fn delete(&self, name: &str) -> Result<(), String>;
+}
+
+/// Die Presets eines Effekts als [`PresetStore`].
+pub struct OfEffect {
+    /// Kurzname des Effekts.
+    pub effect: String,
+    /// Die Ablage aller Effekte.
+    pub all: Arc<dyn EffectPresets>,
+}
+
+impl PresetStore<Preset> for OfEffect {
+    fn list(&self) -> Result<PresetList, String> {
+        self.all.list(&self.effect)
+    }
+
+    fn save(&self, preset: &Preset, overwrite: bool) -> Result<(), SaveError> {
+        self.all.save(&self.effect, preset, overwrite)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.all.delete(&self.effect, name)
+    }
 }
 
 /// Presets nur im Arbeitsspeicher, für Tests und die Oberfläche ohne app.
@@ -99,6 +155,40 @@ impl EffectPresets for MemoryPresets {
     }
 }
 
+/// Ein [`PresetStore`] nur im Arbeitsspeicher, für Tests und die Mock Engine.
+pub struct MemoryStore<T>(Mutex<BTreeMap<String, T>>);
+
+impl<T> Default for MemoryStore<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: PresetEntry + Send> PresetStore<T> for MemoryStore<T> {
+    fn list(&self) -> Result<PresetList<T>, String> {
+        let stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(PresetList {
+            presets: stored.values().cloned().collect(),
+            skipped: Vec::new(),
+        })
+    }
+
+    fn save(&self, entry: &T, overwrite: bool) -> Result<(), SaveError> {
+        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !overwrite && stored.contains_key(entry.name()) {
+            return Err(SaveError::Exists);
+        }
+        stored.insert(entry.name().to_owned(), entry.clone());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.remove(name);
+        Ok(())
+    }
+}
+
 /// Das Laden eines Presets als Undo Schritt. Zurücknehmen stellt alle Regler auf den Stand vor
 /// dem Laden, auch die danach von Hand bewegten: einzelne Regler zeichnet der Verlauf nicht auf.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,12 +210,12 @@ impl Edit for LoadPresetEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn insert_values(&self, redo: bool) -> Option<InsertState> {
-        Some(InsertState {
+    fn insert_values(&self, redo: bool) -> Vec<InsertState> {
+        vec![InsertState {
             key: self.key,
             kind: self.kind,
             values: if redo { &self.to } else { &self.from }.clone(),
-        })
+        }]
     }
 
     fn approx_bytes(&self) -> usize {
@@ -207,6 +297,30 @@ pub fn values_of(kind: FxKind, named: &[(String, f32)]) -> Vec<f32> {
             && value.is_finite()
         {
             *slot = normalize(&param, *value);
+        }
+    }
+    out
+}
+
+/// Die Noten der eigenen Tonleiter in Tune, je ein Schalter.
+const OWN_SCALE: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
+];
+
+/// Ob der Regler zum Song gehört (Tonart, Stimmung, Stimmlage). Presets ab Werk und Ketten lassen
+/// ihn stehen.
+pub(crate) fn of_the_song(knob: &str) -> bool {
+    factory::OF_THE_SONG.contains(&knob) || OWN_SCALE.contains(&knob)
+}
+
+/// Wie [`values_of`], die Regler des Songs kommen aber nie aus `named`: sie behalten die Werte in
+/// `current`, ohne ihn gilt ihre Vorgabe.
+pub(crate) fn resolve(kind: FxKind, named: &[(String, f32)], current: Option<&[f32]>) -> Vec<f32> {
+    let mut out = values_of(kind, named);
+    for (index, slot) in out.iter_mut().enumerate() {
+        if let Some(param) = kind.param(index).filter(|p| of_the_song(p.name)) {
+            let kept = current.and_then(|c| c.get(index)).copied();
+            *slot = kept.unwrap_or_else(|| param.default_value());
         }
     }
     out
@@ -349,12 +463,20 @@ mod tests {
     #[test]
     fn a_factory_preset_keeps_the_key_of_the_song() {
         let kind = FxKind::from_name("Tune").unwrap();
-        let mut current = defaults(kind);
-        (current[0], current[1], current[2], current[5]) = (9.0, 2.0, 333.0, 2.0);
+        let name = |i: usize| kind.param(i).unwrap().name;
+        let current: Vec<f32> = (0..kind.param_count())
+            .map(|i| kind.param(i).unwrap().value_at(0.7))
+            .collect();
         for p in factory(kind) {
             let got = p.resolve(kind, &current);
-            assert_eq!((got[0], got[1], got[5]), (9.0, 2.0, 2.0), "{}", p.name);
-            assert_ne!(got[2], 333.0, "{}", p.name);
+            for i in 0..got.len() {
+                let kept = factory::OF_THE_SONG.contains(&name(i));
+                assert!(!kept || got[i] == current[i], "{} {}", p.name, name(i));
+            }
+            assert_ne!(got, current, "{}", p.name);
+        }
+        for name in ["Tonart", "Grundton", "Tonleiter", "Live"] {
+            assert!(factory::OF_THE_SONG.contains(&name), "{name}");
         }
     }
 
