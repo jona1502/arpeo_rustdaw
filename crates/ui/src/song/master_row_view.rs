@@ -19,8 +19,7 @@ use rustdaw_model::Project;
 use crate::design::{
     CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
     INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H, SLIDER_THUMB,
-    SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_NAME_GAP, TRACK_SWATCH,
+    SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_SWATCH,
 };
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
@@ -99,7 +98,7 @@ pub fn row(
                 .child(format!("{} dB", format_db(state.db))),
         );
     let body = match slider_width(cols.track) {
-        // Zu schmal für den Regler: der Name allein.
+        // Zu schmal für den Regler: Name und Wert allein.
         None => div()
             .flex()
             .items_center()
@@ -107,7 +106,7 @@ pub fn row(
             .min_w_0()
             .h_full()
             .ml(px(TRACK_NAME_GAP))
-            .child(name_only(&t)),
+            .child(name),
         Some(width) => div()
             .flex()
             .flex_col()
@@ -123,8 +122,8 @@ pub fn row(
                     .child(slider(state, width, &t, cx)),
             ),
     };
-    // Statt Pfeil und Farbe ein neutrales Quadrat, statt M, S, Rec, I freier Platz: so liegen
-    // Name und Regler genau unter denen der Spuren.
+    // Statt Pfeil und Farbe ein neutrales Quadrat: so liegen Name und Regler genau unter denen der
+    // Spuren. M, S, Rec und I gibt es hier nicht, ihr Platz gehört dem Namen und dem Wert.
     let name_cell = div()
         .id("master-name-cell")
         .debug_selector(|| "master-name-cell".into())
@@ -148,12 +147,7 @@ pub fn row(
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.text_dim)),
         )
-        .child(body)
-        .child(
-            div()
-                .flex_none()
-                .w(px(4.0 * TRACK_BUTTON + 3.0 * TRACK_BUTTON_GAP)),
-        );
+        .child(body);
 
     let mut insert_cell = div()
         .flex()
@@ -188,16 +182,6 @@ pub fn row(
         .child(name_cell)
         .when(cols.inserts > 0.0, |d| d.child(insert_cell))
         .when(cols.sends > 0.0, |d| d.child(send_cell))
-}
-
-/// Der Name allein, wenn die Spalte für den Regler zu schmal ist.
-fn name_only(t: &Theme) -> Div {
-    div()
-        .debug_selector(|| "master-label".into())
-        .truncate()
-        .text_size(px(FONT_TRACK))
-        .text_color(Hsla::from(t.text))
-        .child(MASTER_LABEL)
 }
 
 /// Der Regler: eine waagrechte Bahn wie im Spurkopf. Ziehen (mit Umschalt fein), Mausrad und
