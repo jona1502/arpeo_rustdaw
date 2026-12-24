@@ -72,6 +72,7 @@ impl SongPage {
             assets: &self.assets.borrow(),
             values,
             plugins,
+            frozen: &self.frozen,
             master_volume_db,
             bpm,
             loop_range: self.loop_range(cx),
@@ -130,7 +131,6 @@ impl SongPage {
         self.imported.clear();
         self.monitored.clear();
         self.freezing.clear();
-        self.frozen = FrozenTracks::new();
         self.frozen_ids.clear();
         self.collapsed = Collapsed::default();
         self.lanes_shown = LanesShown::default();
@@ -142,6 +142,9 @@ impl SongPage {
         self.pad_panel = pads::PadPanel::default();
         *self.assets.borrow_mut() = assets;
         self.project = loaded(document.project.clone());
+        self.frozen = FrozenTracks::take_from(&mut self.project);
+        // Eingefroren gilt nur beim Tempo der Datei, das alte Projekt hatte ein anderes.
+        self.tempo_bpm = self.project.tempo_map.tempo_at(Tick::ZERO) as f32;
         let range = self.project.loop_range;
         self.timeline.update(cx, |timeline, cx| {
             timeline.reset_for_project(range, cx);
@@ -161,6 +164,7 @@ mod tests {
 
     use super::*;
     use crate::song::demo::{demo_project, empty_project};
+    use crate::song::freeze::{FrozenTrack, track_hash};
     use crate::song::import::{Anchor, AssetTable};
     use crate::theme::Theme;
 
@@ -189,6 +193,59 @@ mod tests {
             assert!(!page.timeline.read(cx).has_clipboard());
             assert_eq!(page.selected(), None);
             assert!(page.project().tracks.is_empty());
+        });
+    }
+
+    /// Eingefroren gespeichert, eingefroren geöffnet: das Modell der Seite bleibt sauber, der
+    /// Stand lebt in ihrer Tabelle.
+    #[gpui::test]
+    fn frozen_tracks_survive_saving_and_opening(cx: &mut TestAppContext) {
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(demo_project(), Theme::dark(), cx));
+        page.update(cx, |page, cx| {
+            let bpm = page.project().tempo_map.tempo_at(Tick::ZERO) as f32;
+            let ids: Vec<TrackId> = page.project().tracks.iter().map(|t| t.id).collect();
+            let (kept, stale) = (ids[0], ids[1]);
+            for (id, hash) in [
+                (kept, track_hash(page.project(), kept).unwrap()),
+                (stale, 7),
+            ] {
+                page.frozen.insert(
+                    id,
+                    FrozenTrack {
+                        path: "/x/render.wav".into(),
+                        hash,
+                        bpm,
+                        frames: 48_000,
+                        sample_rate: 48_000,
+                    },
+                );
+            }
+            page.set_tempo(bpm, cx);
+            page.refresh_frozen(cx);
+            assert!(page.is_frozen(kept) && !page.is_frozen(stale));
+
+            let save = |page: &SongPage, cx: &App| {
+                page.project_document(&FxValues::default(), Vec::new(), 0.0, bpm, cx)
+            };
+            let document = save(page, cx);
+            let frozen: Vec<TrackId> = document
+                .project
+                .tracks
+                .iter()
+                .filter(|t| t.frozen.is_some())
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(frozen, [kept], "Veraltetes steht nicht in der Datei");
+
+            page.replace_document(&empty_document(), AssetTable::new(), cx);
+            assert!(page.frozen_ids().is_empty());
+            page.replace_document(&document, AssetTable::new(), cx);
+            assert!(page.is_frozen(kept) && !page.is_frozen(stale));
+            assert!(page.project().tracks.iter().all(|t| t.frozen.is_none()));
+            assert_eq!(save(page, cx), document);
+            page.unfreeze(kept, cx);
+            assert!(!page.is_frozen(kept));
         });
     }
 

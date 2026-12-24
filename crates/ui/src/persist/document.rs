@@ -9,6 +9,7 @@ use rustdaw_model::{
 use crate::fx_params::FxKind;
 use crate::fx_values::{FxValues, defaults};
 use crate::popup::effect_logic::{InsertOwner, Key};
+use crate::song::freeze::FrozenTracks;
 use crate::song::import::{AssetInfo, AssetTable, Probed, length_in_ticks, project_assets};
 
 /// Die Plätze einer Kette mit einem eingebauten Effekt.
@@ -90,6 +91,8 @@ pub struct Parts<'a> {
     pub bpm: f32,
     /// Zustände der Plugins, auch solcher, die nur noch Rückgängig kennt.
     pub plugins: Vec<PluginState>,
+    /// Eingefrorene Spuren.
+    pub frozen: &'a FrozenTracks,
     /// Schleifenbereich der Zeitleiste.
     pub loop_range: Option<(Tick, Tick)>,
 }
@@ -104,6 +107,7 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
             .set_tempo(Tick::ZERO, f64::from(parts.bpm));
     }
     project.loop_range = parts.loop_range;
+    parts.frozen.write_to(&mut project, parts.bpm);
     let mut used = BTreeSet::new();
     project_assets(&project, &mut used);
     let assets = used

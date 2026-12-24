@@ -39,6 +39,31 @@ impl FrozenTracks {
         Self::default()
     }
 
+    /// Nimmt die Einträge aus einem gelesenen Projekt heraus (`Track::frozen`). Im Projekt der
+    /// Seite bleibt das Feld leer, sonst nähme jede Kopie einer Spur den Eintrag mit.
+    pub fn take_from(project: &mut Project) -> Self {
+        let taken = project
+            .tracks
+            .iter_mut()
+            .filter_map(|t| Some((t.id, t.frozen.take()?)));
+        Self {
+            map: taken.collect(),
+        }
+    }
+
+    /// Trägt die gültigen Einträge für die Projektdatei in `project` ein. Veraltete bräuchten
+    /// ein Undo, um wieder zu gelten, und das gibt es nach dem Öffnen nicht.
+    pub fn write_to(&self, project: &mut Project, bpm: f32) {
+        let valid = self.frozen_ids(project, bpm);
+        for track in &mut project.tracks {
+            track.frozen = self
+                .map
+                .get(&track.id)
+                .filter(|_| valid.contains(&track.id))
+                .cloned();
+        }
+    }
+
     /// Merkt die Spur als eingefroren, ein vorhandener Eintrag wird ersetzt.
     pub fn insert(&mut self, track: TrackId, frozen: FrozenTrack) {
         self.map.insert(track, frozen);
