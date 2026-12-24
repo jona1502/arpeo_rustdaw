@@ -542,24 +542,23 @@ fn a_melody_far_above_the_voice_leaves_no_holes() {
                 notes: 1 << note,
             }];
             let y = play(&mut fx, &x, &step);
-            // Pegel je 10 ms: glatt, ohne Loecher.
-            let y = &y[24_000..52_800];
-            let least = y
-                .chunks(480)
-                .map(|c| f64::from(rms(c)))
-                .fold(f64::MAX, f64::min);
-            let hole = db(least / f64::from(rms(y)));
             // Bis zwei Oktaven und eine Terz genau, darueber dieselbe Note in tieferer Oktave.
             let mut goal = f64::from(note) + f64::from(transpose);
             while goal - 45.0 > 28.0 {
                 goal -= 12.0;
             }
-            let off = cents_off(y, SR, note_hz(goal));
+            let off = cents_off(&y[24_000..52_800], SR, note_hz(goal));
+            // Pegel ueber ganze Perioden, rund 10 ms: glatt, ohne Loecher.
+            let period = 48_000.0 / note_hz(goal);
+            let part = (period * (480.0 / period).round()).round() as usize;
+            let levels = y[24_000..52_800].chunks_exact(part).map(rms);
+            let (least, most) = levels.fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(v), b.max(v)));
+            let hole = db(least / most);
             println!(
                 "Note {note}{transpose:+}, Hart {hard}, Live {live}: {hole:.1} dB, {off:.1} Cent"
             );
-            assert!(hole > -0.6, "{note}{transpose:+}: {hole:.1} dB");
-            assert!(off.abs() < 10.0, "{note}{transpose:+}: {off:.1} Cent");
+            assert!(hole > -0.3, "{note}{transpose:+}: {hole:.1} dB");
+            assert!(off.abs() < 3.0, "{note}{transpose:+}: {off:.1} Cent");
         }
     }
 }
