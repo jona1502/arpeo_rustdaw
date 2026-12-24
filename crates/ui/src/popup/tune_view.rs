@@ -256,10 +256,11 @@ impl TuneView {
         });
     }
 
-    /// Schaltet eine Note. Wird dabei aus einer Tonleiter eine eigene, ist das ein Undo Schritt.
+    /// Schaltet eine Note. Wechselt dabei die Tonleiter oder die Tonart, ist das ein Undo Schritt.
     fn toggle_note(&self, note: usize, cx: &mut Context<Self>) {
         let mut changes = self.map.toggle_note(&self.values, self.detected(), note);
-        if changes.len() > 1 {
+        let only_note = |c: &(usize, f32)| self.map.notes.contains(&Some(c.0));
+        if changes.len() > 1 || !changes.iter().all(only_note) {
             let label = "Eigene Noten in Tune".to_owned();
             cx.emit(TuneEvent::Set { changes, label });
         } else if let Some((index, value)) = changes.pop() {
