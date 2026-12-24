@@ -394,7 +394,7 @@ pub fn render(conf: &UiConf) -> String {
         text.push_str(&format!("mixer_inspector={}\n", switch(on)));
     }
     if let Some(on) = conf.advanced_effects {
-        let _ = on;
+        text.push_str(&format!("advanced_effects={}\n", switch(on)));
     }
     if let Some(db) = conf.click_db {
         text.push_str(&format!("click_db={db}\n"));
@@ -680,7 +680,7 @@ mod file_prefs {
         }
 
         fn advanced_effects(&self) -> bool {
-            false
+            self.conf.borrow().advanced_effects.unwrap_or(false)
         }
 
         fn set_advanced_effects(&self, on: bool) {
