@@ -2,7 +2,7 @@
 
 Status: angenommen. Berührt weder `model` noch `protocol`. Neue Bausteine in `dsp` (`rack`), eine neue Art in `engine` (`InsertKind::Rack`), Einträge in `ui` und `app`.
 
-Zu den 13 eingebauten Effekten kommen 28 weitere, damit ein Song ohne gekaufte Plugins fertig wird: Vorverstärker, Kanalzug, Kompressoren alter Bauart, Bandmaschine, Tonhöhen Korrektur, Maximizer und mehr. Bisher hatte jede Art ihren eigenen Zweig an acht Stellen der Engine.
+Zu den 13 eingebauten Effekten kommen 34 weitere, damit ein Song ohne gekaufte Plugins fertig wird: Vorverstärker, Kanalzug, Kompressoren alter Bauart, Bandmaschine, Tonhöhen Korrektur, Maximizer und mehr. Bisher hatte jede Art ihren eigenen Zweig an acht Stellen der Engine.
 
 ## Entscheidung
 
@@ -22,5 +22,9 @@ Zu den 13 eingebauten Effekten kommen 28 weitere, damit ein Song ohne gekaufte P
 * `Amp` braucht rund 2,3 % eines Kerns je Instanz, die anderen höchstens etwa 2 %.
 * `X Klick` rechnet eine Reparatur auf einmal. Bei 192 kHz braucht der teuerste Block von 64 Samples rund 215 von 333 µs, mehrere Instanzen können dort zu knapp werden. Bei 48 kHz sind es 81 von 1333 µs.
 * `Maxi` hält jedes Sample unter der Obergrenze. Spitzen zwischen den Samples liegen bei weißem Rauschen bis 0,2 dB darüber.
+* `Lin EQ` verzögert um 45 ms und klingt vor einem Anschlag leise an, das liegt am Verfahren. `Atem` braucht 150 ms Vorausschau. Beide taugen nicht zum Mithören bei der Aufnahme.
+* `Atem` lässt Atem vor dem ersten Ton, Schnappen unter 160 ms und Atem ohne Lücke zum Vokal stehen, damit Laute wie „h“ und „ch“ heil bleiben.
+* `Raum` rechnet seine Räume selbst, eigene Raumaufnahmen lassen sich nicht laden.
+* Eine Hallminderung ist erprobt und verworfen: Fünf Verfahren blieben bei einer Stimme mit 0,8 s Hall unter 2 dB Gewinn, und einige schadeten trockenem Ausklingen.
 * Geprüft ist der Klang mit Messungen an künstlichen Signalen. Ein Hörtest mit echten Aufnahmen steht aus, die Vorgaben können sich danach noch ändern.
-* Offen: Hall aus Raumaufnahmen, linearphasiger EQ, Anzeige der Absenkung, Zeiten im Takt, eigene Presets.
+* Offen: Hall aus Raumaufnahmen, Anzeige der Absenkung, Zeiten im Takt, eigene Presets.
