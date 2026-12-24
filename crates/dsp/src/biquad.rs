@@ -233,18 +233,16 @@ impl Biquad {
         self.z2 = 0.0;
     }
 
-    /// Setzt den Speicher so, als laege `x` schon immer an. Tiefe Toene beginnen dann ohne
-    /// Einschwingen.
-    pub fn settle(&mut self, x: f32) {
+    /// Samples, bis ein Einschwingen mit den aktuellen Koeffizienten auf 5 % gefallen ist.
+    pub fn settling(&self) -> f32 {
         let c = self.current;
-        let x = f64::from(sanitize(x));
-        let y = x * (c.b0 + c.b1 + c.b2) / (1.0 + c.a1 + c.a2);
-        let (z1, z2) = (y - c.b0 * x, c.b2 * x - c.a2 * y);
-        if z1.is_finite() && z2.is_finite() {
-            (self.z1, self.z2) = (z1, z2);
+        let root = c.a1 * c.a1 - 4.0 * c.a2;
+        let radius = if root > 0.0 {
+            (c.a1.abs() + root.sqrt()) / 2.0
         } else {
-            self.reset();
-        }
+            c.a2.max(0.0).sqrt()
+        };
+        (3.0 / -radius.clamp(1e-3, 1.0 - 1e-7).ln()) as f32
     }
 
     /// Ungueltige Abtastraten werden ignoriert. Die Koeffizienten springen.
@@ -319,10 +317,9 @@ impl StereoBiquad {
         self.right.snap();
     }
 
-    /// Setzt die Speicher so, als laegen `left` und `right` schon immer an.
-    pub fn settle(&mut self, left: f32, right: f32) {
-        self.left.settle(left);
-        self.right.settle(right);
+    /// Samples zum Einschwingen, begrenzt auf `lo..=hi`.
+    pub fn settling(&self, [lo, hi]: [u32; 2]) -> u32 {
+        (self.left.settling() as u32).clamp(lo, hi.max(lo))
     }
 }
 

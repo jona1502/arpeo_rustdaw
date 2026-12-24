@@ -25,8 +25,9 @@ const KINDS: [FilterKind; NUM_BANDS] = [
 
 /// Dauer der Blende beim Schalten und bei einer grossen Aenderung eines Bandes in Sekunden.
 const FADE_SECS: f32 = 0.02;
-/// So lange laeuft ein neues Filter schon mit, bevor es zu hoeren ist, in Sekunden.
-const WARM_SECS: f32 = 0.01;
+/// So lange laeuft ein neues Filter mindestens und hoechstens schon mit, bevor es zu hoeren ist, in
+/// Sekunden. Dazwischen richtet es sich nach seinem Einschwingen.
+const WARM_SECS: [f32; 2] = [0.01, 0.1];
 
 const DEFAULT_FREQS: [f32; NUM_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
@@ -60,7 +61,7 @@ struct Band {
     fresh: bool,
     /// So viele Samples laeuft `filter` noch ungehoert mit.
     warm: u32,
-    warm_len: u32,
+    warm_len: [u32; 2],
 }
 
 /// Ob ein Filter auf dem Weg von `a` nach `b` hoerbar durch die Werte dazwischen zwitschert.
@@ -96,8 +97,9 @@ impl Band {
     }
 
     /// Geht zu den gewuenschten Werten: kleine Aenderungen gleiten, grosse blenden zu einem zweiten
-    /// Filter. `left` und `right` sind der Eingang, mit dem es weitergeht.
-    fn follow(&mut self, left: f32, right: f32) {
+    /// Filter. Das zweite
+    /// laeuft leer an und schwingt ungehoert ein.
+    fn follow(&mut self) {
         if self.is_off() || !is_far(self.applied, self.params) {
             self.apply();
             return;
@@ -105,8 +107,8 @@ impl Band {
         std::mem::swap(&mut self.old, &mut self.filter);
         self.apply();
         self.filter.snap();
-        self.filter.settle(left, right);
-        self.warm = self.warm_len;
+        self.filter.reset();
+        self.warm = self.filter.settling(self.warm_len);
         self.change.set_target(0.0);
         self.change.snap();
         self.change.set_target(1.0);
@@ -118,16 +120,14 @@ impl Band {
                 return;
             };
             if self.change.is_settled() && self.applied != self.params {
-                self.follow(*l, *r);
+                self.follow();
             }
             if self.is_off() {
                 return;
             }
             if self.fresh {
                 self.fresh = false;
-                self.filter.snap();
-                self.filter.settle(*l, *r);
-                self.warm = self.warm_len;
+                self.warm = self.filter.settling(self.warm_len);
             }
             if self.on.is_settled() && self.change.is_settled() {
                 if let (Some(l), Some(r)) = (left.get_mut(i..), right.get_mut(i..)) {
@@ -190,7 +190,7 @@ impl ParametricEq {
                 change: Ramp::new(1.0, ramp_len(FADE_SECS, sr)),
                 fresh: false,
                 warm: 0,
-                warm_len: ramp_len(WARM_SECS, sr),
+                warm_len: WARM_SECS.map(|s| ramp_len(s, sr)),
             }
         });
         Self {
@@ -216,11 +216,13 @@ impl ParametricEq {
         self.bands.get(index).map(|b| b.params)
     }
 
-    /// Schaltet ein Band ein oder aus (Bypass). Beim Einschalten beginnt
-    /// der Filter eingeschwungen auf den aktuellen Eingang.
+    /// Schaltet ein Band ein oder aus (Bypass). Beim Einschalten laeuft
+    /// der Filter leer an und blendet ein, sobald er eingeschwungen ist.
     pub fn set_enabled(&mut self, index: usize, on: bool) {
         if let Some(b) = self.bands.get_mut(index) {
             if on && b.is_off() {
+                // Was sich im Aus geaendert hat, gilt sofort, eine Blende von frueher ist vorbei.
+                b.snap();
                 b.filter.reset();
                 b.fresh = self.primed;
             }
@@ -259,7 +261,7 @@ impl Effect for ParametricEq {
             b.filter.set_sample_rate(sr);
             b.old.set_sample_rate(sr);
             b.change = Ramp::new(1.0, ramp_len(FADE_SECS, sr));
-            b.warm_len = ramp_len(WARM_SECS, sr);
+            b.warm_len = WARM_SECS.map(|s| ramp_len(s, sr));
             let on = b.on.target();
             b.on = Ramp::new(on, ramp_len(FADE_SECS, sr));
         }
