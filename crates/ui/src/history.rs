@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
+use crate::fx_params::FxKind;
 use crate::history_size as size;
+use crate::mixer::full::insert_move::SlotOrder;
+use crate::popup::effect_logic::Key;
 use crate::transport::bpm_label;
 
 /// Die Befehle, die ein Undo oder Redo erzeugt, in der Reihenfolge, in der sie gelten.
@@ -105,6 +108,28 @@ impl HistoryListCache {
     }
 }
 
+/// Alle Reglerwerte eines Insert Platzes (siehe [`Edit::insert_values`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InsertState {
+    /// Der Platz.
+    pub key: Key,
+    /// Art des Effekts. Liegt dort inzwischen eine andere, gelten die Werte nicht.
+    pub kind: FxKind,
+    /// Werte in der Reihenfolge der Engine.
+    pub values: Vec<f32>,
+}
+
+/// Was ein Undo oder Redo an den Insert Effekten außerhalb des Projekts nachzieht.
+#[derive(Debug, Default)]
+pub struct InsertChanges {
+    /// Der Umzug von Plätzen (siehe [`Edit::slot_order`]), er gilt zuerst.
+    pub order: Option<SlotOrder>,
+    /// Werte, die der Schritt beim letzten Überqueren verlor, etwa mit einem entfernten Effekt.
+    pub lost: Vec<InsertState>,
+    /// Werte, die der Edit selbst nennt (siehe [`Edit::insert_values`]).
+    pub values: Option<InsertState>,
+}
+
 /// Eine rückgängig zu machende Änderung des Nutzers.
 pub trait Edit: fmt::Debug {
     /// Hängt die Befehle an `out`, die die Änderung (erneut) anwenden.
@@ -119,6 +144,19 @@ pub trait Edit: fmt::Debug {
 
     /// Nimmt die Änderung am Projekt zurück. Standard: ändert nichts.
     fn revert_project(&self, _project: &mut Project) {}
+
+    /// Reglerwerte eines Effekts, die nach dem Wiederholen (`redo`) oder Zurücknehmen gelten. Sie
+    /// liegen außerhalb des Projekts (ADR 0017), die Shell setzt sie. Standard: keine.
+    fn insert_values(&self, _redo: bool) -> Option<InsertState> {
+        None
+    }
+
+    /// Wie der Edit Insert Plätze umsortiert, beim (erneuten) Anwenden (`redo`) oder Zurücknehmen.
+    /// Reglerwerte und Fenster liegen außerhalb des Projekts, die Shell zieht sie nach. Standard:
+    /// gar nicht.
+    fn slot_order(&self, _redo: bool) -> Option<SlotOrder> {
+        None
+    }
 
     /// Trägt die Audio Dateien ein, auf die der Edit beim Undo oder Redo zugreift: Clips, die er
     /// entfernt, anlegt oder ersetzt, samt Spuren und ganzen Projekten. Die `AssetTable` räumt
@@ -467,12 +505,29 @@ impl Edit for ReplaceProjectEdit {
 struct Step {
     edit: Box<dyn Edit>,
     bytes: usize,
+    /// Reglerwerte, die beim letzten Überqueren des Schritts mit ihrem Effekt verschwanden. In
+    /// der Gegenrichtung kommen sie zurück.
+    lost: Vec<InsertState>,
 }
 
 impl Step {
     fn new(edit: Box<dyn Edit>) -> Self {
         let bytes = edit.approx_bytes();
-        Self { edit, bytes }
+        Self {
+            edit,
+            bytes,
+            lost: Vec::new(),
+        }
+    }
+}
+
+impl Step {
+    fn inserts(&mut self, redo: bool) -> InsertChanges {
+        InsertChanges {
+            order: self.edit.slot_order(redo),
+            lost: std::mem::take(&mut self.lost),
+            values: self.edit.insert_values(redo),
+        }
     }
 }
 
@@ -609,6 +664,33 @@ impl History {
         self.revision += 1;
         self.last_push = None;
         Some(out)
+    }
+
+    /// Was das nächste Undo an den Insert Effekten nachzieht. Vor dem Undo aufzurufen, die
+    /// verlorenen Werte gibt es nur einmal.
+    pub fn undo_inserts(&mut self) -> InsertChanges {
+        let step = self.undo.back_mut();
+        step.map_or_else(InsertChanges::default, |s| s.inserts(false))
+    }
+
+    /// Wie [`History::undo_inserts`] für das nächste Redo.
+    pub fn redo_inserts(&mut self) -> InsertChanges {
+        let step = self.redo.last_mut();
+        step.map_or_else(InsertChanges::default, |s| s.inserts(true))
+    }
+
+    /// Reglerwerte, deren Effekt mit dem letzten Schritt verschwand. Sein Undo liefert sie wieder.
+    pub fn keep_for_undo(&mut self, lost: Vec<InsertState>) {
+        if let Some(step) = self.undo.back_mut() {
+            step.lost.extend(lost);
+        }
+    }
+
+    /// Reglerwerte, deren Effekt mit dem letzten Undo verschwand. Das Redo liefert sie wieder.
+    pub fn keep_for_redo(&mut self, lost: Vec<InsertState>) {
+        if let Some(step) = self.redo.last_mut() {
+            step.lost.extend(lost);
+        }
     }
 
     /// Ob es etwas rückgängig zu machen gibt.

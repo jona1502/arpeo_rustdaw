@@ -375,6 +375,16 @@ impl RackEffect for Maximizer {
     fn latency_samples(&self) -> usize {
         self.window + HALF
     }
+
+    fn reduction_db(&self) -> Option<f32> {
+        // Die Summe laeuft mit Rundungsfehlern, in Ruhe zaehlt sie als 1.
+        let gain = (self.average_sum / self.window.max(1) as f64) as f32;
+        Some(if gain > 0.999_99 {
+            0.0
+        } else {
+            -20.0 * gain.max(1e-5).log10()
+        })
+    }
 }
 
 #[cfg(test)]

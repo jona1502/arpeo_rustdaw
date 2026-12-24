@@ -138,6 +138,10 @@ impl RackEffect for LevelLift {
     fn set_param(&mut self, index: usize, value: f32) {
         self.knobs.set(index, value);
     }
+
+    fn reduction_db(&self) -> Option<f32> {
+        Some((-self.gain_db).max(0.0))
+    }
 }
 
 #[cfg(test)]

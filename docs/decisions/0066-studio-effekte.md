@@ -27,4 +27,4 @@ Zu den 13 eingebauten Effekten kommen 34 weitere, damit ein Song ohne gekaufte P
 * `Raum` rechnet seine Räume selbst, eigene Raumaufnahmen lassen sich nicht laden.
 * Eine Hallminderung ist erprobt und verworfen: Fünf Verfahren blieben bei einer Stimme mit 0,8 s Hall unter 2 dB Gewinn, und einige schadeten trockenem Ausklingen.
 * Geprüft ist der Klang mit Messungen an künstlichen Signalen. Ein Hörtest mit echten Aufnahmen steht aus, die Vorgaben können sich danach noch ändern.
-* Offen: Hall aus Raumaufnahmen, Anzeige der Absenkung, Zeiten im Takt, eigene Presets.
+* Offen: Hall aus Raumaufnahmen, Zeiten im Takt. Die Anzeige der Absenkung kam mit ADR 0067, eigene Presets mit ADR 0068.

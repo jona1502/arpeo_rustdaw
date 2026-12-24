@@ -258,6 +258,11 @@ impl RackEffect for Multiband {
     fn set_param(&mut self, index: usize, value: f32) {
         self.knobs.set(index, value);
     }
+
+    fn reduction_db(&self) -> Option<f32> {
+        let deepest = self.bands.iter().fold(0.0f32, |m, b| m.min(b.reduction));
+        Some(-deepest)
+    }
 }
 
 #[cfg(test)]

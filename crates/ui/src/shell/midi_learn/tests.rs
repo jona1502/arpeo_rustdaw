@@ -532,3 +532,44 @@ fn an_arrow_key_in_the_history_takes_back_the_running_move_only(cx: &mut TestApp
     shell.read_with(cx, |s, cx| assert_eq!(pan(s, cx), 0.2));
     assert_eq!(frac(&shell, cx, VOLUME), start);
 }
+
+/// Undo nimmt nur die laufende Bewegung zurück. Die Reglerwerte des vorher verschobenen Effekts
+/// bleiben bei ihm und gehen erst mit dem nächsten Undo an den alten Platz.
+#[gpui::test]
+fn undo_during_a_move_leaves_a_moved_effect_alone(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    learn(&shell, &link, cx, VOLUME, cc(7), 0.0);
+    let kind = FxKind::from_name("EQ").unwrap();
+    let key = |slot| (InsertOwner::Track(TrackId(1)), slot);
+    let knobs = |cx: &mut VisualTestContext, slot| {
+        shell.read_with(cx, |s, _| s.effects.values().values(key(slot), kind))
+    };
+    let start = knobs(cx, 0)[0];
+    shell.update(cx, |s, cx| {
+        s.set_effect_param(key(0), kind, 0, start * 0.5, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let turned = knobs(cx, 0)[0];
+    assert_ne!(turned, start);
+    let (track, from, to) = (TrackId(1), 0, 3);
+    shell.update(cx, |s, cx| {
+        s.apply_mixer(&MixerEvent::MoveInsert { track, from, to }, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for value in [1.0, 0.9, 0.8, 0.7] {
+        turn(&shell, &link, cx, cc(7), value);
+    }
+    let undo = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            s.undo(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    undo(cx);
+    assert_eq!(knobs(cx, 3)[0], turned, "nur der Fader geht zurück");
+    undo(cx);
+    assert_eq!(knobs(cx, 0)[0], turned, "jetzt der Effekt");
+}
