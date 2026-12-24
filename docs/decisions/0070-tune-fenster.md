@@ -11,16 +11,20 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 * **Aufbau.** Oben die Hauptwahl als große Umschalter und die Anzeige, darunter Karten mit den wichtigsten Reglern zuerst, "Ausgang" immer unten rechts. Alles liegt auf einem Raster aus gleich breiten Spalten, ein Fenster hat zwei, drei oder vier.
 * **Beschreibung statt Code.** Ein `Look` in `fx_look` nennt je Effekt nur Namen: Hauptwahl, Anzeige, Hauptregler, Karten. `Plan` rechnet daraus ohne gpui Größe, Umbruch und Höhe, `fx_layout` zeichnet. Ohne Beschreibung gibt es eine Karte mit allen Reglern und eine mit dem Ausgang. Ein Regler, den die Beschreibung nicht nennt, steht unter "Weitere", ein Name ohne Regler fällt weg.
 * **Lange Wahlen.** Passen die Einträge nicht nebeneinander in eine Spalte, ist die Wahl eine aufklappende Liste.
+* **Einfach und Erweitert.** Ein `Look` kann eine einfache Ansicht nennen: Regler samt Beschriftung und die hörbaren Regler, die dort fehlen. Dann trägt die Titelleiste einen Umschalter. Vorgabe ist Einfach, die Wahl gilt für alle Effektfenster und steht in `ui.conf` (`advanced_effects`). Sie ändert keinen Wert. Steht ein fehlender hörbarer Regler nicht auf seiner Vorgabe, trägt der Umschalter eine Marke, ihr Hinweis nennt ihn. Bisher nutzt das nur Tune.
 * **Ausnahme EQ.** Er behält seine Kurve mit den Bandspalten (ADR 0050).
 
 ### Tune
 
+* **Einfache Ansicht.** Eine Zeile mit Natürlich oder Hart, Grundton und Tonleiter, darunter Tempo, Flex, Humanize (Regler "Natürlich") und Vibrato gleich groß, am Rand klein gesungene Note und Zielnote. Die Tonart stellt man hier selbst ein. Steht sie auf Auto, zeigt die Liste "Auto (Erweitert)", jede Wahl in einer der Listen stellt sie fest ein. Erkannte Tonart, Klaviatur und Verlauf gibt es nur in Erweitert.
 * **Weg der Messwerte.** `RackEffect::pitch_reading` liefert Tonhöhe, Ziel, Korrektur, Tonart, Sicherheit und erlaubte Noten, die Vorgabe ist `None`. `None` heißt, dass der Effekt keine Tonhöhe misst. In einer Gesangspause fehlt nur der Ton, die erkannte Tonart bleibt stehen, bis der Effekt eine andere oder keine mehr meldet. Die Engine legt beides je Platz gepackt in zwei Atomics ab, neben der Absenkung (ADR 0067), ohne Sperre und ohne Allokation. Beide tragen eine Nummer je Meldung, der Leser nimmt sie nur zusammen. So stammen Ton und Tonart immer aus demselben Stand. `EngineLink::insert_pitch` reicht sie an die Oberfläche. Anders als die Absenkung gelten sie auch ohne Wiedergabe, damit man beim Mithören stimmen kann.
 * **Zeichnen.** Gelesen wird nur für offene Fenster. Ohne neue Werte zeichnet nichts neu, vier Sekunden nach dem letzten Ton ist der Verlauf leer.
 * **Regler nach Namen.** Die Ansicht sucht Tonart, Grundton, Tonleiter und die zwölf Noten in der Tabelle. Was fehlt, bleibt weg. Damit hängt `ui` weiter nicht von `dsp` ab.
 * **Tonart.** "Übernehmen" stellt die erkannte Tonart fest ein, "Aus Projekt" die des Projekts an der Abspielstelle. Beides ist ein Undo Schritt, der nur die geänderten Regler zurücknimmt. Eine Wahl in Grundton oder Tonleiter schaltet die Automatik ab.
 * **Klaviatur.** Sie zeigt die erlaubten Noten. Ein Klick macht aus einer Tonleiter oder der Automatik die Tonleiter "Eigene" mit denselben Noten bis auf die geklickte, auch das ist ein Undo Schritt. Danach schaltet jeder Klick nur noch seine Note.
 * **Wirkungslose Regler.** Im Modus "Hart" sind Tempo, Übergang, Toleranz und Natürlich blass, aber bedienbar.
+
+* **Werkspresets.** Sie lassen Tonart, Grundton, Tonleiter, Stimmung und Stimmlage stehen.
 
 ## Folgen
 
