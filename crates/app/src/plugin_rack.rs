@@ -168,6 +168,8 @@ enum Job {
     Rate(u32),
     /// Die fertige Audio Hälfte ist vergeben, eine neue wird gebraucht (neue Engine).
     Audio,
+    /// Andere Anschlüsse sind in Gebrauch.
+    Connect(Connected),
     /// Zustand sichern und danach melden.
     Save(Sender<()>),
     Stop,
@@ -176,6 +178,8 @@ enum Job {
 struct Worker {
     tx: Sender<Job>,
     thread: JoinHandle<()>,
+    /// Die zuletzt verlangten Anschlüsse.
+    connected: Connected,
     /// `Job::Stop` ist geschickt, der Thread sichert vielleicht noch.
     stopping: bool,
 }
@@ -200,6 +204,23 @@ pub struct PluginRack {
     find: Finder,
     counters: Arc<Counters>,
     inner: Mutex<Inner>,
+}
+
+/// Welche Anschlüsse eines Plugins neben den Haupt Anschlüssen in Gebrauch sind. Die übrigen
+/// bleiben aus: manches Plugin hört mit eingeschaltetem Sidechain nur noch auf ihn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Connected {
+    /// Der Sidechain.
+    pub side: bool,
+    /// Mindestens ein weiterer Ausgang.
+    pub outputs: bool,
+}
+
+impl Connected {
+    fn apply(self, control: &mut PluginControl) -> Result<(), String> {
+        let done = control.connect(self.side, self.outputs);
+        done.map_err(|e| format!("Sidechain oder Ausgänge nicht verbunden: {e}"))
+    }
 }
 
 /// Ein Plugin mit seinem Anzeigenamen, für Aufträge zum Rendern.
@@ -264,6 +285,7 @@ impl<'a> OfflinePlugins<'a> {
         &mut self,
         plugin: &NamedPlugin,
         bypass: bool,
+        connected: Connected,
     ) -> Result<Option<Box<dyn ExternalFx>>, String> {
         if bypass {
             let instrument = plugin.reference.instrument;
@@ -272,7 +294,7 @@ impl<'a> OfflinePlugins<'a> {
         let rack = self
             .rack
             .ok_or_else(|| format!("Plugin „{}“ ist nicht angebunden", plugin.name))?;
-        let (held, fx) = rack.offline(&plugin.reference, &plugin.name, self.rate)?;
+        let (held, fx) = rack.offline(&plugin.reference, &plugin.name, self.rate, connected)?;
         self.held.push(held);
         Ok(Some(fx))
     }
@@ -304,14 +326,24 @@ impl OfflinePlugin {
     }
 }
 
-/// Alle Plugins des Projekts mit ihrem Namen.
-fn references(project: &Project) -> impl Iterator<Item = &PluginRef> {
-    project
-        .tracks
-        .iter()
-        .flat_map(|t| &t.inserts)
-        .chain(&project.master_inserts)
-        .filter_map(Slot::external)
+/// Alle Plugins des Projekts mit den Anschlüssen, die es braucht.
+fn references(project: &Project) -> impl Iterator<Item = (&PluginRef, Connected)> {
+    let on_tracks = project.tracks.iter().flat_map(move |t| {
+        t.inserts.iter().filter_map(Slot::external).map(move |p| {
+            let mut targets = p.cables.targets();
+            let connected = Connected {
+                side: p
+                    .cables
+                    .sidechain
+                    .is_some_and(|s| project.check_sidechain(t.id, s).is_ok()),
+                outputs: targets.any(|(_, id)| project.track(id).is_some()),
+            };
+            (p, connected)
+        })
+    });
+    // Am Master wirken Kabel nicht.
+    let master = project.master_inserts.iter().filter_map(Slot::external);
+    on_tracks.chain(master.map(|p| (p, Connected::default())))
 }
 
 impl PluginRack {
@@ -370,7 +402,7 @@ impl PluginRack {
         let mut inner = lock(&self.inner);
         let rate = inner.rate;
         let mut wanted: Vec<u64> = Vec::new();
-        for reference in references(project) {
+        for (reference, connected) in references(project) {
             wanted.push(reference.instance);
             let config = HostConfig {
                 startup_timeout: STARTUP,
@@ -383,11 +415,14 @@ impl PluginRack {
                 )
             };
             let entry = self.entry(&mut inner, reference);
-            if entry
+            if let Some(worker) = entry
                 .worker
-                .as_ref()
-                .is_some_and(|w| !w.stopping && !w.thread.is_finished())
+                .as_mut()
+                .filter(|w| !w.stopping && !w.thread.is_finished())
             {
+                if std::mem::replace(&mut worker.connected, connected) != connected {
+                    let _ = worker.tx.send(Job::Connect(connected));
+                }
                 continue;
             }
             // Ein beendeter Vorgänger sichert vielleicht noch, der neue Thread wartet auf ihn.
@@ -399,6 +434,7 @@ impl PluginRack {
                 config,
                 shared: entry.shared.clone(),
                 instrument: reference.instrument,
+                connected,
                 rx,
                 keep_state: false,
                 promoted: None,
@@ -417,6 +453,7 @@ impl PluginRack {
                         tx,
                         thread,
                         stopping: false,
+                        connected,
                     })
                 }
                 Err(e) => entry.shared.health(Health::Failed(e.to_string())),
@@ -574,7 +611,7 @@ impl PluginRack {
         for (_, entry) in inner.entries.drain() {
             entry.send(Job::Stop);
         }
-        for reference in references(project) {
+        for reference in references(project).map(|(r, _)| r) {
             let entry = self.entry(&mut inner, reference);
             entry.shared.lock().state = states
                 .iter()
@@ -602,6 +639,7 @@ impl PluginRack {
         reference: &PluginRef,
         name: &str,
         rate: u32,
+        connected: Connected,
     ) -> Result<(OfflinePlugin, Box<dyn ExternalFx>), String> {
         let state = lock(&self.inner)
             .entries
@@ -624,6 +662,10 @@ impl PluginRack {
             control
                 .load_state(state.bytes())
                 .map_err(|e| format!("Plugin „{name}“ nimmt seinen Zustand nicht an: {e}"))?;
+        }
+        if connected != Connected::default() {
+            let done = connected.apply(&mut control);
+            done.map_err(|e| format!("Plugin „{name}“: {e}"))?;
         }
         let latency = control.latency().map_err(|e| failed(&e))?;
         let fx = HostedFx::new(control.audio(), latency, reference.instrument, rate, true);
@@ -648,6 +690,7 @@ struct Runner {
     config: HostConfig,
     shared: Arc<Shared>,
     instrument: bool,
+    connected: Connected,
     rx: Receiver<Job>,
     /// Das Plugin hat den gespeicherten Zustand abgelehnt und läuft mit seinen Standardwerten.
     /// Die dürfen ihn nicht überschreiben, bis der Nutzer etwas verstellt.
@@ -715,6 +758,7 @@ impl Runner {
             match self.rx.recv() {
                 Ok(Job::Reload) => return true,
                 Ok(Job::Rate(rate)) => self.config.sample_rate = f64::from(rate),
+                Ok(Job::Connect(connected)) => self.connected = connected,
                 Ok(Job::Stop) | Err(_) => return false,
                 Ok(_) => {}
             }
@@ -735,6 +779,14 @@ impl Runner {
             }
             self.keep_state = true;
             note = Some(format!("Zustand nicht übernommen: {e}"));
+        }
+        if self.connected != Connected::default()
+            && let Err(e) = self.connected.apply(&mut control)
+        {
+            if control.is_dead() {
+                return Err(e);
+            }
+            note = Some(e);
         }
         let status = control.status().map_err(|e| e.to_string())?;
         let params = control.params().map_err(|e| e.to_string())?;
@@ -860,6 +912,11 @@ impl Runner {
                 Ok(Job::Audio) => {
                     let latency = self.shared.lock().look.latency;
                     self.publish(&control, latency);
+                }
+                Ok(Job::Connect(connected)) => {
+                    self.connected = connected;
+                    let failed = connected.apply(&mut control).err();
+                    self.shared.update(|l| l.note = failed);
                 }
                 Ok(Job::Save(done)) => {
                     self.save(&mut control);

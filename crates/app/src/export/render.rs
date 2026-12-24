@@ -28,7 +28,7 @@ use rustdaw_model::{AssetId, Project, TrackId};
 use crate::clip_loader::Source;
 use crate::freeze::{InsertSetting, MAX_TAIL_SECONDS};
 use crate::plan_build::{AssetTiming, build_plan};
-use crate::plugin_rack::{OfflinePlugins, PluginRack};
+use crate::plugin_rack::{Connected, OfflinePlugins, PluginRack};
 
 /// Verworfene Frames vor dem Song, ein Vielfaches der Blockgröße, damit die Stücke der Engine
 /// wie beim Abspielen liegen.
@@ -113,35 +113,51 @@ pub fn span(job: &ExportJob, loop_only: bool) -> Result<(u64, u64), RenderError>
     }
 }
 
-/// Die Spuren, in die Spur `i` direkt ausgibt oder sendet.
-fn targets(track: &PlanTrack) -> impl Iterator<Item = usize> {
-    track
-        .output
-        .into_iter()
-        .chain(track.sends.iter().flatten().map(|s| s.target))
+/// Welche Wege eine Suche geht.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ways {
+    /// Hinter dem Fader: Ausgänge und Sends.
+    Faders,
+    /// Dazu die weiteren Ausgänge von Plugins.
+    Audio,
+    /// Dazu die Sidechains, also alles, was den Klang am Ziel mitbestimmt.
+    All,
 }
 
-/// Ob das Signal der Spur `from` über Ausgänge und Sends bei `to` ankommt (oder sie ist).
-fn reaches(plan: &Plan, from: usize, to: usize) -> bool {
+/// Die Spuren, die Spur `i` direkt speist.
+fn targets(plan: &Plan, i: usize, ways: Ways) -> impl Iterator<Item = usize> {
+    let track = plan.tracks.get(i);
+    let sends = track.into_iter().flat_map(|t| t.sends.iter().flatten());
+    let taps = plan.taps.iter().filter(move |t| t.track == i);
+    let keys = plan.keys.iter().filter(move |k| k.source == i);
+    track
+        .and_then(|t| t.output)
+        .into_iter()
+        .chain(sends.map(|s| s.target))
+        .chain(taps.filter(move |_| ways != Ways::Faders).map(|t| t.target))
+        .chain(keys.filter(move |_| ways == Ways::All).map(|k| k.track))
+}
+
+/// Ob das Signal der Spur `from` über `ways` bei `to` ankommt (oder sie ist).
+fn reaches(plan: &Plan, from: usize, to: usize, ways: Ways) -> bool {
     let mut seen = vec![false; plan.tracks.len()];
     let mut open = vec![from];
     while let Some(i) = open.pop() {
         if i == to {
             return true;
         }
-        let Some(track) = plan.tracks.get(i) else {
-            continue;
-        };
-        if std::mem::replace(&mut seen[i], true) {
-            continue;
+        match seen.get_mut(i) {
+            Some(seen) if !*seen => *seen = true,
+            _ => continue,
         }
-        open.extend(targets(track));
+        open.extend(targets(plan, i, ways));
     }
     false
 }
 
 /// Ob Spur `i` auf dem Weg eines Solos liegt, wie in der Engine: sie selbst, alles, wohin eine
 /// Solo Spur ausgibt, und alles, was in eine Solo Spur läuft. Ohne Solo liegt jede Spur darauf.
+/// Ein weiterer Ausgang eines Plugins zählt nur vorwärts.
 fn on_solo_path(plan: &Plan) -> Vec<bool> {
     let solos: Vec<usize> = (0..plan.tracks.len())
         .filter(|&i| plan.tracks[i].solo)
@@ -151,7 +167,7 @@ fn on_solo_path(plan: &Plan) -> Vec<bool> {
             solos.is_empty()
                 || solos
                     .iter()
-                    .any(|&s| reaches(plan, s, i) || reaches(plan, i, s))
+                    .any(|&s| reaches(plan, s, i, Ways::Audio) || reaches(plan, i, s, Ways::Faders))
         })
         .collect()
 }
@@ -206,11 +222,14 @@ pub fn stem_tracks(job: &ExportJob, span: (u64, u64), audio: &mut Audio) -> Vec<
             *c = true;
         }
     }
+    // Ein weiterer Ausgang geht vor Fader und Mute ab.
+    let taps = |j: usize| plan.taps.iter().filter(move |t| t.track == j);
+    let arrives = |j: usize, i: usize| {
+        (heard[j] && reaches(&plan, j, i, Ways::Audio))
+            || taps(j).any(|t| reaches(&plan, t.target, i, Ways::Audio))
+    };
     (0..plan.tracks.len())
-        .filter(|&i| {
-            heard[i]
-                && (0..plan.tracks.len()).any(|j| content[j] && heard[j] && reaches(&plan, j, i))
-        })
+        .filter(|&i| heard[i] && (0..plan.tracks.len()).any(|j| content[j] && arrives(j, i)))
         .collect()
 }
 
@@ -221,7 +240,9 @@ fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
     if stem >= count {
         return Err(RenderError::Failed("Spur nicht gefunden".to_owned()));
     }
-    let feeds: Vec<bool> = (0..count).map(|i| reaches(plan, i, stem)).collect();
+    let feeds: Vec<bool> = (0..count)
+        .map(|i| reaches(plan, i, stem, Ways::All))
+        .collect();
     plan.regions.retain(|r| feeds[r.track]);
     plan.notes.retain(|n| feeds[n.track]);
     for (track, feeds) in plan.tracks.iter_mut().zip(&feeds) {
@@ -294,13 +315,14 @@ fn push_inserts(
     engine: &mut Engine,
     target: InsertTarget,
     inserts: &[InsertSetting],
+    connected: impl Fn(usize) -> Connected,
     plugins: &mut OfflinePlugins<'_>,
 ) -> Result<(), RenderError> {
     for i in inserts.iter().filter(|i| i.slot < INSERT_SLOTS) {
         let slot = i.slot;
         if let Some(plugin) = &i.plugin {
             if let Some(fx) = plugins
-                .start(plugin, i.bypass)
+                .start(plugin, i.bypass, connected(slot))
                 .map_err(RenderError::Failed)?
             {
                 engine.render(&mut []);
@@ -380,6 +402,7 @@ pub fn render(
     let used: Vec<bool> = (0..plan.tracks.len())
         .map(|i| plan.tracks[i].inserts.is_some())
         .collect();
+    let (keys, taps) = (plan.keys.clone(), plan.taps.clone());
     shift(&mut plan, LEAD_IN as u64);
 
     let rate = job.sample_rate as f32;
@@ -395,6 +418,10 @@ pub fn render(
                 &mut engine,
                 InsertTarget::Plan(i),
                 set,
+                |slot| Connected {
+                    side: keys.iter().any(|k| (k.track, k.slot) == (i, slot)),
+                    outputs: taps.iter().any(|t| (t.track, t.slot) == (i, slot)),
+                },
                 &mut plugins,
             )?;
         }
@@ -405,6 +432,7 @@ pub fn render(
             &mut engine,
             InsertTarget::Master,
             job.master_inserts,
+            |_| Connected::default(),
             &mut plugins,
         )?;
     }

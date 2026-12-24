@@ -36,7 +36,8 @@
 
 use crate::clip_loader::Source;
 use rustdaw_engine::{
-    AudioRegion, FadeShape, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade, TempoTable,
+    AudioRegion, FadeShape, MAX_SENDS, NoteEvent, Plan, PlanKey, PlanSend, PlanTap, PlanTrack,
+    RegionFade, TempoTable,
 };
 use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track, TrackKind};
 
@@ -102,6 +103,7 @@ pub fn build_plan(
             sends: plan_sends(project, t),
         })
         .collect();
+    (plan.keys, plan.taps) = plan_cables(project);
     // Automation Lanes für Pegel und Pan (ADR 0040), eigenes Modul.
     let lanes = crate::plan_lanes::build(project, &plan.tempo);
     if lanes.dropped > 0 {
@@ -243,6 +245,30 @@ fn plan_output(project: &Project, track: &Track) -> Option<usize> {
     project.tracks.iter().position(|t| t.id == target)
 }
 
+/// Die Kabel aller Plugins auf Spuren. Zeigt eines auf eine Spur, die es nicht gibt, fehlt es.
+pub fn plan_cables(project: &Project) -> (Vec<PlanKey>, Vec<PlanTap>) {
+    let index = |id| project.tracks.iter().position(|t| t.id == id);
+    let (mut keys, mut taps) = (Vec::new(), Vec::new());
+    for (track, t) in project.tracks.iter().enumerate() {
+        for (slot, cables) in t.cables() {
+            keys.extend(cables.sidechain.and_then(index).map(|source| PlanKey {
+                track,
+                slot,
+                source,
+            }));
+            taps.extend(cables.targets().filter_map(|(output, id)| {
+                Some(PlanTap {
+                    track,
+                    slot,
+                    output,
+                    target: index(id)?,
+                })
+            }));
+        }
+    }
+    (keys, taps)
+}
+
 /// Die Sends der Spur als Plan Sends, Platz wie im Modell. Nur Audio und MIDI Spuren senden, nur
 /// auf eine andere Spur der Art Bus. Ein Bus sendet nie (so kann kein Send einen Kreis schließen,
 /// `Plan::normalize` prüft es trotzdem). Der Pegel ist 0 für einen stummen Send.
@@ -346,7 +372,7 @@ fn db_to_gain(db: f32) -> f32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, PlanKey, PlanTap};
+    use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent};
     use rustdaw_model::{Clip, ClipContent, Note, Rgb, Track, TrackKind};
     use std::sync::Arc;
 
