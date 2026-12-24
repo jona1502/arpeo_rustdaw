@@ -27,7 +27,7 @@
 //! ([`LaneKind`]). Es stellt dafür drei Dinge her: (1) Bei einer Insert Lane holt ein neuer
 //! Override den festen Wert des Parameters in die Engine zurück (der Effekt steht sonst auf dem
 //! letzten Wert der Lane). (2) Ein neuer Plan, dem eine Insert Lane der letzten fehlt (entfernt,
-//! Modus Aus), holt ebenfalls den festen Wert zurück, nötigenfalls über eine frische Instanz
+//! Modus Aus), holt ebenfalls den festen Wert zurück, bei einem nie bewegten Regler den Startwert
 //! (siehe `InsertMirror::restore_param`). (3) Die Brücke fragt über
 //! [`PlanInbox::has_master_lane`], ob der Plan eine Master Lautstärke Lane hat.
 //!

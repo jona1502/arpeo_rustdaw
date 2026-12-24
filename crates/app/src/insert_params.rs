@@ -19,6 +19,7 @@
 //!   gleichmäßig verteilt), das 2x Oversampling der Sättigung (ändert den Rechenweg), der
 //!   Hörmodus des De Essers (Abhörhilfe) und jeder Regler, der die Latenz ändert (ADR 0074).
 
+use std::f32::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
 use rustdaw_dsp::rack::{self, Param, RackKind};
@@ -233,8 +234,49 @@ fn spec(kind: InsertKind, param: u8) -> Option<Spec> {
 /// Startwert des Parameters `param` der Art, wie ihn eine frische Instanz hat. `None` jenseits der
 /// Tabelle und bei Plugins.
 pub fn param_start(kind: InsertKind, param: u8) -> Option<f32> {
-    let _ = (kind, param);
-    None
+    let table: &[f32] = match kind {
+        InsertKind::Eq => &[
+            100.0,
+            FRAC_1_SQRT_2,
+            0.0,
+            300.0,
+            1.0,
+            0.0,
+            1500.0,
+            1.0,
+            0.0,
+            5000.0,
+            1.0,
+            0.0,
+            8000.0,
+            FRAC_1_SQRT_2,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+        ],
+        InsertKind::Delay => &[250.0, 0.35, 0.3, 0.0, 8000.0],
+        InsertKind::Reverb => &[0.5, 0.5, 1.0, 0.3, 0.0],
+        InsertKind::Limiter => &[0.0, 100.0],
+        InsertKind::Compressor => &[
+            -18.0, 2.0, 6.0, 10.0, 100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        InsertKind::Chorus => &[0.8, 0.5, 12.0, 0.0, 0.5, 1.0, 3.0],
+        InsertKind::Flanger => &[0.3, 0.7, 2.0, 0.5, 0.5, 0.5],
+        InsertKind::Phaser => &[0.4, 0.7, 1000.0, 0.3, 0.5, 0.5, 4.0],
+        InsertKind::Saturation => &[0.0, 6.0, 0.0, 1.0, 20_000.0, 1.0],
+        InsertKind::Bitcrusher => &[8.0, 12_000.0, 1.0],
+        InsertKind::Gate => &[-40.0, 80.0, 100.0, 1.0, 50.0, 100.0, 3.0, 0.0, 0.0],
+        InsertKind::DeEsser => &[6500.0, 2.0, 0.0, -30.0, 4.0, 0.5, 50.0, 0.0, 0.0],
+        InsertKind::Denoise => &[0.5, 0.0],
+        InsertKind::Rack(kind) => {
+            return kind.params().get(usize::from(param)).map(|p| p.default);
+        }
+        InsertKind::External(_) => &[],
+    };
+    table.get(usize::from(param)).copied()
 }
 
 /// Die Abbildung des Parameters `param` der Art für die Engine, `None` für einen Parameter
