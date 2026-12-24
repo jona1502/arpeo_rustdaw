@@ -58,6 +58,8 @@ pub mod smooth;
 pub mod svf;
 /// Subtraktiver Synth mit Stimmen, Filter, Huellkurven und LFO.
 pub mod synth;
+/// Reglertabelle des Synths, so wie das Projekt seine Werte speichert.
+pub mod synth_table;
 /// Zeit Dehnung (WSOLA), offline, ohne Tonhoehen Aenderung.
 pub mod timestretch;
 /// Zeit Dehnung Version 2, Phasen Vocoder mit Phase Locking und Einsatz Erhalt.
