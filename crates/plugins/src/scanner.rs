@@ -571,6 +571,27 @@ mod tests {
     }
 
     #[test]
+    fn the_scanner_inherits_the_settings_of_wine_but_no_secrets() {
+        for name in [
+            "WINEPREFIX",
+            "WINELOADER",
+            "YABRIDGE_TEMP_DIR",
+            "PATH",
+            "LC_ALL",
+        ] {
+            assert!(inherits(name), "{name}");
+        }
+        for name in [
+            "GITHUB_TOKEN",
+            "LD_PRELOAD",
+            "SSH_AUTH_SOCK",
+            "XDG_SESSION_ID",
+        ] {
+            assert!(!inherits(name), "{name}");
+        }
+    }
+
+    #[test]
     fn the_scanner_watchdog_exit_is_a_timeout() {
         let cmd = fake("exit 124");
         assert_eq!(
