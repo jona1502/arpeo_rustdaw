@@ -21,7 +21,7 @@ use gpui::{
 use rustdaw_model::{Project, SEND_SLOTS, TrackId};
 
 use crate::assets::{Icon, icon};
-use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_RULER, FONT_SMALL, MENU_MAX_H, POPUP_RADIUS};
+use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::history::TrackFlag;
 use crate::layer;
 use crate::midi_learn::ControlTarget;
@@ -36,7 +36,7 @@ use crate::popup::track_settings_logic::{
 use crate::shell::midi_learn::with_midi_menu;
 use crate::shell::{Redo, Shell, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
-use crate::song::plugin_choice::{choice, choices};
+use crate::song::effect_menu::EffectMenu;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
@@ -793,42 +793,23 @@ fn insert_rows(
         };
         out.push(line.into_any_element());
         if menu == Some(slot) {
-            let mut list = div()
-                .id(format!("ts-effects-{}-{slot}", track.0))
-                .max_h(px(MENU_MAX_H))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .ml(px(22.0))
-                .mb(px(2.0))
-                .rounded(px(CHIP_RADIUS))
-                .border_1()
-                .border_color(Hsla::from(t.border_strong))
-                .bg(Hsla::from(t.surface));
-            for i in choices(info.kind == rustdaw_model::TrackKind::Midi) {
-                let Some(effect) = choice(i) else { continue };
-                list = list.child(
-                    div()
-                        .id(format!("ts-effect-{}-{slot}-{i}", track.0))
-                        .flex()
-                        .items_center()
-                        .h(px(22.0))
-                        .px(px(8.0))
-                        .text_size(px(FONT_CHIP))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(Hsla::from(tc.control)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                                shell.track_settings.insert_menu = None;
-                                shell.settings_emit(cx, |p| insert_event(p, track, slot, i));
-                                cx.notify();
-                            }),
-                        )
-                        .child(effect.label()),
-                );
-            }
+            let list = EffectMenu::new(
+                format!("ts-effects-{}-{slot}", track.0),
+                info.kind == rustdaw_model::TrackKind::Midi,
+                t,
+                cx.listener(move |shell, index: &usize, _, cx| {
+                    let index = *index;
+                    shell.track_settings.insert_menu = None;
+                    shell.settings_emit(cx, |p| insert_event(p, track, slot, index));
+                    cx.notify();
+                }),
+                cx.listener(|shell, _: &(), _, cx| {
+                    shell.track_settings.insert_menu = None;
+                    cx.notify();
+                }),
+            )
+            .inline();
+            let list = div().flex_none().ml(px(22.0)).mb(px(2.0)).child(list);
             out.push(list.into_any_element());
         }
     }

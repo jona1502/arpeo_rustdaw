@@ -17,7 +17,7 @@ use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::bpm_ask::{BpmAnswer, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
-use crate::browser::{Browser, StatusMessage};
+use crate::browser::{Browser, PickEffect, StatusMessage};
 use crate::capture::{CaptureRing, LiveEvent, Now, extract, plan_clip, status_text};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::popup::TransportPopup;
@@ -784,6 +784,7 @@ mod export;
 #[cfg(test)]
 mod font_tests;
 mod insert_move;
+mod insert_open;
 #[cfg(test)]
 mod loop_record_tests;
 mod loudness;
@@ -914,6 +915,7 @@ pub struct Shell {
     _bottom_subscriptions: [Subscription; 3],
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
+    _browser_pick: Subscription,
     /// Die offenen Effektfenster der Insert Plätze.
     pub(crate) effects: EffectLayer,
     /// Die offenen Spur Einstellungsfenster (ADR 0011 Nachtrag).
@@ -932,6 +934,8 @@ pub struct Shell {
     pub(crate) plugin_instances: Rc<dyn PluginInstances>,
     /// Zuletzt gezeichneter Stand der laufenden Plugins.
     plugin_views: u64,
+    /// Das zuletzt eingesetzte Plugin, solange sein Fenster noch aussteht.
+    waiting_plugin: Option<insert_open::WaitingPlugin>,
     /// Ein Befehl will das Einstellungsfenster öffnen, geöffnet wird beim nächsten Zeichnen.
     settings_requested: bool,
     /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
@@ -1040,7 +1044,13 @@ impl Shell {
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
-                    InsertEdit::Set(e) => shell.state.record(e.clone()),
+                    InsertEdit::Set(e) => {
+                        shell.state.record(e.clone());
+                        // Bypass und Entfernen laufen auch hier durch.
+                        if e.old == Slot::Empty {
+                            shell.show_inserted((InsertOwner::Track(e.track), e.slot), cx);
+                        }
+                    }
                     InsertEdit::Move(e) => {
                         shell.move_effects(e.slot_order(true), cx);
                         shell.state.record(e.clone());
@@ -1189,6 +1199,9 @@ impl Shell {
             shell.status = Some((msg.0.clone().into(), Instant::now()));
             cx.notify();
         });
+        let browser_pick = cx.subscribe(&browser, |shell, _browser, pick: &PickEffect, cx| {
+            shell.insert_picked(pick.0, cx);
+        });
         let poller = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -1250,6 +1263,7 @@ impl Shell {
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
+            _browser_pick: browser_pick,
             effects: EffectLayer::default(),
             track_settings: TrackSettingsLayer::default(),
             palette: None,
@@ -1259,6 +1273,7 @@ impl Shell {
             plugin_list: None,
             plugin_instances: Rc::new(NoInstances),
             plugin_views: 0,
+            waiting_plugin: None,
             settings_requested: false,
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
@@ -1486,6 +1501,7 @@ impl Shell {
             plugin_choice::set_plugins(&self.plugin_port.plugins());
             self.browser.update(cx, |_, cx| cx.notify());
         }
+        self.poll_waiting_plugin(cx);
         let views = self.plugin_instances.revision();
         let stand = (self.song_page.read(cx).revision(), views);
         if self.lane_params_of.replace(stand) != Some(stand) {
@@ -2961,6 +2977,18 @@ impl Shell {
             MixerEdit::MoveEffect(e) => self.state.record(e),
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
+        }
+        match *event {
+            MixerEvent::Insert {
+                track,
+                slot,
+                choice: InsertChoice::Effect(_),
+            } => self.show_inserted((InsertOwner::Track(track), slot), cx),
+            MixerEvent::MasterInsert {
+                slot,
+                choice: InsertChoice::Effect(_),
+            } => self.show_inserted((InsertOwner::Master, slot), cx),
+            _ => {}
         }
         cx.notify();
     }

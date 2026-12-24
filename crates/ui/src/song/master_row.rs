@@ -86,15 +86,6 @@ pub fn menu_label(project: &Project, slot: usize, item: MenuItem) -> String {
     }
 }
 
-/// Langer Name eines Effekts oder Hersteller eines Plugins als Nebentext im Menü, leer bei
-/// anderen Einträgen.
-pub fn menu_detail(item: MenuItem) -> String {
-    match item {
-        MenuItem::Effect(i) => choice(i).map_or(String::new(), |c| c.detail()),
-        _ => String::new(),
-    }
-}
-
 /// Was ein Menüeintrag bewirkt: der Edit, den die Shell als Undo Schritt aufzeichnet. `None`,
 /// wenn Platz oder Zustand nicht mehr passen.
 pub fn menu_edit(project: &Project, slot: usize, item: MenuItem) -> Option<SetMasterSlotEdit> {
