@@ -209,6 +209,114 @@ fn occupied_slots_ask_first_and_undo_restores_effects_and_knobs(cx: &mut TestApp
     assert_eq!(t.engine(1, EQ), some(&eq));
 }
 
+/// Ein Controller geht in sechs Schritten von 0 auf `to`, so holt er jeden Regler darunter ab.
+fn sweep(t: &mut Setup, control: MidiControl, to: f32) {
+    for step in 0..=5 {
+        t.probe.turn(control, to * step as f32 / 5.0);
+        t.act(|s, cx| s.midi_tick(Instant::now(), cx));
+    }
+}
+
+fn first_track(t: &Setup) -> rustdaw_model::Track {
+    t.shell.read_with(t.cx, |s, cx| {
+        s.song_page.read(cx).project().tracks[0].clone()
+    })
+}
+
+#[gpui::test]
+fn loading_ends_a_running_move_as_its_own_step(cx: &mut TestAppContext) {
+    let mut t = setup(cx, &["Comp"].map(Slot::built_in));
+    let before = first_track(&t);
+    let fader = MidiControl::new(0, 7).unwrap();
+    let target = ControlTarget::TrackVolume(before.id);
+    t.act(|s, cx| s.start_midi_learn(target, cx));
+    sweep(&mut t, fader, 0.3);
+    sweep(&mut t, fader, 1.0);
+    let moved = first_track(&t);
+    assert_ne!(moved.volume_db, before.volume_db, "die Bewegung läuft");
+    assert_eq!(t.undo_label(), None, "und steht noch nicht im Verlauf");
+
+    t.open();
+    t.click("preset-factory-0");
+    t.click("preset-yes");
+    assert_eq!(first_track(&t).volume_db, moved.volume_db);
+    t.act(|s, cx| s.undo(cx));
+    assert_eq!(first_track(&t), moved, "nur die Kette ist zurück");
+    t.act(|s, cx| s.undo(cx));
+    assert_eq!(first_track(&t), before, "dann die Bewegung");
+    assert_eq!(t.undo_label(), None);
+}
+
+#[gpui::test]
+fn undo_brings_back_bypass_automation_and_knobs(cx: &mut TestAppContext) {
+    let mut comp = Slot::built_in("Comp");
+    if let Slot::Plugin { bypass, .. } = &mut comp {
+        *bypass = true;
+    }
+    let mut t = setup(cx, &[comp, Slot::built_in("EQ")]);
+    let owner = t.owner;
+    t.act(|s, cx| {
+        s.set_effect_param((owner, 0), FxKind::Compressor, 0, -41.0, cx);
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                let id = p.next_lane_id();
+                let target = rustdaw_model::AutoTarget::Insert {
+                    track: p.tracks[0].id,
+                    slot: 0,
+                    param: rustdaw_model::ParamId(0),
+                };
+                let lane = rustdaw_model::AutoLane::new(id, target);
+                p.tracks[0].lanes.push(lane);
+            })
+        });
+    });
+    let (before, knobs) = (first_track(&t), t.values(0, FxKind::Compressor));
+    t.open();
+    t.click("preset-factory-0");
+    t.click("preset-yes");
+    let loaded = first_track(&t);
+    assert_eq!(loaded.lanes.len() + 1, before.lanes.len());
+    t.act(|s, cx| s.undo(cx));
+    assert_eq!(first_track(&t), before);
+    assert_eq!(t.values(0, FxKind::Compressor), knobs);
+    assert_eq!(t.engine(0, FxKind::Compressor), some(&knobs));
+    t.act(|s, cx| s.redo(cx));
+    assert_eq!(first_track(&t), loaded);
+}
+
+/// ADR 0071: eine Zuweisung gilt für Platz und Art. Liegt etwas anderes dort, ruht sie.
+#[gpui::test]
+fn the_controller_of_a_replaced_effect_rests_until_undo(cx: &mut TestAppContext) {
+    let mut t = setup(cx, &["Comp"].map(Slot::built_in));
+    let knob = MidiControl::new(0, 21).unwrap();
+    let kind = FxKind::Compressor;
+    let target = ControlTarget::Effect {
+        key: (t.owner, 0),
+        kind,
+        index: 0,
+    };
+    t.act(|s, cx| s.start_midi_learn(target, cx));
+    sweep(&mut t, knob, 0.3);
+    sweep(&mut t, knob, 1.0);
+    let turned = t.values(0, kind);
+    let max = kind.param(0).unwrap().value_at(1.0);
+    assert_eq!(turned[0], max, "der Controller führt");
+
+    t.open();
+    t.click("preset-factory-0");
+    t.click("preset-yes");
+    let first = FxKind::from_name(&t.slots()[0]).unwrap();
+    let loaded = t.values(0, first);
+    sweep(&mut t, knob, 0.5);
+    assert_eq!(t.values(0, first), loaded, "der neue Effekt bleibt");
+
+    t.act(|s, cx| s.undo(cx));
+    assert_eq!(t.values(0, kind), turned, "nichts ging in den alten");
+    sweep(&mut t, knob, 1.0);
+    sweep(&mut t, knob, 0.5);
+    assert_ne!(t.values(0, kind), turned, "nach dem Abholen führt er");
+}
+
 #[gpui::test]
 fn an_external_plugin_is_named_before_it_goes_and_comes_back(cx: &mut TestAppContext) {
     let mut t = setup(cx, &[external("Vital")]);
