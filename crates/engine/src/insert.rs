@@ -132,6 +132,13 @@
 //! unveraendert und geht dann mit der Ueberblendung auf den verzoegerten Weg. Wird ein latenter
 //! Effekt entfernt oder ersetzt, springt die Spur um seine Latenz nach vorn, der Pegelsprung dabei
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
+//!
+//! **Einsetzen, Ersetzen und Entfernen im Betrieb** knacken nicht. Ein neuer Effekt ohne Latenz
+//! bekommt seinen Eingang ueber dieselben 10 ms eingeblendet, waehrend das Trockensignal
+//! ausblendet: so beginnen auch ein Echo und ein Hall weich. Der alte Effekt rechnet so lange
+//! weiter und blendet aus (`Leaving`), erst dann holt ihn die Engine mit
+//! [`InsertChain::take_left`] ab. Fremde Instanzen gehen sofort zurueck, ihr Rack braucht sie,
+//! dort gleicht `Declick` den Pegelsprung aus.
 
 use crate::analysis::Probe;
 use crate::external::{
@@ -655,6 +662,10 @@ impl InsertFx {
 
 /// Ein Platz: keine oder eine Instanz.
 struct InsertSlot {
+    /// Ob `wet` gerade den Eingang eines neuen Effekts einblendet statt seinen Ausgang.
+    fresh: bool,
+    /// Der Vorgaenger, solange er ausblendet.
+    leaving: Option<Leaving>,
     fx: Option<Box<InsertFx>>,
     bypass: bool,
     /// Spurindex der Schluesselquelle, nur fuer Kompressor und Gate.
@@ -685,6 +696,67 @@ impl InsertSlot {
         self.intro.set_target(1.0);
         self.intro.snap();
     }
+
+    /// Ob der Effekt voll zu hoeren ist, ohne Bypass und ohne laufende Blende.
+    fn is_open(&self) -> bool {
+        let settled = self.wet.is_settled() && self.intro.is_settled();
+        !self.bypass && settled && self.wet_wait == 0 && self.intro_wait == 0
+    }
+
+    /// Nimmt den Effekt aus einem laufenden Platz. Liefert, was sofort frei wird, und ob der
+    /// Ausgang springen kann.
+    fn retire(&mut self, fade: usize) -> (Option<Box<InsertFx>>, bool) {
+        let open = self.is_open();
+        let sidechain = self.sidechain;
+        let Some(old) = self.fx.take() else {
+            return (None, false);
+        };
+        if open && !matches!(*old, InsertFx::External(_)) {
+            // Blendet schon einer aus, hoert er jetzt auf.
+            let before = self.leaving.replace(Leaving {
+                fx: old,
+                sidechain,
+                left: fade,
+                seen: usize::MAX,
+            });
+            let jumps = before.as_ref().is_some_and(|b| b.left > 0);
+            return (before.map(|b| b.fx), jumps);
+        }
+        let silent = self.bypass && self.wet.is_settled() && old.latency_samples() == 0;
+        (Some(old), !silent)
+    }
+}
+
+/// Ein ersetzter oder entfernter Effekt, der noch ausblendet.
+struct Leaving {
+    fx: Box<InsertFx>,
+    sidechain: Option<usize>,
+    /// Frames, die er noch zu hoeren ist.
+    left: usize,
+    /// `left` beim letzten Abholen. Ohne Fortschritt laeuft die Kette nicht mehr.
+    seen: usize,
+}
+
+/// Blendet vom Ausgang des alten Effekts auf den des Platzes, `fade` ist die Laenge der Blende.
+fn fade_out_old(
+    leaving: &mut Option<Leaving>,
+    fade: usize,
+    (left, right): (&mut [f32], &mut [f32]),
+    (old_l, old_r): (&[f32], &[f32]),
+) {
+    let Some(old) = leaving.as_mut() else {
+        return;
+    };
+    let new = left.iter_mut().zip(right.iter_mut());
+    for ((l, r), (&ol, &or)) in new.zip(old_l.iter().zip(old_r)) {
+        if old.left == 0 {
+            break;
+        }
+        old.left -= 1;
+        let g = soft(1.0 - old.left as f32 / fade.max(1) as f32);
+        *l = crossfade(ol, *l, g);
+        *r = crossfade(or, *r, g);
+    }
 }
 
 /// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
@@ -698,6 +770,9 @@ pub struct InsertChain {
     /// Verzoegertes Trockensignal eines latenten Platzes.
     late_l: [f32; FADE_BLOCK],
     late_r: [f32; FADE_BLOCK],
+    /// Ausgang eines ausblendenden Effekts, so lang wie die Blende.
+    old_l: Box<[f32]>,
+    old_r: Box<[f32]>,
     declick: Declick,
     /// Ob schon ein Frame verarbeitet wurde. Bis dahin schaltet der Bypass ohne Ueberblendung.
     primed: bool,
@@ -713,6 +788,8 @@ impl InsertChain {
         let fade = ramp_len(crate::engine::PARAM_RAMP_MS / 1000.0, sample_rate);
         Self {
             slots: std::array::from_fn(|_| InsertSlot {
+                fresh: false,
+                leaving: None,
                 fx: None,
                 bypass: false,
                 sidechain: None,
@@ -726,6 +803,8 @@ impl InsertChain {
             dry_r: [0.0; FADE_BLOCK],
             late_l: [0.0; FADE_BLOCK],
             late_r: [0.0; FADE_BLOCK],
+            old_l: vec![0.0; fade as usize].into_boxed_slice(),
+            old_r: vec![0.0; fade as usize].into_boxed_slice(),
             declick: Declick {
                 len: fade,
                 ..Declick::default()
@@ -764,10 +843,10 @@ impl InsertChain {
     /// im Bypass und ohne Latenz. Dann ist `process` bitgleich und muss fuer Stille nicht laufen.
     pub fn is_idle(&self) -> bool {
         !self.declick.active()
-            && self
-                .slots
-                .iter()
-                .all(|s| s.fx.is_none() || (s.bypass && s.wet.is_settled() && s.latency() == 0))
+            && self.slots.iter().all(|s| {
+                let still = s.bypass && s.wet.is_settled() && s.latency() == 0;
+                s.leaving.is_none() && (s.fx.is_none() || still)
+            })
     }
 
     /// Verzoegerung der ganzen Kette in Frames, Plaetze im Bypass zaehlen mit.
@@ -847,12 +926,23 @@ impl InsertChain {
             return Some(fx);
         }
         // Eine neue Art ist eine frische Instanz, eine alte Quelle gilt nicht mehr.
+        let old = if self.primed {
+            let (old, jumps) = s.retire(self.old_l.len());
+            self.declick.pending |= jumps;
+            old
+        } else {
+            s.fx.take()
+        };
         s.sidechain = None;
         s.settle_waits();
+        s.fresh = false;
         let latency = fx.latency_samples();
-        let old = s.fx.replace(fx);
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
-            self.declick.pending = true;
+        s.fx = Some(fx);
+        if latency == 0 && self.primed && !s.bypass {
+            s.wet.set_target(0.0);
+            s.wet.snap();
+            s.wet.set_target(1.0);
+            s.fresh = true;
         }
         if latency > 0 {
             s.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
@@ -867,17 +957,50 @@ impl InsertChain {
         old
     }
 
-    /// Leert den Platz und gibt die alte Instanz zurueck, `None` bei leerem Platz.
+    /// Leert den Platz. Gibt zurueck, was sofort frei wird, eine hoerbare Instanz blendet erst aus
+    /// und kommt dann ueber [`Self::take_left`].
     pub fn clear(&mut self, slot: usize) -> Option<Box<InsertFx>> {
-        let old = self.slots.get_mut(slot).and_then(|s| {
-            s.sidechain = None;
-            s.settle_waits();
+        let s = self.slots.get_mut(slot)?;
+        let old = if self.primed {
+            let (old, jumps) = s.retire(self.old_l.len());
+            self.declick.pending |= jumps;
+            old
+        } else {
             s.fx.take()
-        });
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
-            self.declick.pending = true;
-        }
+        };
+        s.sidechain = None;
+        s.settle_waits();
+        s.fresh = false;
+        s.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
+        s.wet.snap();
         old
+    }
+
+    /// Ob noch ein ersetzter oder entfernter Effekt auf [`Self::take_left`] wartet.
+    pub fn is_leaving(&self) -> bool {
+        self.slots.iter().any(|s| s.leaving.is_some())
+    }
+
+    /// Holt einen Effekt ab, der fertig ausgeblendet ist und ausserhalb des Audio Threads
+    /// freizugeben ist. Je Block nach der Rechnung rufen, bis `None` kommt. Rechnet die Kette
+    /// zwischen zwei Bloecken nicht, kommt er auch ohne Blende zurueck.
+    pub fn take_left(&mut self) -> Option<Box<InsertFx>> {
+        self.slots
+            .iter_mut()
+            .find(|s| {
+                s.leaving
+                    .as_ref()
+                    .is_some_and(|l| l.left == 0 || l.seen == l.left)
+            })
+            .and_then(|s| s.leaving.take())
+            .map(|l| l.fx)
+    }
+
+    /// Merkt fuer [`Self::take_left`], wie weit die Blenden in diesem Block kamen.
+    pub(crate) fn mark_leaving(&mut self) {
+        for l in self.slots.iter_mut().filter_map(|s| s.leaving.as_mut()) {
+            l.seen = l.left;
+        }
     }
 
     /// Setzt die Schluesselquelle eines Kompressor, Gate oder Plugin Platzes. `None` loest sie und gilt fuer jeden
@@ -921,6 +1044,10 @@ impl InsertChain {
         let primed = self.primed;
         if let Some(s) = self.slots.get_mut(slot) {
             let resumes = s.bypass && !bypass && s.wet.is_settled();
+            if std::mem::take(&mut s.fresh) {
+                // Ab hier blendet der Ausgang, eine Fahne darin koennte springen.
+                self.declick.pending = true;
+            }
             s.bypass = bypass;
             if bypass {
                 if let Some(InsertFx::External(fx)) = s.fx.as_deref_mut() {
@@ -1066,13 +1193,31 @@ impl InsertChain {
             dry_r,
             late_l,
             late_r,
+            old_l,
+            old_r,
             declick,
             probe,
             reduction,
             ..
         } = self;
+        let fade = old_l.len();
         for (index, s) in slots.iter_mut().enumerate() {
+            // Der Vorgaenger rechnet auf dem Eingang des Platzes, solange er ausblendet.
+            let fading = s.leaving.as_ref().map_or(0, |old| old.left.min(n));
+            let (ol, _) = old_l.split_at_mut(fading.min(fade));
+            let (or, _) = old_r.split_at_mut(fading.min(fade));
+            if let Some(old) = s.leaving.as_mut().filter(|_| fading > 0) {
+                for ((ol, or), (&l, &r)) in ol
+                    .iter_mut()
+                    .zip(or.iter_mut())
+                    .zip(left.iter().zip(right.iter()))
+                {
+                    (*ol, *or) = (l, r);
+                }
+                run_fx(&mut old.fx, (index, old.sidechain), ol, or, cables, 0);
+            }
             let Some(fx) = s.fx.as_deref_mut() else {
+                fade_out_old(&mut s.leaving, fade, (left, right), (ol, or));
                 continue;
             };
             // Die Sonde merkt sich den Eingang dieses Platzes und schreibt ihn nach dem Platz
@@ -1116,7 +1261,7 @@ impl InsertChain {
                     .zip(gains.iter_mut())
                 {
                     let g = s.wet.tick();
-                    let h = s.intro.tick();
+                    let h = soft(s.intro.tick());
                     *gain = g * h;
                     *l = crossfade(dl, crossfade(wl, *l, g), h);
                     *r = crossfade(dr, crossfade(wr, *r, g), h);
@@ -1148,19 +1293,35 @@ impl InsertChain {
                 };
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
                 let mut gains = [0.0f32; FADE_BLOCK];
-                for (((l, r), (&dl, &dr)), gain) in l
+                for gain in gains.iter_mut().take(l.len()) {
+                    *gain = s.wet.tick();
+                    if s.fresh {
+                        *gain = soft(*gain);
+                    }
+                }
+                if s.fresh {
+                    for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
+                        *l *= g;
+                        *r *= g;
+                    }
+                }
+                run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                for (((l, r), (&dl, &dr)), &g) in l
                     .iter_mut()
                     .zip(r.iter_mut())
                     .zip(dl.iter().zip(dr.iter()))
-                    .zip(gains.iter_mut())
+                    .zip(&gains)
                 {
-                    let g = s.wet.tick();
-                    *gain = g;
-                    *l = crossfade(dl, *l, g);
-                    *r = crossfade(dr, *r, g);
+                    if s.fresh {
+                        *l += dl * (1.0 - g);
+                        *r += dr * (1.0 - g);
+                    } else {
+                        *l = crossfade(dl, *l, g);
+                        *r = crossfade(dr, *r, g);
+                    }
                 }
+                s.fresh &= !s.wet.is_settled();
                 cables.fade_taps(index, done..end, &gains);
                 done = end;
             }
@@ -1171,6 +1332,7 @@ impl InsertChain {
             {
                 run_fx(fx, (index, s.sidechain), l, r, cables, done);
             }
+            fade_out_old(&mut s.leaving, fade, (left, right), (ol, or));
             if let Some(p) = probed {
                 p.write_post(left, right);
             }
@@ -1244,6 +1406,12 @@ fn run_fx(
         }
         _ => fx.process(left, right),
     }
+}
+
+/// Rundet eine lineare Rampe von 0 bis 1 an beiden Enden ab, ein Knick ist an einem tiefen Ton
+/// sonst leise zu hoeren.
+fn soft(g: f32) -> f32 {
+    g * g * (3.0 - 2.0 * g)
 }
 
 /// Lineare Ueberblendung, `g` ist der Anteil des Effekts. Die Enden liefern genau eine Seite.
@@ -1409,7 +1577,8 @@ mod tests {
         chain.set_kind(0, Some(InsertKind::Eq));
         chain.set_kind(0, Some(InsertKind::Delay));
         let out = run(&mut chain, &vec![0.0f32; 4800]);
-        assert!(out.iter().all(|v| v.abs() < 1e-6));
+        // Nur waehrend der Blende von 10 ms ist die alte noch zu hoeren.
+        assert!(out[480..].iter().all(|v| v.abs() < 1e-6));
         chain.set_bypass(0, true);
         chain.set_kind(0, None);
         assert!(chain.bypassed(0));
@@ -1425,6 +1594,36 @@ mod tests {
         let old = chain.install(0, Box::new(InsertFx::new(InsertKind::Eq, SR)));
         assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Delay));
         assert_eq!(chain.kind(0), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    fn a_running_effect_comes_back_after_its_fade() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Delay));
+        run(&mut chain, &sine(220.0, 1024));
+        assert!(chain.clear(0).is_none(), "blendet noch aus");
+        assert_eq!(chain.kind(0), None);
+        assert!(!chain.is_idle());
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        run(&mut chain, &sine(220.0, 256));
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        run(&mut chain, &sine(220.0, 256));
+        let old = chain.take_left().map(|fx| fx.kind());
+        assert_eq!(old, Some(InsertKind::Delay));
+        assert!(chain.is_idle() && !chain.is_leaving());
+    }
+
+    #[test]
+    fn a_chain_that_stands_still_gives_the_old_effect_back_too() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Delay));
+        run(&mut chain, &sine(220.0, 1024));
+        assert!(chain.clear(0).is_none());
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        assert!(chain.take_left().is_some());
     }
 
     #[test]
