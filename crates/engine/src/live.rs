@@ -33,6 +33,14 @@ pub enum LiveKind {
     Off,
     /// Alle Stimmen der Spur klingen aus (Tonhoehe und Anschlag zaehlen nicht).
     AllOff,
+    /// Ein Regler der Tastatur (Tonhoehe und Anschlag zaehlen nicht). Nur fremde Instrumente
+    /// kennen ihn, siehe [`crate::ExternalControl`].
+    Control {
+        /// MIDI Controller 0 bis 127, 128 Druck, 129 Pitch Rad.
+        number: u8,
+        /// 0 bis 127, beim Pitch Rad 0 bis 16383.
+        value: u16,
+    },
 }
 
 /// Ein Live Ereignis fuer die Plan Spur `track`.
@@ -76,6 +84,14 @@ impl LiveNote {
             kind: LiveKind::AllOff,
             pitch: 0,
             velocity: 0,
+        }
+    }
+
+    /// Ein Regler steht auf `value`.
+    pub fn control(track: usize, number: u8, value: u16) -> Self {
+        Self {
+            kind: LiveKind::Control { number, value },
+            ..Self::all_off(track)
         }
     }
 }

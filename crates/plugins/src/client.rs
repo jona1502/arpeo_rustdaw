@@ -45,7 +45,8 @@ use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Sta
 use crate::plugin_host::CHANNELS;
 use crate::scanner::bin_candidates;
 use crate::shm::{
-    MAX_FRAMES, NOTE_RING, PARAM_RING, PackedNote, RESULT_OK, SharedBlock, now_ns, pack_param,
+    CONTROL_PITCH, CONTROL_PRESSURE, MAX_FRAMES, NOTE_RING, PARAM_RING, PackedControl, PackedNote,
+    RESULT_OK, SharedBlock, now_ns, pack_param,
 };
 
 /// Name des Host Programms.
@@ -629,6 +630,26 @@ pub struct Note {
     pub on: bool,
 }
 
+/// Ein Regler der Tastatur für das Plugin: Rad, Pedal oder Druck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// Frame im nächsten Block, ab dem er gilt.
+    pub offset: u32,
+    /// MIDI Controller 0 bis 127, [`Control::PRESSURE`] oder [`Control::PITCH`].
+    pub number: u8,
+    /// 0 bis 127, beim Pitch Rad 0 bis 16383 mit 8192 in der Mitte.
+    pub value: u16,
+}
+
+impl Control {
+    /// Das Modulationsrad.
+    pub const MODULATION: u8 = 1;
+    /// Druck auf die ganze Tastatur.
+    pub const PRESSURE: u8 = CONTROL_PRESSURE;
+    /// Das Pitch Rad.
+    pub const PITCH: u8 = CONTROL_PITCH;
+}
+
 /// Stand des Transports am Anfang eines Blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Transport {
@@ -689,6 +710,26 @@ impl PluginAudio {
     /// kommen in der Reihenfolge ihrer `offset`. Fällt der Block aus, holt der Host sie mit dem
     /// nächsten nach. Ist kein Platz mehr, lässt das Plugin alle Noten los, damit keine hängt.
     pub fn note(&mut self, note: Note) {
+        let packed = PackedNote {
+            offset: note.offset,
+            key: note.key,
+            velocity: note.velocity,
+            on: note.on,
+        };
+        self.event(packed.pack());
+    }
+
+    /// Legt einen Regler der Tastatur bereit, in einer Reihe mit den Noten. Echtzeit sicher.
+    pub fn control(&mut self, control: Control) {
+        let packed = PackedControl {
+            offset: control.offset,
+            number: control.number,
+            value: control.value,
+        };
+        self.event(packed.pack());
+    }
+
+    fn event(&mut self, word: u64) {
         if !self.is_current() {
             return;
         }
@@ -700,13 +741,7 @@ impl PluginAudio {
             self.shared.panic();
             return;
         }
-        let packed = PackedNote {
-            offset: note.offset,
-            key: note.key,
-            velocity: note.velocity,
-            on: note.on,
-        };
-        shm.note(write).store(packed.pack(), Ordering::Relaxed);
+        shm.note(write).store(word, Ordering::Relaxed);
         header
             .note_write
             .store(write.wrapping_add(1), Ordering::Release);

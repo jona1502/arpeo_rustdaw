@@ -131,7 +131,9 @@
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
 
 use crate::analysis::Probe;
-use crate::external::{ExternalFx, ExternalInsert, ExternalNote, ExternalTransport};
+use crate::external::{
+    ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
+};
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
@@ -920,6 +922,14 @@ impl InsertChain {
             fx.note(note);
         }
         true
+    }
+
+    /// Gibt einen Regler der Tastatur an das fremde Instrument der Kette, auch im Bypass: danach
+    /// muss das Rad stimmen.
+    pub(crate) fn external_control(&mut self, control: ExternalControl) {
+        if let Some((fx, _)) = self.externals().find(|(fx, _)| fx.takes_notes()) {
+            fx.control(control);
+        }
     }
 
     /// Laesst die Noten aller fremden Instanzen los.

@@ -1608,6 +1608,7 @@ fn live_notes_neither_allocate_nor_free_in_push_or_render() {
             input.push(LiveNote::off(usize::from(i % 3), 40 + p));
         }
         input.push(LiveNote::off(1, 3));
+        input.push(LiveNote::control(0, 129, 8192));
         if i % 7 == 0 {
             input.push(LiveNote::all_off(usize::from(i % 2)));
         }

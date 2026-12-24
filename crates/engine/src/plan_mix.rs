@@ -99,7 +99,7 @@ use crate::delay_comp::{Compensation, Feed};
 use crate::delay_removed::Exit;
 use crate::engine::PARAM_RAMP_MS;
 use crate::engine::PLAN_FADE_FRAMES;
-use crate::external::{ExternalNote, ExternalTransport};
+use crate::external::{ExternalControl, ExternalNote, ExternalTransport};
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
@@ -1030,6 +1030,20 @@ impl PlanMixer {
         self.chains
             .get_mut(number)
             .is_some_and(|c| c.external_note(note))
+    }
+
+    /// Gibt einen Regler der Tastatur an das fremde Instrument in der Kette der Spur. Weckt die Kette
+    /// wie eine Note, sonst liefe der Ring der Instanz im Schlaf voll.
+    pub(crate) fn external_control(&mut self, plan: &Plan, track: usize, control: ExternalControl) {
+        let Some(number) = plan.tracks.get(track).and_then(|t| t.inserts) else {
+            return;
+        };
+        if self.chains.get(number).is_some_and(|c| c.has_instrument()) {
+            self.wake(number);
+            if let Some(chain) = self.chains.get_mut(number) {
+                chain.external_control(control);
+            }
+        }
     }
 
     /// Laesst die Noten der fremden Instanzen einer Spur los.

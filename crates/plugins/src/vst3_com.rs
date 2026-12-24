@@ -165,6 +165,8 @@ pub(crate) struct Handler {
     pub(crate) reread: AtomicBool,
     /// Latenz oder Anschlüsse sind neu, das Plugin muss neu aktiviert werden.
     pub(crate) reactivate: AtomicBool,
+    /// Die Regler der Tastatur hängen an anderen Parametern.
+    pub(crate) remap: AtomicBool,
 }
 
 impl Class for Handler {
@@ -215,6 +217,9 @@ impl IComponentHandlerTrait for Handler {
         if flags & kParamValuesChanged != 0 {
             self.signals.changed.store(true, Ordering::Release);
             self.signals.raise(&self.reread);
+        }
+        if flags & kMidiCCAssignmentChanged != 0 {
+            self.signals.raise(&self.remap);
         }
         if flags & (kLatencyChanged | kIoChanged | kReloadComponent) != 0 {
             self.signals.raise(&self.reactivate);

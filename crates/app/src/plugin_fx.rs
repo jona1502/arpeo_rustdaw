@@ -7,9 +7,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rustdaw_engine::{ExternalFx, ExternalNote, ExternalTransport};
+use rustdaw_engine::{ExternalControl, ExternalFx, ExternalNote, ExternalTransport};
 use rustdaw_model::PPQ;
-use rustdaw_plugins::client::{Note, PluginAudio, Processed, Transport};
+use rustdaw_plugins::client::{Control, Note, PluginAudio, Processed, Transport};
 
 /// Größtes Stück, das die Engine an einen Insert gibt.
 pub const PIECE: usize = 256;
@@ -140,6 +140,14 @@ impl ExternalFx for HostedFx {
             key: note.pitch,
             velocity: note.velocity,
             on: note.on,
+        });
+    }
+
+    fn control(&mut self, control: ExternalControl) {
+        self.audio.control(Control {
+            offset: 0,
+            number: control.number,
+            value: control.value,
         });
     }
 

@@ -46,6 +46,8 @@ struct Loaded {
     audio: Option<AudioThread<ClapProcessor>>,
     ports: Ports,
     notes: Option<Notes>,
+    /// Ob das Plugin MIDI Nachrichten nimmt, auch neben eigenen Noten.
+    midi: bool,
     params_ext: Option<PluginParams>,
     latency_ext: Option<PluginLatency>,
     state_ext: Option<PluginState>,
@@ -149,7 +151,12 @@ impl Instance for Loaded {
 
     fn start_audio(&mut self, link: &Link) -> Result<(), String> {
         let stopped = self.processor.take().ok_or("Plugin ist nicht aktiv")?;
-        let processor = ClapProcessor::new(stopped, &self.ports, self.notes, self.params_ext);
+        let processor = ClapProcessor::new(
+            stopped,
+            &self.ports,
+            (self.notes, self.midi),
+            self.params_ext,
+        );
         let ranges = ranges(&self.params());
         let audio = spawn_audio(link, &self.core, self.ports.clone(), ranges, processor)?;
         self.audio = Some(audio);
@@ -351,7 +358,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
 
     let handle = instance.plugin_handle();
     let ports = read_ports(&handle)?;
-    let notes = read_notes(&handle);
+    let (notes, midi) = read_notes(&handle);
     if args.offline
         && let Some(render) = handle.get_extension::<PluginRender>()
     {
@@ -379,6 +386,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         audio: None,
         ports,
         notes,
+        midi,
         params_ext,
         latency_ext,
         state_ext,
@@ -433,21 +441,23 @@ fn read_ports(handle: &PluginMainThreadHandle) -> Result<Ports, Reply> {
     Ok(ports)
 }
 
-/// Ob und wie das Plugin Noten annimmt.
-fn read_notes(handle: &PluginMainThreadHandle) -> Option<Notes> {
-    let ext = handle.get_extension::<PluginNotePorts>()?;
-    if ext.count(handle, true) == 0 {
-        return None;
-    }
+/// Ob und wie das Plugin Noten annimmt, und ob es daneben MIDI Nachrichten versteht.
+fn read_notes(handle: &PluginMainThreadHandle) -> (Option<Notes>, bool) {
     let mut buffer = NotePortInfoBuffer::new();
-    let info = ext.get(handle, 0, true, &mut buffer)?;
-    if info.supported_dialects.supports(NoteDialect::Clap) {
+    let info = handle
+        .get_extension::<PluginNotePorts>()
+        .filter(|ext| ext.count(handle, true) > 0)
+        .and_then(|ext| ext.get(handle, 0, true, &mut buffer));
+    let Some(info) = info else {
+        return (None, false);
+    };
+    let midi = info.supported_dialects.supports(NoteDialect::Midi);
+    let notes = if info.supported_dialects.supports(NoteDialect::Clap) {
         Some(Notes::Clap)
-    } else if info.supported_dialects.supports(NoteDialect::Midi) {
-        Some(Notes::Midi)
     } else {
-        None
-    }
+        midi.then_some(Notes::Midi)
+    };
+    (notes, midi)
 }
 
 /// Legt eine Note als Ereignis in der Sprache des Plugins ab.
@@ -517,6 +527,8 @@ struct ClapProcessor {
     stopped: Option<StoppedPluginAudioProcessor<Host>>,
     started: Option<StartedPluginAudioProcessor<Host>>,
     notes: Option<Notes>,
+    /// Ob das Plugin MIDI Nachrichten nimmt, auch neben eigenen Noten.
+    midi: bool,
     params_ext: Option<PluginParams>,
     in_ports: AudioPorts,
     out_ports: AudioPorts,
@@ -529,7 +541,7 @@ impl ClapProcessor {
     fn new(
         stopped: StoppedPluginAudioProcessor<Host>,
         ports: &Ports,
-        notes: Option<Notes>,
+        (notes, midi): (Option<Notes>, bool),
         params_ext: Option<PluginParams>,
     ) -> Self {
         let room = |ports: &[Port]| {
@@ -540,6 +552,7 @@ impl ClapProcessor {
             stopped: Some(stopped),
             started: None,
             notes,
+            midi,
             params_ext,
             in_ports: room(&ports.inputs),
             out_ports: room(&ports.outputs),
@@ -584,6 +597,12 @@ impl Processor for ClapProcessor {
     fn note(&mut self, note: PackedNote, time: u32) {
         if let Some(notes) = self.notes {
             push_note(&mut self.events, notes, note, time);
+        }
+    }
+
+    fn control(&mut self, control: PackedControl, time: u32) {
+        if self.midi {
+            self.events.push(&MidiEvent::new(time, 0, control.midi().0));
         }
     }
 
