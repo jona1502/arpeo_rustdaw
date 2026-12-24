@@ -8,7 +8,8 @@
 //! Latenz: Die Antwort ist rund 85 ms lang, ihre Mitte liegt nach 43 ms, dazu kommt ein Block der
 //! Faltung: 2176 Samples oder 45 ms bei 48 kHz (49 ms bei 44,1 kHz). Die Laenge bestimmt, was in
 //! den Tiefen moeglich ist: Was laenger als 43 ms nachklingt, passt nicht hinein. Hochpass und
-//! Tiefen Kuhschwanz stimmen ab 40 Hz, Glocken mit Q bis 1,5 ab 60 Hz auf ein halbes dB. Schmale
+//! Tiefen Kuhschwanz stimmen im Durchlass ab 40 Hz auf ein halbes dB, Glocken mit Q bis 1,5 ab
+//! 60 Hz auf etwa 1 dB (bei Raten unter 44,1 kHz ist die Antwort kuerzer und ungenauer). Schmale
 //! tiefe Glocken fallen flacher aus: +12 dB bei 100 Hz ergeben mit Q 3 noch 11 dB, mit Q 5 noch
 //! 9 dB, ab 400 Hz stimmt auch Q 8. Ein Hochpass bei 25 Hz wird etwas sanfter. Mit der halben
 //! Latenz laegen diese Grenzen eine Oktave hoeher, und gerade die Tiefen sind der Grund fuer

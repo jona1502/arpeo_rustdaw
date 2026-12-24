@@ -593,7 +593,9 @@ impl Spec {
     fn decay(&self) -> f32 {
         let shape = self.shape();
         let longest = MAX_SECS * (1.0 - shape.bass);
-        (shape.decay * self.size * self.length).min(longest)
+        // Naehert sich der Grenze weich, sonst haette "Länge" bei grossen Raeumen einen toten Teil.
+        let wanted = shape.decay * self.size * self.length;
+        wanted / (1.0 + (wanted / longest).powi(4)).powf(0.25)
     }
 
     /// Zeit in Sekunden, in der `hz` um 60 dB abklingt.
@@ -1410,7 +1412,7 @@ mod tests {
 
     #[test]
     fn a_longer_room_is_always_longer() {
-        for room in 0..SHAPES.len() {
+        for (room, shape) in SHAPES.iter().enumerate() {
             for size in [0.5, 1.0, 1.5] {
                 let decay = |length| {
                     let spec = Spec {
@@ -1421,7 +1423,7 @@ mod tests {
                     };
                     spec.decay()
                 };
-                let longest = MAX_SECS * (1.0 - SHAPES[room].bass);
+                let longest = MAX_SECS * (1.0 - shape.bass);
                 for step in 3..15 {
                     let (short, long) = (decay(step as f32 * 0.1), decay((step + 1) as f32 * 0.1));
                     assert!(
