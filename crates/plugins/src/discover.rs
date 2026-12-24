@@ -3,7 +3,7 @@
 //! Gesucht wird je Format in jedem Eintrag seiner Umgebungsvariable (durch `:` getrennt), dann in
 //! seinem Ordner unter `$HOME` und in seinen Systemordnern, zuletzt in eigenen Ordnern des
 //! Nutzers ([`search_paths`]). In jedem Ordner zählen alle Formate, rekursiv: Dateien mit der
-//! Endung `.clap` und Ordner mit der Endung `.lv2`.
+//! Endung `.clap` und Ordner mit den Endungen `.lv2` und `.vst3`.
 //! Symbolische Links werden verfolgt, Schleifen und doppelte Treffer über Links fallen weg.
 //! Läuft nie im Audio Thread.
 
@@ -23,7 +23,7 @@ pub struct FormatDirs {
 }
 
 /// Die Ordner der Formate, in dieser Reihenfolge durchsucht.
-pub const FORMATS: [FormatDirs; 2] = [
+pub const FORMATS: [FormatDirs; 3] = [
     FormatDirs {
         variable: "CLAP_PATH",
         home: ".clap",
@@ -33,6 +33,12 @@ pub const FORMATS: [FormatDirs; 2] = [
         variable: "LV2_PATH",
         home: ".lv2",
         system: ["/usr/lib/lv2", "/usr/local/lib/lv2"],
+    },
+    // VST3 nennt selbst keine Variable, der Name folgt den anderen.
+    FormatDirs {
+        variable: "VST3_PATH",
+        home: ".vst3",
+        system: ["/usr/lib/vst3", "/usr/local/lib/vst3"],
     },
 ];
 
@@ -70,7 +76,7 @@ pub fn default_search_paths() -> Vec<PathBuf> {
     search_paths(|name| std::env::var_os(name), &[])
 }
 
-/// Alle Plugins unter `dirs`, rekursiv: `*.clap` Dateien und `*.lv2` Bündel. Fehlende oder unlesbare Ordner werden
+/// Alle Plugins unter `dirs`, rekursiv: `*.clap` Dateien und Bündel (`*.lv2`, `*.vst3`). Fehlende oder unlesbare Ordner werden
 /// übergangen. Dieselbe Datei über mehrere Wege (Links, doppelte Ordner) kommt nur einmal vor,
 /// unter dem zuerst gefundenen Pfad. Die Liste ist je Suchordner nach Pfad sortiert.
 pub fn find_plugins(dirs: &[PathBuf]) -> Vec<PathBuf> {
@@ -114,8 +120,10 @@ impl Walk {
                 continue;
             };
             let ends = |ext: &str| path.extension() == Some(OsStr::new(ext));
-            // In ein Bündel geht die Suche nicht hinein. Ohne Verzeichnis ist es keines.
-            let bundle = meta.is_dir() && ends("lv2") && path.join("manifest.ttl").is_file();
+            // In ein Bündel geht die Suche nicht hinein. Ohne Inhalt nach den Regeln ist es keines.
+            let has = |name: &str| path.join(name).exists();
+            let bundle = meta.is_dir()
+                && ((ends("lv2") && has("manifest.ttl")) || (ends("vst3") && has("Contents")));
             if meta.is_dir() && !bundle {
                 self.dir(&path, depth + 1);
             } else if bundle || (meta.is_file() && ends("clap")) {
@@ -163,11 +171,13 @@ pub(crate) mod tests {
         list.map(PathBuf::from).to_vec()
     }
 
-    const SYSTEM: [&str; 4] = [
+    const SYSTEM: [&str; 6] = [
         "/usr/lib/clap",
         "/usr/local/lib/clap",
         "/usr/lib/lv2",
         "/usr/local/lib/lv2",
+        "/usr/lib/vst3",
+        "/usr/local/lib/vst3",
     ];
 
     #[test]
@@ -189,6 +199,9 @@ pub(crate) mod tests {
                 "/home/u/.lv2",
                 "/usr/lib/lv2",
                 "/usr/local/lib/lv2",
+                "/home/u/.vst3",
+                "/usr/lib/vst3",
+                "/usr/local/lib/vst3",
             ])
         );
         assert_eq!(search_paths(env(&[]), &[]), paths(SYSTEM));
@@ -205,20 +218,22 @@ pub(crate) mod tests {
             "/opt/other",
         ]);
         let got = search_paths(env(&[]), &custom);
-        assert_eq!(got[..4], paths(SYSTEM));
-        assert_eq!(got[4..], paths(["/opt/mine", "/opt/other"]));
+        assert_eq!(got[..6], paths(SYSTEM));
+        assert_eq!(got[6..], paths(["/opt/mine", "/opt/other"]));
     }
 
     #[test]
     fn custom_dirs_are_searched_for_every_format() {
         let root = temp_dir("custom");
         let (a, b) = (root.join("mine/a.clap"), root.join("mine/b.lv2"));
+        let c = root.join("mine/c.vst3");
+        touch(&c.join("Contents/x86_64-linux/c.so"));
         touch(&a);
         touch(&b.join("manifest.ttl"));
         // Kein eigenes Plugin, sondern Beiwerk des Bündels.
         touch(&b.join("innen.clap"));
         touch(&root.join("mine/leer.lv2/readme.txt"));
-        assert_eq!(find_plugins(&[root.join("mine")]), [a, b]);
+        assert_eq!(find_plugins(&[root.join("mine")]), [a, b, c]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

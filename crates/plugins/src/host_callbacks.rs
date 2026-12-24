@@ -86,7 +86,7 @@ impl Signals {
     }
 
     /// Setzt einen Merker und weckt den Haupt Thread.
-    fn raise(&self, flag: &AtomicBool) {
+    pub(crate) fn raise(&self, flag: &AtomicBool) {
         flag.store(true, Ordering::Release);
         self.notify();
     }
@@ -105,6 +105,11 @@ impl Signals {
     pub fn drain(&self) {
         let mut buf = [0u8; 8];
         let _ = rustix::io::read(&self.wake, &mut buf);
+    }
+
+    /// Ob der Aufrufer der Haupt Thread ist.
+    pub fn on_main_thread(&self) -> bool {
+        std::thread::current().id() == self.main
     }
 
     /// Das Plugin wünscht sich diese Größe für sein Fenster.
@@ -162,6 +167,22 @@ impl Watches {
             next: Instant::now() + period,
         });
         Some(TimerId(id))
+    }
+
+    /// Meldet einen Zeitgeber ab.
+    pub fn remove_timer(&self, id: TimerId) {
+        self.timers.borrow_mut().retain(|t| t.id != id.0);
+    }
+
+    /// Meldet einen Deskriptor an. `false`, wenn er ungültig oder schon da ist oder es zu viele
+    /// sind.
+    pub fn add_fd(&self, fd: RawFd, flags: FdFlags) -> bool {
+        let mut fds = self.fds.borrow_mut();
+        if fd < 0 || fds.len() >= MAX_WATCHES || fds.iter().any(|(f, _)| *f == fd) {
+            return false;
+        }
+        fds.push((fd, flags));
+        true
     }
 
     /// Meldet alle Zeitgeber ab.
@@ -289,7 +310,7 @@ impl HostParamsImplShared for HostShared {
 
 impl HostThreadCheckImpl for HostShared {
     fn is_main_thread(&self) -> bool {
-        std::thread::current().id() == self.0.main
+        self.0.on_main_thread()
     }
     fn is_audio_thread(&self) -> bool {
         IS_AUDIO.with(Cell::get)
@@ -354,11 +375,9 @@ impl HostTimerImpl for HostMain {
 
 impl HostPosixFdImpl for HostMain {
     fn register_fd(&self, fd: RawFd, flags: FdFlags) -> Result<(), HostError> {
-        let mut fds = self.watches.fds.borrow_mut();
-        if fd < 0 || fds.len() >= MAX_WATCHES || fds.iter().any(|(f, _)| *f == fd) {
+        if !self.watches.add_fd(fd, flags) {
             return Err(HostError::Message("Deskriptor nicht anmeldbar"));
         }
-        fds.push((fd, flags));
         Ok(())
     }
 
