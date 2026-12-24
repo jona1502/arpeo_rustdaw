@@ -34,7 +34,7 @@ const PATHS: usize = 8;
 const WORST: f32 = 0.6;
 /// Kosten eines Lauts ohne Tonhoehe: laut und, ab [`FAINT`] dB unter der Stimme, leise. Leises ist
 /// eher Uebersprechen oder Raum.
-const UNVOICED: (f32, f32) = (0.3, 0.08);
+const UNVOICED: (f32, f32) = (0.27, 0.06);
 const FAINT: (f32, f32) = (-14.0, -32.0);
 /// Der Vergleichspegel der Stimme sinkt so schnell in dB je Sekunde.
 const FORGET: f32 = 3.0;
@@ -43,11 +43,12 @@ const DEEPER: f32 = 0.04;
 /// So viele Oktaven unter der hoechsten Tonhoehe zaehlt nur die Stoerung.
 const MIDDLE: f32 = 1.3;
 /// Kosten, um einen Ton zu beginnen und zu beenden.
-const TOGGLE: (f32, f32) = (0.6, 0.25);
-/// Zuschlag je Oktave, um die ein Kandidat ausserhalb der gewohnten Lage der Stimme liegt. Sie
-/// reicht so viele Oktaven um die Mitte, die sich ueber so viele Auswertungen bildet.
-const STRANGE: f32 = 0.15;
-const REACH: f32 = 1.0;
+const TOGGLE: (f32, f32) = (0.8, 0.35);
+/// Zuschlag je Oktave, um die ein Kandidat mehr als `REACH` Oktaven unter der gewohnten Lage der
+/// Stimme liegt. Die Lage bildet sich ueber `HABIT` Auswertungen. Nach oben gibt es keinen
+/// Zuschlag, sonst hielte sich eine zu tief begonnene Lage selbst.
+const STRANGE: f32 = 0.3;
+const REACH: f32 = 0.7;
 const HABIT: f32 = 1_000.0;
 /// Kosten eines Sprungs nach oben und unten, fuer einen jungen und einen gehaltenen Ton.
 const JUMP_UP: (f32, f32) = (0.3, 0.8);
@@ -421,7 +422,7 @@ impl Tracker {
                 // Hoehe des Scheitels, bei kurzen Perioden liegt er oft zwischen zwei Werten.
                 let deep = (b - 0.25 * (a - c) * away).max(0.0);
                 let height = (lag as f32).log2();
-                let strange = ((height - self.habit.0).abs() - REACH).max(0.0);
+                let strange = (height - self.habit.0 - REACH).max(0.0);
                 let known = (4.0 * self.habit.1 / HABIT).min(1.0);
                 let cost = deep + DEEPER * (height - lowest - MIDDLE) + STRANGE * known * strange;
                 // Der schlechteste Platz macht einem besseren Kandidaten Platz.
@@ -436,6 +437,10 @@ impl Tracker {
                 }
             }
         }
+        let deep = (found.iter())
+            .min_by(|a, b| a.cost.total_cmp(&b.cost))
+            .filter(|p| p.cost < f32::MAX)
+            .map_or(0.0, |p| DEEPER * (p.lag.log2() - lowest - MIDDLE).max(0.0));
         self.carry_on(&mut found);
         let best_tone = self.paths.iter().map(|p| p.cost).fold(f32::MAX, f32::min);
         for path in found.iter_mut().filter(|p| p.cost < f32::MAX) {
@@ -469,7 +474,8 @@ impl Tracker {
             path.cost += from;
             (path.age, path.creak) = (age, creak);
         }
-        let silent = self.silent.min(best_tone + TOGGLE.1) + unvoiced;
+        // Der Zuschlag fuer tiefe Toene soll nur zwischen Kandidaten entscheiden.
+        let silent = self.silent.min(best_tone + TOGGLE.1) + unvoiced + deep;
         // Kosten bleiben klein, nur ihr Abstand zaehlt.
         let least = found.iter().map(|p| p.cost).fold(silent, f32::min);
         self.silent = silent - least;
