@@ -1,4 +1,203 @@
-//! Platzhalter.
+//! Equalizer mit vier Glocken, die auf den Pegel in ihrem Bereich reagieren.
+//!
+//! Jedes Band misst mit einem Bandpass, wie laut es um seine Frequenz ist. Ueber der Schwelle
+//! kommt zum festen Gain ein beweglicher Anteil hinzu, der sich dem Bereich weich naehert:
+//! negativ senkt laute Stellen, positiv hebt sie weiter an.
+//!
+//! Die Glocke entsteht aus demselben Bandpass: `aus = ein + (g - 1) * band`. In der Mitte ist die
+//! Verstaerkung genau `g`, weit daneben 1. Dadurch aendert sich im Lauf nur ein Faktor und kein
+//! Filter, die Bewegung ist ohne neue Koeffizienten glatt, und bei 0 dB kommt der Eingang
+//! unveraendert heraus. Eine Absenkung ist so schmaler als die gespiegelte Anhebung. Die Baender
+//! liegen hintereinander, die Latenz ist 0.
+
+use super::multiband::{
+    Knobs, Steps, aim, db_gain, follow, level_db, linked_peak, smoothstep, valid_rate,
+};
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef};
+
+const BANDS: usize = 4;
+/// Regler je Band: Frequenz, Guete, Gain, Schwelle, Bereich.
+const PER_BAND: usize = 5;
+const ATTACK: usize = BANDS * PER_BAND;
+const RELEASE: usize = ATTACK + 1;
+const OUTPUT: usize = ATTACK + 2;
+/// Abfallzeit der Detektoren in Sekunden.
+const DETECTOR_SECS: f32 = 0.015;
+/// So weit ueber der Schwelle ist der ganze Bereich erreicht, mindestens und je dB Bereich.
+const SPAN_DB: f32 = 12.0;
+const SPAN_PER_DB: f32 = 1.6;
+
+const fn freq(name: &'static str, default: f32) -> Param {
+    Param::log(name, (20.0, 20_000.0), default, Unit::Hz)
+}
+
+const fn quality(name: &'static str, default: f32) -> Param {
+    Param::log(name, (0.3, 10.0), default, Unit::None)
+}
+
+const fn gain(name: &'static str) -> Param {
+    Param::linear(name, (-18.0, 18.0), 0.0, Unit::Db)
+}
+
+const fn threshold(name: &'static str, default: f32) -> Param {
+    Param::linear(name, (-60.0, 0.0), default, Unit::Db)
+}
+
+const fn range(name: &'static str, default: f32) -> Param {
+    Param::linear(name, (-18.0, 18.0), default, Unit::Db)
+}
+
+/// Regler von [`DynamicEq`].
+pub const PARAMS: [Param; 23] = [
+    freq("1 Freq", 120.0),
+    quality("1 Q", 1.0),
+    gain("1 Gain"),
+    threshold("1 Schwelle", -24.0),
+    range("1 Bereich", -4.0),
+    freq("2 Freq", 400.0),
+    quality("2 Q", 1.4),
+    gain("2 Gain"),
+    threshold("2 Schwelle", -24.0),
+    range("2 Bereich", -4.0),
+    freq("3 Freq", 3_000.0),
+    quality("3 Q", 1.6),
+    gain("3 Gain"),
+    threshold("3 Schwelle", -30.0),
+    range("3 Bereich", -5.0),
+    freq("4 Freq", 7_500.0),
+    quality("4 Q", 1.4),
+    gain("4 Gain"),
+    threshold("4 Schwelle", -34.0),
+    range("4 Bereich", -6.0),
+    Param::log("Attack", (1.0, 200.0), 8.0, Unit::Ms),
+    Param::log("Release", (20.0, 1_000.0), 150.0, Unit::Ms),
+    Param::linear("Output", (-12.0, 12.0), 0.0, Unit::Db),
+];
+
+struct Band {
+    /// Bandpass je Kanal, zugleich Detektor und Glocke.
+    filters: [Biquad; 2],
+    peak: f32,
+    env: f32,
+    /// Beweglicher Anteil in dB.
+    dynamic: f32,
+    /// Verstaerkung in der Mitte minus 1.
+    boost: Ramp,
+}
+
+/// Dynamischer Equalizer mit vier Baendern.
+pub struct DynamicEq {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<23>,
+    bands: [Band; BANDS],
+    output: Ramp,
+}
+
+impl DynamicEq {
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        let filter = || Biquad::new(sr, FilterKind::BandPass, 1_000.0, 1.0, 0.0);
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            bands: std::array::from_fn(|_| Band {
+                filters: [filter(), filter()],
+                peak: 0.0,
+                env: 0.0,
+                dynamic: 0.0,
+                boost: steps.ramp(0.0),
+            }),
+            output: steps.ramp(1.0),
+        }
+    }
+
+    fn restart(&mut self, sr: f32) {
+        let mut next = Self::new(sr);
+        next.knobs.restart(&self.knobs);
+        *self = next;
+    }
+
+    fn step(&mut self) {
+        let (moved, jump) = self.knobs.advance();
+        let knobs = &self.knobs;
+        let rate = self.steps.rate(self.sr);
+        let attack = coef(knobs.get(ATTACK) * 0.001, rate);
+        let release = coef(knobs.get(RELEASE) * 0.001, rate);
+        let decay = 1.0 - coef(DETECTOR_SECS, rate);
+        for (i, band) in self.bands.iter_mut().enumerate() {
+            let knob = |k: usize| knobs.get(i * PER_BAND + k);
+            if moved {
+                for f in &mut band.filters {
+                    f.set_params(knob(0), knob(1), 0.0);
+                    if jump {
+                        f.snap();
+                    }
+                }
+            }
+            band.env = std::mem::take(&mut band.peak).max(flush_denormal(band.env * decay));
+            let range = knob(4);
+            let span = SPAN_DB.max(range.abs() * SPAN_PER_DB);
+            let target = range * smoothstep((level_db(band.env) - knob(3)) / span);
+            // Weiter weg von 0 heisst Attack, zurueck Release, egal in welche Richtung.
+            if target.abs() > band.dynamic.abs() {
+                follow(&mut band.dynamic, target, attack, attack);
+            } else {
+                follow(&mut band.dynamic, target, release, release);
+            }
+            aim(&mut band.boost, db_gain(knob(2) + band.dynamic) - 1.0, jump);
+        }
+        aim(&mut self.output, db_gain(knobs.get(OUTPUT)), jump);
+    }
+}
+
+impl Effect for DynamicEq {
+    fn reset(&mut self) {
+        self.restart(self.sr);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            self.restart(sr);
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let (mut x, mut y) = (sanitize(*l), sanitize(*r));
+            for band in &mut self.bands {
+                let [left, right] = &mut band.filters;
+                let (bl, br) = (left.process_sample(x), right.process_sample(y));
+                band.peak = band.peak.max(linked_peak(bl, br));
+                let boost = band.boost.tick();
+                x += bl * boost;
+                y += br * boost;
+            }
+            let output = self.output.tick();
+            (*l, *r) = (sanitize(x * output), sanitize(y * output));
+        }
+    }
+}
+
+impl RackEffect for DynamicEq {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
