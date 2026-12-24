@@ -112,6 +112,21 @@ fn a_new_latency_restarts_the_plugin_in_place() {
 }
 
 #[test]
+fn a_program_list_becomes_presets() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    assert_eq!(control.presets().unwrap(), ["Leise", "Laut"]);
+    control.load_preset(1).unwrap();
+    wait_for("Programm", || {
+        control.status().unwrap();
+        block(&mut audio, 0.5, 0.0).0[63] == 1.0
+    });
+    assert_eq!(param(&mut control, PRESET), 1.0);
+    assert!(control.load_preset(2).is_err());
+    let (mut synth, _audio) = start_vst3(VST3_SYNTH, 64);
+    assert!(synth.presets().unwrap().is_empty());
+}
+
+#[test]
 fn values_a_preset_changes_reach_the_processor() {
     let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
     control.set_param(PRESET, 1.0).unwrap();

@@ -6,7 +6,7 @@
 //!   Tempos, beim Rechnen für einen Export plus 1. [`MODE`] hat vier Stufen, jede steht für 100
 //!   Frames Latenz. [`METER`] meldet der Prozessor. Die Bedienung stellt beim Öffnen des Fensters
 //!   den Gain auf 0.25 und zählt in [`TICKS`], wie oft ihr Zeitgeber kommt. [`PRESET`] stellt dort
-//!   den Gain auf 1, ohne es dem Host einzeln zu sagen. [`CC`] nimmt nur den MIDI Regler 1 entgegen.
+//!   den Gain auf 1, ohne es dem Host einzeln zu sagen, und wählt aus der Liste der Programme. [`CC`] nimmt nur den MIDI Regler 1 entgegen.
 //!   Die neue Latenz steht erst nach dem Aktivieren fest.
 //! * `Test Synth`: Instrument aus einem Stück, hält den Anschlag der letzten Note. Mono, bis der
 //!   Host Stereo verlangt. [`BEND`] und [`MODULATION`] hängen am Pitch Rad und am Regler 1.
@@ -297,7 +297,61 @@ impl Controller {
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping, IUnitInfo);
+}
+
+/// Eine Liste mit zwei Programmen, sie hängt an der einzigen Einheit.
+impl IUnitInfoTrait for Controller {
+    unsafe fn getUnitCount(&self) -> i32 {
+        1
+    }
+    unsafe fn getUnitInfo(&self, _: i32, info: *mut UnitInfo) -> tresult {
+        // SAFETY: Der Host übergibt Platz.
+        unsafe {
+            (*info).id = 0;
+            (*info).programListId = 5;
+        }
+        kResultOk
+    }
+    unsafe fn getProgramListCount(&self) -> i32 {
+        1
+    }
+    unsafe fn getProgramListInfo(&self, _: i32, info: *mut ProgramListInfo) -> tresult {
+        // SAFETY: Der Host übergibt Platz.
+        unsafe {
+            (*info).id = 5;
+            (*info).programCount = 2;
+            put_wide("Werk", &mut (*info).name);
+        }
+        kResultOk
+    }
+    unsafe fn getProgramName(&self, list: i32, index: i32, name: *mut String128) -> tresult {
+        assert_eq!(list, 5);
+        // SAFETY: Der Host übergibt Platz.
+        put_wide(["Leise", "Laut"][index as usize], unsafe { &mut *name });
+        kResultOk
+    }
+    unsafe fn getProgramInfo(&self, _: i32, _: i32, _: *const i8, _: *mut String128) -> tresult {
+        kResultFalse
+    }
+    unsafe fn hasProgramPitchNames(&self, _: i32, _: i32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getProgramPitchName(&self, _: i32, _: i32, _: i16, _: *mut String128) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getSelectedUnit(&self) -> i32 {
+        0
+    }
+    unsafe fn selectUnit(&self, _: i32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn getUnitByBus(&self, _: i32, _: i32, _: i32, _: i32, _: *mut i32) -> tresult {
+        kResultFalse
+    }
+    unsafe fn setUnitProgramData(&self, _: i32, _: i32, _: *mut IBStream) -> tresult {
+        kResultFalse
+    }
 }
 
 impl IMidiMappingTrait for Controller {
@@ -369,7 +423,11 @@ impl IEditControllerTrait for Controller {
             1 => ("Mode", 3, ParameterInfo_::ParameterFlags_::kCanAutomate),
             2 => ("Meter", 0, ParameterInfo_::ParameterFlags_::kIsReadOnly),
             3 => ("Ticks", 0, 0),
-            4 => ("Preset", 1, 0),
+            4 => (
+                "Preset",
+                1,
+                ParameterInfo_::ParameterFlags_::kIsProgramChange,
+            ),
             _ => ("MIDI CC 0|1", 0, 0),
         };
         info.id = IDS[index as usize];

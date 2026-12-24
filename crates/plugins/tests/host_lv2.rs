@@ -82,6 +82,22 @@ fn an_effect_processes_and_keeps_its_sidechain_silent() {
 }
 
 #[test]
+fn presets_come_from_every_bundle_and_set_the_controls() {
+    let (mut control, mut audio) = start_lv2(LV2_GAIN, 64);
+    assert!(control.load_preset(0).is_err(), "noch nicht gelesen");
+    assert_eq!(control.presets().unwrap(), ["Extra: Leise", "Laut"]);
+    for (index, gain) in [(0, 0.5), (1, 3.0)] {
+        control.load_preset(index).unwrap();
+        assert_eq!(param(&mut control, LV2_GAIN_PARAM), gain);
+        assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.25 * gain as f32; 64]);
+        assert!(control.status().unwrap().changed);
+    }
+    assert!(matches!(control.load_preset(2), Err(HostError::Failed(_))));
+    let (mut synth, _audio) = start_lv2(LV2_SYNTH, 64);
+    assert!(synth.presets().unwrap().is_empty());
+}
+
+#[test]
 fn the_plugin_follows_the_tempo() {
     let (control, mut audio) = start_lv2(LV2_GAIN, 64);
     control_zero(control, &mut audio);
