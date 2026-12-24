@@ -8,6 +8,7 @@ use crate::effect::Effect;
 
 #[cfg(test)]
 pub(crate) mod checks;
+mod util;
 
 /// Verstaerker und Lautsprecher fuer Gitarre und Bass.
 pub mod amp;

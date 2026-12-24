@@ -10,7 +10,7 @@
 //! Rauschen nicht hochgezogen werden. Ein Schutz haelt angehobene Spitzen unter 0 dB. Die Latenz
 //! ist 0, die Fahrt folgt also und sieht nicht voraus.
 
-use super::multiband::{Guard, Knobs, Steps, aim, db_gain, follow, linked_peak, valid_rate};
+use super::util::{Guard, Knobs, Steps, aim, db_gain, follow, linked_peak, valid_rate};
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
@@ -181,7 +181,7 @@ impl RackEffect for Rider {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, run, scaled, secs, tail_gain, tone,
     };
     use super::*;

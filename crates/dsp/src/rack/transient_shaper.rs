@@ -9,9 +9,7 @@
 //! Der Schutz begrenzt eine Anhebung so, dass Spitzen nicht ueber knapp 0 dB steigen. War schon
 //! der Eingang lauter, bleibt er, wie er ist. Die Latenz ist 0.
 
-use super::multiband::{
-    Guard, Knobs, Peak, Steps, aim, db_gain, level_db, linked_peak, valid_rate,
-};
+use super::util::{Guard, Knobs, Peak, Steps, aim, db_gain, level_db, linked_peak, valid_rate};
 use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
 use crate::sanitize::{flush_denormal, sanitize};
@@ -164,7 +162,7 @@ impl RackEffect for TransientShaper {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, run, scaled, secs, tail_gain, tone,
     };
     use super::*;

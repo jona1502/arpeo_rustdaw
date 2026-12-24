@@ -9,7 +9,7 @@
 //! In den ersten Millisekunden eines lauten Einsatzes wirkt der Ausgleich schon, die Absenkung
 //! noch nicht. Ein Schutz haelt die Spitzen dort unter 0 dB. Die Latenz ist 0.
 
-use super::multiband::{Guard, Knobs, Steps, aim, compress_db, db_gain, linked_peak, valid_rate};
+use super::util::{Guard, Knobs, Steps, aim, compress_db, db_gain, linked_peak, valid_rate};
 use super::{Param, RackEffect, Unit};
 use crate::compressor::{Compressor, DetectorMode};
 use crate::effect::Effect;
@@ -152,7 +152,7 @@ impl RackEffect for VocalComp {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, run, scaled, secs, tail_gain, tone,
     };
     use super::*;

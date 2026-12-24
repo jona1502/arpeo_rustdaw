@@ -10,7 +10,7 @@
 //! unveraendert heraus. Eine Absenkung ist so schmaler als die gespiegelte Anhebung. Die Baender
 //! liegen hintereinander, die Latenz ist 0.
 
-use super::multiband::{
+use super::util::{
     Knobs, Steps, aim, db_gain, follow, level_db, linked_peak, smoothstep, valid_rate,
 };
 use super::{Param, RackEffect, Unit};
@@ -201,7 +201,7 @@ impl RackEffect for DynamicEq {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, gain_at, run, scaled, secs, tail_gain, tone,
     };
     use super::*;

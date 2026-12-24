@@ -14,7 +14,7 @@
 //! Ab einem Bandpegel von -35 dB bleibt ein Band immer offen, laute Toene faerbt also auch langes
 //! Halten nicht. Ein leiser Ton, der laenger als 3 Sekunden steht, gilt dagegen als Rauschen. Nach dem Start und nach `reset` braucht das Lernen etwa eine Zehntelsekunde.
 
-use super::multiband::{Knobs, Steps, aim, db_gain, follow, smoothstep, valid_rate};
+use super::util::{Knobs, Steps, aim, db_gain, follow, smoothstep, valid_rate};
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
@@ -306,7 +306,7 @@ impl RackEffect for NoiseFader {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, gain_at, run, scaled, secs, tail_gain, tone,
     };
     use super::*;

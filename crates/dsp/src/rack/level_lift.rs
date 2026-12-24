@@ -9,7 +9,7 @@
 //! Nach unten folgt die Verstaerkung in 3 ms, nach oben in 150 ms. Setzt ein lauter Ton in eine
 //! angehobene Stelle ein, haelt ein Schutz die Spitze unter 0 dB. Die Latenz ist 0.
 
-use super::multiband::{
+use super::util::{
     Guard, Knobs, Peak, Steps, aim, compress_db, db_gain, follow, level_db, linked_peak,
     smoothstep, valid_rate,
 };
@@ -142,7 +142,7 @@ impl RackEffect for LevelLift {
 
 #[cfg(test)]
 mod tests {
-    use super::super::multiband::probe::{
+    use super::super::util::probe::{
         assert_no_clicks, assert_no_latency, run, secs, tail_gain, tone,
     };
     use super::*;
