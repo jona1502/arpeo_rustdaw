@@ -102,6 +102,8 @@
 //! | Denoise | 0       | Staerke 0 bis 1 (Start 0.5, bis -30 dB Absenkung)      |
 //! | Denoise | 1       | Hoehen schonen 0 bis 1 (Start 0)                       |
 //!
+//! `Rack` (Studio Effekte): die Tabelle steht je Art in `rustdaw_dsp::rack`.
+//!
 //! `External` (Plugins, siehe `external`) hat hier keine Parameter, sie gehen an ihren Prozess.
 //!
 //! Sidechain in Plan Ketten: siehe `plan::PlanKey`. In den anderen Ketten: ein Kompressor, Gate oder
@@ -149,6 +151,7 @@ use rustdaw_dsp::flanger::Flanger;
 use rustdaw_dsp::gate::Gate;
 use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::phaser::Phaser;
+use rustdaw_dsp::rack::{RackEffect, RackKind};
 use rustdaw_dsp::reverb::Reverb;
 use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
@@ -281,6 +284,8 @@ pub enum InsertKind {
     Gate,
     DeEsser,
     Denoise,
+    /// Ein Studio Effekt, seine Regler stehen in [`RackKind::params`].
+    Rack(RackKind),
     /// Eine fremde Instanz mit dieser Kennung, siehe `external`.
     External(u64),
 }
@@ -298,6 +303,7 @@ impl InsertKind {
             Self::Bitcrusher => 3,
             Self::Gate | Self::DeEsser => 9,
             Self::Denoise => 2,
+            Self::Rack(kind) => u8::try_from(kind.params().len()).unwrap_or(u8::MAX),
             Self::External(_) => 0,
         }
     }
@@ -334,6 +340,7 @@ pub enum InsertFx {
     Gate(Gate),
     DeEsser(DeEsser),
     Denoise(Denoise, DryDelay),
+    Rack(RackKind, Box<dyn RackEffect>, DryDelay),
     External(ExternalInsert),
 }
 
@@ -368,6 +375,11 @@ impl InsertFx {
                 let dry = DryDelay::new(fx.latency_samples());
                 Self::Denoise(fx, dry)
             }
+            InsertKind::Rack(kind) => {
+                let fx = kind.build(sample_rate);
+                let dry = DryDelay::new(fx.latency_samples());
+                Self::Rack(kind, fx, dry)
+            }
             InsertKind::External(token) => Self::External(ExternalInsert::absent(token)),
         }
     }
@@ -388,6 +400,7 @@ impl InsertFx {
             Self::Gate(_) => InsertKind::Gate,
             Self::DeEsser(_) => InsertKind::DeEsser,
             Self::Denoise(..) => InsertKind::Denoise,
+            Self::Rack(kind, ..) => InsertKind::Rack(*kind),
             Self::External(fx) => InsertKind::External(fx.token()),
         }
     }
@@ -398,6 +411,7 @@ impl InsertFx {
         match self {
             Self::Limiter(fx, _) => fx.latency_samples(),
             Self::Denoise(fx, _) => fx.latency_samples(),
+            Self::Rack(_, fx, _) => fx.latency_samples(),
             Self::External(fx) => fx.latency_samples(),
             _ => 0,
         }
@@ -406,6 +420,7 @@ impl InsertFx {
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
             Self::Limiter(_, dry) | Self::Denoise(_, dry) => Some(dry),
+            Self::Rack(_, fx, dry) => (fx.latency_samples() > 0).then_some(dry),
             Self::External(fx) => Some(&mut fx.dry),
             _ => None,
         }
@@ -414,10 +429,11 @@ impl InsertFx {
     /// Ob die Art grosse Puffer haelt (Delay, Hall, Chorus, Flanger), deren Loeschen teuer ist
     /// (ein Delay von 2 s: rund 768 KB bei 48 kHz).
     fn has_buffers(&self) -> bool {
-        matches!(
-            self,
-            Self::Delay(_) | Self::Reverb(_) | Self::Chorus(_) | Self::Flanger(_)
-        )
+        match self {
+            Self::Delay(_) | Self::Reverb(_) | Self::Chorus(_) | Self::Flanger(_) => true,
+            Self::Rack(_, fx, _) => fx.silent_gap_ms() > 0.0,
+            _ => false,
+        }
     }
 
     /// Laengste Pause in ms, die die Art ohne Ausgang laufen kann, bevor ihre Fahne wieder
@@ -428,6 +444,7 @@ impl InsertFx {
             Self::Delay(_) => DELAY_MAX_MS,
             Self::Reverb(_) => REVERB_PREDELAY_MAX_MS,
             Self::Chorus(_) | Self::Flanger(_) => MOD_DELAY_MAX_MS,
+            Self::Rack(_, fx, _) => fx.silent_gap_ms(),
             Self::External(_) => EXTERNAL_GAP_MS,
             _ => 0.0,
         }
@@ -457,6 +474,7 @@ impl InsertFx {
             Self::Gate(fx) => fx.reset(),
             Self::DeEsser(fx) => fx.reset(),
             Self::Denoise(fx, _) => fx.reset(),
+            Self::Rack(_, fx, _) => fx.reset(),
             Self::External(fx) => fx.all_notes_off(),
         }
     }
@@ -594,6 +612,7 @@ impl InsertFx {
                 0 => n.set_strength(value),
                 _ => n.set_protect_highs(value),
             },
+            Self::Rack(_, fx, _) => fx.set_param(usize::from(param), value),
             Self::External(_) => return false,
         }
         true
@@ -614,6 +633,7 @@ impl InsertFx {
             Self::Gate(fx) => fx.process(left, right),
             Self::DeEsser(fx) => fx.process(left, right),
             Self::Denoise(fx, _) => fx.process(left, right),
+            Self::Rack(_, fx, _) => fx.process(left, right),
             Self::External(fx) => fx.process(left, right, None),
         }
     }
