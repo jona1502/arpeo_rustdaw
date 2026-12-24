@@ -627,6 +627,11 @@ impl ShellState {
         self.link.insert_reduction(key)
     }
 
+    /// Was die Tonhöhen Korrektur im Platz hört, siehe [`EngineLink::insert_pitch`].
+    pub fn insert_pitch(&self, key: Key) -> Option<crate::link::PitchFrame> {
+        self.link.insert_pitch(key)
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -663,6 +668,7 @@ mod record;
 mod record_input_tests;
 #[cfg(test)]
 mod takes_tests;
+mod tune;
 
 pub use project::FileCommand;
 use project::ProjectFiles;
@@ -1155,6 +1161,7 @@ impl Shell {
         let state = &self.state;
         self.effects
             .tick_reduction(|key| state.insert_reduction(key), dt, cx);
+        self.sync_tune(now, dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);

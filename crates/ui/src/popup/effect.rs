@@ -23,20 +23,23 @@ use gpui::{
     MouseUpEvent, ParentElement, Styled, Subscription, TextOverflow, Window, anchored, deferred,
     div, point, px,
 };
-use rustdaw_model::Project;
+use rustdaw_model::{KeyMode, Project};
 
-use crate::assets::{Icon, icon};
+use crate::assets::{FONT_FAMILY, Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
+use crate::fx_look;
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
-use crate::link::SpectrumFrame;
+use crate::link::{PitchFrame, SpectrumFrame};
 use crate::plugin_instances::{PluginInstances, PluginView};
 use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
     EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
+use crate::popup::fx_layout::footer;
 use crate::popup::preset_panel::PresetPanel;
+use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
@@ -44,7 +47,7 @@ use crate::widgets::checkbox::checkbox;
 /// Durchmesser einer Regler Attrappe in Pixeln.
 const KNOB: f32 = 40.0;
 /// Innenabstand des Rumpfes in Pixeln.
-const BODY_PAD: f32 = 14.0;
+const BODY_PAD: f32 = fx_look::PAD;
 
 /// Ein laufendes Verschieben: das Fenster und wo in ihm gegriffen wurde.
 #[derive(Clone, Copy, Debug)]
@@ -93,8 +96,8 @@ impl EffectLayer {
             panel.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         for (key, info) in infos {
-            self.windows.set_size(*key, window_size(&info.effect));
             let Some(kind) = FxKind::from_name(&info.effect) else {
+                self.windows.set_size(*key, window_size(&info.effect));
                 self.knobs.remove(key);
                 continue;
             };
@@ -103,6 +106,7 @@ impl EffectLayer {
                 _ => {
                     let values = self.values.values(*key, kind);
                     let set = KnobSet::build(*key, kind, &values, theme, cx);
+                    self.windows.set_size(*key, set.size);
                     self.knobs.insert(*key, set);
                 }
             }
@@ -148,6 +152,39 @@ impl EffectLayer {
             if let Some(meter) = self.knobs.get(&key).and_then(|set| set.meter.as_ref()) {
                 meter.update(cx, |m, cx| m.tick(read(key), dt, cx));
             }
+        }
+    }
+
+    /// Ob ein Tune Fenster offen ist.
+    pub fn tune_open(&self) -> bool {
+        self.open_tunes().next().is_some()
+    }
+
+    /// Die offenen Tune Fenster.
+    fn open_tunes(&self) -> impl Iterator<Item = (Key, &Entity<TuneView>)> {
+        self.windows
+            .keys()
+            .iter()
+            .filter_map(|&key| Some((key, self.knobs.get(&key)?.tune.as_ref()?)))
+    }
+
+    /// Die Tune Ansicht des Platzes, auch bei geschlossenem Fenster.
+    #[cfg(test)]
+    pub(crate) fn tune_view(&self, key: Key) -> Option<&Entity<TuneView>> {
+        self.knobs.get(&key)?.tune.as_ref()
+    }
+
+    /// Gibt den offenen Tune Fenstern den Messwert, den `read` für ihren Platz liefert, und die
+    /// Tonart des Projekts (ADR 0070).
+    pub fn tick_tune(
+        &self,
+        read: impl Fn(Key) -> Option<PitchFrame>,
+        project_key: Option<(u8, KeyMode)>,
+        dt: f32,
+        cx: &mut Context<Shell>,
+    ) {
+        for (key, tune) in self.open_tunes() {
+            tune.update(cx, |t, cx| t.tick(read(key), project_key, dt, cx));
         }
     }
 
@@ -318,6 +355,9 @@ impl EffectLayer {
         for key in closed {
             self.focus.remove(key);
             self.preset_panel.take_if(|(k, _, _)| k == key);
+            if let Some(tune) = self.knobs.get(key).and_then(|set| set.tune.as_ref()) {
+                tune.update(cx, |t, cx| t.clear(cx));
+            }
         }
         if self.drag.is_some_and(|d| closed.contains(&d.key)) {
             self.drag = None;
@@ -628,26 +668,10 @@ fn effect_window(
         .flex()
         .flex_col()
         .flex_1()
-        .gap(px(12.0))
+        .gap(px(fx_look::GAP))
         .p(px(BODY_PAD))
         .child(content)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(muted)
-                        .children(hint),
-                )
-                .child(remove),
-        );
+        .child(footer(hint, remove, &t));
     // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
     let presets = panel.map(|panel| {
         div()
@@ -664,6 +688,8 @@ fn effect_window(
         .flex()
         .flex_col()
         .w(px(width))
+        // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
+        .font_family(FONT_FAMILY)
         .rounded(px(POPUP_RADIUS))
         .border_1()
         .border_color(Hsla::from(t.border_strong))

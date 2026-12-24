@@ -1,0 +1,242 @@
+//! Bausteine aller Effektfenster (ADR 0070): Hauptwahl, Anzeigefläche, Karte, Schalter, Feld mit
+//! Name und Fußzeile.
+//!
+//! Die Maße und der Aufbau stehen in [`crate::fx_look`], die Farben kommen aus dem Theme. Kein
+//! Effekt bringt eigenen Code für sein Aussehen mit, nur eine Beschreibung.
+
+use gpui::{
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+};
+
+use crate::design::{DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL};
+use crate::fx_look::{CARD_PAD, Card, FOOTER_H, GAP, ITEM_GAP, Item, SWITCH_H, TITLE_H, span_w};
+use crate::theme::Theme;
+use crate::widgets::field_bg;
+use crate::widgets::knob::KNOB_TEXT_H;
+
+/// Rundung von Karten und Anzeigeflächen in Pixeln.
+pub const CARD_RADIUS: f32 = 8.0;
+/// Deckkraft eines Reglers, der im gewählten Modus nichts bewirkt.
+pub const IDLE_OPACITY: f32 = 0.4;
+
+/// Farbe der Schrift auf einer Fläche in der Akzentfarbe, wie bei der Segmentwahl.
+pub fn on_accent(t: &Theme) -> Hsla {
+    Hsla::from(t.background)
+}
+
+/// Kleiner, zurückhaltender Text.
+pub fn small(text: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .whitespace_nowrap()
+        .text_size(px(FONT_SMALL))
+        .text_color(Hsla::from(t.text_muted))
+        .child(text.into())
+}
+
+/// Fläche über `span` Spalten mit fester Höhe, für Karten und Anzeigen.
+pub fn surface(span: usize, height: f32, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .w(px(span_w(span)))
+        .h(px(height))
+        .rounded(px(CARD_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(field_bg(t))
+        .overflow_hidden()
+}
+
+/// Anzeigefläche oben im Fenster, der Inhalt steht in der Mitte.
+pub fn display(span: usize, height: f32, content: AnyElement, t: &Theme) -> AnyElement {
+    surface(span, height, t)
+        .justify_center()
+        .p(px(CARD_PAD))
+        .child(content)
+        .into_any_element()
+}
+
+/// Karte mit Überschrift.
+pub fn card(title: &'static str, span: usize, height: f32, t: &Theme) -> Div {
+    surface(span, height, t).p(px(CARD_PAD)).child(
+        small(title, t)
+            .flex_none()
+            .h(px(TITLE_H))
+            .font_weight(FontWeight::SEMIBOLD),
+    )
+}
+
+/// Karte mit ihren Bedienelementen, `cell` baut eines davon.
+pub fn control_card(
+    plan: &Card,
+    height: f32,
+    t: &Theme,
+    cell: impl Fn(&Item) -> Option<AnyElement>,
+) -> Div {
+    let lines = plan.lines.iter().enumerate().map(|(at, line)| {
+        div()
+            .flex()
+            .flex_none()
+            // Die Namen unter Reglern und Feldern stehen auf einer Linie.
+            .items_end()
+            .justify_center()
+            .gap(px(ITEM_GAP))
+            .h(px(plan.line_height(at)))
+            .children(line.iter().map(|item| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(px(item.size.0))
+                    .children(cell(item))
+            }))
+    });
+    card(plan.title, plan.span, height, t).child(
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .gap(px(ITEM_GAP))
+            .children(lines),
+    )
+}
+
+/// Eine Zeile aus Karten oder Anzeigen.
+pub fn row(children: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().flex().flex_none().gap(px(GAP)).children(children)
+}
+
+/// Feld mit seinem Namen darunter, zusammen `height` hoch. Es steht auf der Mittellinie der
+/// Regler daneben, sein Name auf der Linie ihrer Namen.
+pub fn field(name: &'static str, control: AnyElement, height: f32, t: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_between()
+        .h(px(height))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(px((height - KNOB_TEXT_H).max(DROPDOWN_H)))
+                .child(control),
+        )
+        .child(small(name, t).line_height(px(15.0)))
+        .into_any_element()
+}
+
+/// Schalter als Knopf, an ist er gefüllt.
+pub fn switch(
+    id: usize,
+    name: &'static str,
+    on: bool,
+    t: &Theme,
+    set: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (bg, border, text) = if on {
+        (Hsla::from(t.accent), Hsla::from(t.accent), on_accent(t))
+    } else {
+        (
+            Hsla::from(t.control),
+            Hsla::from(t.border),
+            Hsla::from(t.text),
+        )
+    };
+    div()
+        .id(("fx-switch", id))
+        .flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .h(px(SWITCH_H))
+        .rounded(px(FIELD_RADIUS))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(px(FONT_CHIP))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(text)
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
+            set(!on, window, cx);
+        })
+        .child(name)
+        .into_any_element()
+}
+
+/// Die Hauptwahl als große Umschalter über die ganze Breite. `hints` erklärt die Einträge.
+pub fn main_choice(
+    labels: &'static [&'static str],
+    hints: &[(&str, &'static str)],
+    chosen: usize,
+    height: f32,
+    t: &Theme,
+    set: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let t = *t;
+    let set = std::rc::Rc::new(set);
+    let buttons = labels.iter().enumerate().map(|(at, label)| {
+        let on = at == chosen;
+        let (bg, border, title, muted) = if on {
+            let text = on_accent(&t);
+            (Hsla::from(t.accent), Hsla::from(t.accent), text, text)
+        } else {
+            (
+                Hsla::from(t.control),
+                Hsla::from(t.border),
+                Hsla::from(t.text),
+                Hsla::from(t.text_muted),
+            )
+        };
+        let hint = hints.iter().find(|(l, _)| l == label).map(|(_, h)| *h);
+        let set = set.clone();
+        div()
+            .id(("fx-main", at))
+            .debug_selector(move || format!("fx-main-{at}"))
+            .flex()
+            .flex_1()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .h(px(height))
+            .rounded(px(CARD_RADIUS))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .cursor_pointer()
+            .when(!on, |d| {
+                d.hover(|s| s.border_color(Hsla::from(t.border_strong)))
+            })
+            .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
+                set(at, window, cx);
+            })
+            .child(
+                div()
+                    .text_size(px(FONT_LABEL))
+                    .line_height(px(19.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title)
+                    .child(*label),
+            )
+            .children(hint.map(|hint| small(hint, &t).line_height(px(15.0)).text_color(muted)))
+            .into_any_element()
+    });
+    row(buttons).w_full().into_any_element()
+}
+
+/// Fußzeile mit einem Hinweis links und einem Knopf rechts.
+pub fn footer(hint: Option<&'static str>, button: impl IntoElement, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap(px(GAP))
+        .h(px(FOOTER_H))
+        .child(div().flex_1().min_w_0().children(hint.map(|h| small(h, t))))
+        .child(button)
+}

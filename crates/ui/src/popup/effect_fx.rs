@@ -4,8 +4,9 @@
 //! Chorus, Flanger, Phaser, Bitcrusher) gibt es einen [`KnobSet`] mit je einem [`Knob`] pro
 //! Drehregler der Parametertabelle ([`crate::fx_params`]). Die Werte hält die [`FxValues`] der
 //! Fensterschicht, die Regler zeigen sie und melden Änderungen zurück. Schalter (Ping Pong,
-//! EQ Band an) sind Checkboxen und kleine Wahlen (Detektor, Kennlinie, Stimmen, Stufen)
-//! Segmentfelder, beide schreiben direkt in die Werte. Kompressor und Sättigung zeigen
+//! EQ Band an) und kleine Wahlen (Detektor, Kennlinie, Stimmen, Stufen) schreiben direkt in die
+//! Werte. Den Aufbau gibt außer beim EQ der [`Plan`] vor, die Bausteine stehen in
+//! [`crate::popup::fx_layout`] (ADR 0070). Kompressor und Sättigung zeigen
 //! zusätzlich ihre Kennlinie, alle Effekte mit Dynamik ihre Absenkung
 //! ([`crate::popup::gr_meter`], ADR 0067).
 
@@ -16,55 +17,57 @@ use gpui::{
 
 use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
+use crate::fx_look::{
+    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, Shape, shown_spec,
+};
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
-use crate::popup::effect_logic::Key;
+use crate::layer;
+use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
+use crate::popup::fx_layout::{
+    IDLE_OPACITY, control_card, display, field, main_choice, row, switch,
+};
 use crate::popup::gr_meter::GrMeter;
+use crate::popup::tune_view::{TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::tune::is_tune;
 use crate::widgets::checkbox::checkbox;
+use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::field_bg;
-use crate::widgets::knob::{KNOB_W, Knob, KnobEvent};
+use crate::widgets::knob::{Knob, KnobEvent};
 use crate::widgets::segmented::segmented_sized;
 
-/// Breite der Sättigungskurve in Pixeln.
-const CURVE_W: f32 = 332.0;
+/// Höhe der Kennlinien in Pixeln, innerhalb ihrer Fläche.
+const DISPLAY_H: f32 = CURVE_H - 2.0 * CARD_PAD - 2.0;
 /// Kantenlänge der Kompressor Kennlinie in Pixeln.
-const COMP_SIDE: f32 = 132.0;
+const COMP_SIDE: f32 = DISPLAY_H;
 /// Höhe der Sättigungskurve in Pixeln.
-const SAT_H: f32 = 96.0;
+const SAT_H: f32 = DISPLAY_H;
 /// Pegel am oberen und unteren Rand der Sättigungskurve (plus und minus).
 const SAT_RANGE: f32 = 1.5;
 /// Stützpunkte der Kompressor und Sättigungskurve.
 const SHAPE_POINTS: usize = 121;
-/// Pixel je Zeichen und Rand für die Breite eines Schalters mit Beschriftung.
-const TOGGLE_CHAR_W: f32 = 6.5;
-const TOGGLE_PAD_W: f32 = 24.0;
-/// Pixel je Zeichen und Rand für ein Segment einer Wahl.
-const CHOICE_CHAR_W: f32 = 7.0;
-const CHOICE_PAD_W: f32 = 14.0;
-/// Größte Breite einer Wahl, sie ragt sonst aus dem Fenster.
-const CHOICE_MAX_W: f32 = 340.0;
-
-/// Breite einer Wahl: alle Segmente so breit wie die längste Beschriftung.
-fn choice_width(labels: &[&str]) -> f32 {
-    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(1);
-    let segment = longest as f32 * CHOICE_CHAR_W + CHOICE_PAD_W;
-    (segment * labels.len() as f32).min(CHOICE_MAX_W)
-}
-
 /// Die Regler eines Effektfensters samt ihren Abonnements.
 pub struct KnobSet {
     pub(crate) kind: FxKind,
+    /// Der Aufbau des Fensters, der EQ hat seinen eigenen.
+    plan: Plan,
+    /// Breite und Höhe des Fensters.
+    pub(crate) size: (f32, f32),
     theme: Theme,
     /// Je Engine Index ein Regler, bei Schaltern `None`.
     knobs: Vec<Option<Entity<Knob>>>,
+    /// Je Engine Index eine Liste, wenn die Wahl eine ist.
+    lists: Vec<Option<Entity<Dropdown>>>,
     /// Beim EQ die Kurve mit Spektrum und Knoten (ADR 0050).
     pub(crate) plot: Option<Entity<EqPlot>>,
     /// Die Absenkung bei Effekten mit Dynamik (ADR 0067).
     pub(crate) meter: Option<Entity<GrMeter>>,
+    /// Beim Tune Fenster Live Anzeige, Tonart und Klaviatur (ADR 0070).
+    pub(crate) tune: Option<Entity<TuneView>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +81,7 @@ impl KnobSet {
         theme: &Theme,
         cx: &mut Context<Shell>,
     ) -> Self {
+        let plan = Plan::of(kind);
         let mut knobs = Vec::with_capacity(kind.param_count());
         let mut subscriptions = Vec::new();
         for index in 0..kind.param_count() {
@@ -90,7 +94,15 @@ impl KnobSet {
                 continue;
             };
             let start = values.get(index).copied().unwrap_or(spec.default);
-            let knob = cx.new(|_| Knob::new(spec, param.name, *theme));
+            let item = plan.item(index).copied();
+            let knob = cx.new(|_| {
+                let knob = Knob::new(shown_spec(param.name, spec), param.name, *theme);
+                match item {
+                    Some(item) if item.shape == Shape::Main => knob.large(),
+                    Some(item) => knob.with_height(item.size.1),
+                    None => knob,
+                }
+            });
             knob.update(cx, |k, cx| k.set_value(start, cx));
             subscriptions.push(cx.subscribe(
                 &knob,
@@ -101,6 +113,63 @@ impl KnobSet {
             ));
             knobs.push(Some(knob));
         }
+        let tune = is_tune(kind).then(|| {
+            let view = cx.new(|cx| TuneView::new(kind, values, *theme, cx));
+            subscriptions.push(cx.subscribe(
+                &view,
+                move |shell: &mut Shell, _, event: &TuneEvent, cx| match event {
+                    TuneEvent::Param { index, value } => {
+                        shell.set_effect_param(key, kind, *index, *value, cx);
+                    }
+                    TuneEvent::Set { changes, label } => {
+                        shell.set_tune_params(key, kind, changes, label, cx);
+                    }
+                },
+            ));
+            view
+        });
+        let lists = (0..kind.param_count())
+            .map(|index| {
+                let Control::Choice {
+                    labels,
+                    values: options,
+                    ..
+                } = kind.param(index)?.control
+                else {
+                    return None;
+                };
+                let Field::List(width) = Field::of(labels) else {
+                    return None;
+                };
+                // Die Hauptwahl steht oben, Grundton und Tonleiter hat die Ansicht von Tune.
+                if plan.choice == Some(index) {
+                    return None;
+                }
+                if tune
+                    .as_ref()
+                    .is_some_and(|t| t.read(cx).map().claims(index))
+                {
+                    return None;
+                }
+                let items = labels.iter().map(|l| (*l).to_owned()).collect();
+                let at = chosen(kind, index, values.get(index).copied());
+                let list = cx.new(|_| {
+                    Dropdown::new(items, at, *theme)
+                        .on_layer(layer::EFFECT_WINDOW)
+                        .with_width(width)
+                });
+                subscriptions.push(cx.subscribe(
+                    &list,
+                    move |shell: &mut Shell, _, event: &DropdownEvent, cx| {
+                        let DropdownEvent::Selected(at) = *event;
+                        if let Some(value) = options.get(at) {
+                            shell.set_effect_param(key, kind, index, *value, cx);
+                        }
+                    },
+                ));
+                Some(list)
+            })
+            .collect();
         let plot = (kind == FxKind::Eq).then(|| {
             let plot = cx.new(|_| EqPlot::new(*theme, values));
             subscriptions.push(cx.subscribe(
@@ -115,12 +184,20 @@ impl KnobSet {
         let meter = kind
             .reduction_range()
             .map(|range| cx.new(|_| GrMeter::new(range, *theme)));
+        let size = match kind {
+            FxKind::Eq => (EQ_WINDOW_W, EQ_WINDOW_H),
+            _ => plan.size(),
+        };
         Self {
             kind,
+            plan,
+            size,
             theme: *theme,
             knobs,
+            lists,
             plot,
             meter,
+            tune,
             _subscriptions: subscriptions,
         }
     }
@@ -134,6 +211,12 @@ impl KnobSet {
         for knob in self.knobs.iter().flatten() {
             knob.update(cx, |k, cx| k.set_theme(*theme, cx));
         }
+        for list in self.lists.iter().flatten() {
+            list.update(cx, |l, cx| l.set_theme(*theme, cx));
+        }
+        if let Some(tune) = &self.tune {
+            tune.update(cx, |t, cx| t.set_theme(*theme, cx));
+        }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_theme(*theme, cx));
         }
@@ -142,8 +225,16 @@ impl KnobSet {
         }
     }
 
-    /// Zeigt den Wert `value` des Parameters `index` auch in der Kurve (nur EQ).
+    /// Zeigt den Wert `value` des Parameters `index` auch dort, wo kein Drehregler steht: in der
+    /// Kurve des EQ, in der Ansicht von Tune und in einer Liste.
     pub fn sync_plot(&self, index: usize, value: f32, cx: &mut Context<Shell>) {
+        if let Some(Some(list)) = self.lists.get(index) {
+            let at = chosen(self.kind, index, Some(value));
+            list.update(cx, |l, cx| l.set_selected(at, cx));
+        }
+        if let Some(tune) = &self.tune {
+            tune.update(cx, |t, cx| t.set_value(index, value, cx));
+        }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_value(index, value, cx));
         }
@@ -158,8 +249,13 @@ impl KnobSet {
 
     /// Setzt alle Regler auf ihren Standard.
     pub fn reset(&self, cx: &mut Context<Shell>) {
+        let defaults = crate::fx_values::defaults(self.kind);
+        if self.plot.is_none() {
+            for (index, &value) in defaults.iter().enumerate() {
+                self.sync_plot(index, value, cx);
+            }
+        }
         if let Some(plot) = &self.plot {
-            let defaults = crate::fx_values::defaults(self.kind);
             plot.update(cx, |p, cx| p.set_values(&defaults, cx));
         }
         for (index, knob) in self.knobs.iter().enumerate() {
@@ -171,8 +267,15 @@ impl KnobSet {
     }
 }
 
-/// Der Rumpf eines Effektfensters mit Reglern: bei EQ Kurve und fünf Bandspalten, sonst eine
-/// Reihe aus Reglern und Schaltern.
+/// Welcher Eintrag der Wahl `index` bei `value` gilt, ohne Wert der Standard.
+fn chosen(kind: FxKind, index: usize, value: Option<f32>) -> Option<usize> {
+    let param = kind.param(index)?;
+    let value = value.unwrap_or_else(|| param.default_value());
+    Some(param.control.choice_index(value))
+}
+
+/// Der Rumpf eines Effektfensters mit Reglern: beim EQ Kurve und fünf Bandspalten, sonst
+/// Hauptwahl, Anzeige und Karten nach dem [`Plan`].
 pub fn fx_body(
     key: Key,
     set: &KnobSet,
@@ -197,129 +300,143 @@ pub fn fx_body(
             set(f32::from(u8::from(on)), window, cx);
         }
     };
-    let cell = |index: usize| -> Option<AnyElement> {
-        let param = kind.param(index)?;
-        match param.control {
-            Control::Knob(_) => set
-                .knobs
-                .get(index)?
-                .as_ref()
-                .map(|k| k.clone().into_any_element()),
-            Control::Choice {
-                labels,
-                values,
-                default,
-            } => {
-                let at = current.get(index).copied().unwrap_or(values[default]);
-                let active = param.control.choice_index(at);
-                let set = setter(index);
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(4.0))
-                        .min_w(px(KNOB_W))
-                        .h(px(56.0))
-                        .child(
-                            div()
-                                .text_size(px(FONT_SMALL))
-                                .text_color(Hsla::from(theme.text_muted))
-                                .child(param.name),
-                        )
-                        .child(segmented_sized(
-                            param.name,
-                            labels,
-                            active,
-                            choice_width(labels),
-                            theme,
-                            move |i, window, cx| {
-                                if let Some(v) = values.get(i) {
-                                    set(*v, window, cx);
-                                }
-                            },
-                        ))
-                        .into_any_element(),
-                )
-            }
-            Control::Toggle { .. } => {
-                let on = current.get(index).copied().unwrap_or(0.0) >= 0.5;
-                let cell_w =
-                    (param.name.chars().count() as f32 * TOGGLE_CHAR_W + TOGGLE_PAD_W).max(KNOB_W);
-                Some(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .w(px(cell_w))
-                        .h(px(56.0))
-                        .child(checkbox("fx-toggle", param.name, on, theme, toggle(index)))
-                        .into_any_element(),
-                )
+    let pick = |index: usize, options: &'static [f32]| {
+        let set = setter(index);
+        move |at: usize, window: &mut Window, cx: &mut App| {
+            if let Some(value) = options.get(at) {
+                set(*value, window, cx);
             }
         }
+    };
+    let knob = |index: usize| {
+        let knob = set.knobs.get(index)?.as_ref()?;
+        Some(knob.clone().into_any_element())
     };
     if kind == FxKind::Eq {
-        let bands = eq_settings(&current);
-        let columns = (0..EQ_BANDS).fold(
-            div().flex().flex_row().justify_between().w_full(),
-            |row, band| {
-                let on = bands.get(band).is_some_and(|b| b.enabled);
-                let mut col = div().flex().flex_col().items_center().gap(px(4.0)).child(
-                    div()
-                        .text_size(px(FONT_SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(Hsla::from(theme.text_muted))
-                        .child(eq_band_name(band)),
-                );
-                col = col.child(checkbox(
-                    "fx-band-on",
-                    "an",
-                    on,
-                    theme,
-                    toggle(EQ_BANDS * 3 + band),
-                ));
-                for field in 0..3 {
-                    if let Some(c) = cell(band * 3 + field) {
-                        col = col.child(c);
-                    }
-                }
-                row.child(col)
-            },
-        );
-        let mut body = div().flex().flex_col().gap(px(10.0));
-        if let Some(plot) = &set.plot {
-            body = body.child(plot.clone());
-        }
-        return body.child(columns).into_any_element();
+        return eq_body(set, &current, theme, knob, toggle);
     }
-    let knobs = (0..kind.param_count()).filter_map(cell).fold(
+    let choice = |index: usize| {
+        let param = kind.param(index)?;
+        let Control::Choice { labels, values, .. } = param.control else {
+            return None;
+        };
+        let active = chosen(kind, index, current.get(index).copied())?;
+        Some((param.name, labels, values, active))
+    };
+    let cell = |item: &Item| -> Option<AnyElement> {
+        let index = item.index;
+        match item.shape {
+            Shape::Main | Shape::Knob => knob(index),
+            Shape::Choice(size) => {
+                let (name, labels, options, active) = choice(index)?;
+                let control = match set.lists.get(index)? {
+                    Some(list) => list.clone().into_any_element(),
+                    None => segmented_sized(
+                        name,
+                        labels,
+                        active,
+                        size.width(),
+                        theme,
+                        pick(index, options),
+                    )
+                    .into_any_element(),
+                };
+                Some(field(name, control, item.size.1, theme))
+            }
+            Shape::Switch => {
+                let on = current.get(index).copied().unwrap_or(0.0) >= 0.5;
+                let name = kind.param(index)?.name;
+                Some(switch(index, name, on, theme, toggle(index)))
+            }
+        }
+    };
+    let plan = &set.plan;
+    let mode = plan.choice.and_then(|index| Some(choice(index)?.3));
+    let cell = |item: &Item| {
+        let idle = mode.is_some_and(|mode| plan.is_idle(item.index, mode));
+        let cell = cell(item)?;
+        Some(if idle {
+            div().opacity(IDLE_OPACITY).child(cell).into_any_element()
+        } else {
+            cell
+        })
+    };
+    let main = plan.choice.and_then(|index| {
+        let (_, labels, options, active) = choice(index)?;
+        let height = plan.choice_height();
+        let set = pick(index, options);
+        Some(main_choice(labels, plan.hints, active, height, theme, set))
+    });
+    let columns = plan.width.columns();
+    let display = match plan.display {
+        Display::Tune => set.tune.as_ref().map(|t| t.clone().into_any_element()),
+        Display::Compressor => {
+            let head = compressor_head(&current, set.meter.as_ref(), theme);
+            Some(display(columns, CURVE_H, head, theme))
+        }
+        Display::Saturation => {
+            let curve = saturation_curve(&current, theme);
+            Some(display(columns, CURVE_H, curve, theme))
+        }
+        Display::Auto => set.meter.as_ref().map(|meter| {
+            let meter = meter.clone().into_any_element();
+            display(columns, REDUCTION_H, meter, theme)
+        }),
+    };
+    let rows = plan.rows.iter().map(|(height, cards)| {
+        row(cards
+            .iter()
+            .map(|card| control_card(card, *height, theme, cell).into_any_element()))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .children(main)
+        .children(display)
+        .children(rows)
+        .into_any_element()
+}
+
+/// Der Rumpf des EQ: Kurve und je Band eine Spalte.
+fn eq_body<T: Fn(bool, &mut Window, &mut App) + 'static>(
+    set: &KnobSet,
+    values: &[f32],
+    theme: &Theme,
+    knob: impl Fn(usize) -> Option<AnyElement>,
+    toggle: impl Fn(usize) -> T,
+) -> AnyElement {
+    let bands = eq_settings(values);
+    let columns = (0..EQ_BANDS).map(|band| {
+        let on = bands.get(band).is_some_and(|b| b.enabled);
+        let name = div()
+            .text_size(px(FONT_SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(Hsla::from(theme.text_muted))
+            .child(eq_band_name(band));
+        let switch = toggle(EQ_BANDS * 3 + band);
         div()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .gap(px(4.0)),
-        |row, c| row.child(c),
-    );
-    let head = match kind {
-        FxKind::Compressor => Some(compressor_head(&current, set.meter.as_ref(), theme)),
-        FxKind::Saturation => Some(saturation_curve(&current, theme)),
-        _ => set.meter.as_ref().map(|m| m.clone().into_any_element()),
-    };
-    match head {
-        Some(head) => div()
-            .flex()
             .flex_col()
-            .gap(px(10.0))
-            .child(head)
-            .child(knobs)
-            .into_any_element(),
-        None => knobs.into_any_element(),
-    }
+            .items_center()
+            .gap(px(4.0))
+            .child(name)
+            .child(checkbox("fx-band-on", "an", on, theme, switch))
+            .children((0..3).filter_map(|field| knob(band * 3 + field)))
+    });
+    let columns = div()
+        .flex()
+        .flex_row()
+        .justify_between()
+        .w_full()
+        .children(columns);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .children(set.plot.clone())
+        .child(columns)
+        .into_any_element()
 }
 
 /// Fläche, Raster und Linienfarben der Kurven.
@@ -358,6 +475,7 @@ fn compressor_head(values: &[f32], meter: Option<&Entity<GrMeter>>, theme: &Them
     div()
         .flex()
         .flex_row()
+        .items_center()
         .gap(px(14.0))
         .child(comp_curve_view(shape, theme))
         .child(div().flex_1().children(meter.cloned()))
@@ -443,39 +561,8 @@ fn saturation_curve(values: &[f32], theme: &Theme) -> AnyElement {
         },
     )
     .flex_none()
-    .w(px(CURVE_W))
+    .w_full()
     .h(px(SAT_H))
     .rounded(px(POPUP_RADIUS / 3.0))
     .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::popup::effect_logic::EFFECT_W;
-    use crate::song::inserts::EFFECTS;
-
-    #[test]
-    fn every_choice_fits_into_the_window_and_shows_its_labels() {
-        for effect in &EFFECTS {
-            let Some(kind) = FxKind::from_name(effect.short) else {
-                continue;
-            };
-            for param in (0..kind.param_count()).filter_map(|i| kind.param(i)) {
-                let Control::Choice { labels, .. } = param.control else {
-                    continue;
-                };
-                let width = choice_width(labels);
-                assert!(width <= EFFECT_W - 24.0, "{} {}", effect.short, param.name);
-                let longest = labels.iter().map(|l| l.chars().count()).max().unwrap();
-                let room = width / labels.len() as f32;
-                assert!(
-                    room >= longest as f32 * 6.5,
-                    "{} {}",
-                    effect.short,
-                    param.name
-                );
-            }
-        }
-    }
 }

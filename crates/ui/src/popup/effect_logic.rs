@@ -4,6 +4,8 @@
 //! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
 //! entschieden wird.
 
+use crate::fx_look::Plan;
+use crate::fx_params::FxKind;
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
@@ -53,12 +55,13 @@ pub const EQ_WINDOW_W: f32 = 704.0;
 /// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
 pub const EQ_WINDOW_H: f32 = 690.0;
 
-/// Breite und Höhe des Fensters für den Effekt `effect`. Fenster ohne eigene Größe zählen nur
-/// mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
+/// Breite und Höhe des Fensters für den Effekt `effect`, bei eingebauten nach ihrem Aufbau
+/// ([`Plan`]). Andere Fenster zählen nur mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
 pub fn window_size(effect: &str) -> (f32, f32) {
-    match effect {
-        "EQ" => (EQ_WINDOW_W, EQ_WINDOW_H),
-        _ => (EFFECT_W, EFFECT_TITLE_H),
+    match FxKind::from_name(effect) {
+        Some(FxKind::Eq) => (EQ_WINDOW_W, EQ_WINDOW_H),
+        Some(kind) => Plan::of(kind).size(),
+        None => (EFFECT_W, EFFECT_TITLE_H),
     }
 }
 
@@ -439,8 +442,10 @@ mod tests {
     }
 
     #[test]
-    fn the_eq_window_is_larger_and_the_others_keep_the_small_size() {
-        assert_eq!(window_size("Comp"), (EFFECT_W, EFFECT_TITLE_H));
+    fn built_in_effects_follow_their_plan_and_the_others_keep_the_small_size() {
+        assert_eq!(window_size("Fremd"), (EFFECT_W, EFFECT_TITLE_H));
+        let comp = Plan::of(FxKind::Compressor);
+        assert_eq!(window_size("Comp"), comp.size());
         let (w, h) = window_size("EQ");
         assert!(
             w >= 640.0 + 40.0,
