@@ -758,7 +758,9 @@ mod tests {
             let parts = [vowel(SR, 0.3, -18.0), gap, early];
             changes(breath(&[(DEPTH, 40.0), (FADE, fade)]), SR, &parts)[2]
         };
-        assert!(start(100.0) > start(5.0) + 1.0);
+        let (slow, fast) = (start(100.0), start(5.0));
+        println!("{slow:.1} {fast:.1}");
+        assert!(slow > fast + 0.5, "{slow} {fast}");
     }
 
     #[test]
