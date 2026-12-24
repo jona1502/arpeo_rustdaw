@@ -209,6 +209,8 @@ pub struct MidiImportPlan {
     pub edit: Option<ImportMidiEdit>,
     /// Meldung für die Titelleiste.
     pub message: String,
+    /// Beginn der Clips: das Ziel, im Raster einer übernommenen Taktart auf demselben Takt.
+    pub start: Tick,
 }
 
 /// Ob das Projekt noch keinen Inhalt hat, dessen Lage am Tempo hängt. Leere Spuren und ein anderes
@@ -231,31 +233,29 @@ pub fn is_blank(project: &Project) -> bool {
         && project.tempo_map.time_sigs().len() <= 1
 }
 
-/// Die Tempo Karte `map` eines leeren Projekts mit Tempo und Taktart der Datei, die bei `at`
-/// beginnt. Davor gilt, was die Datei an ihrem Anfang hat. Dazu die Zahl der Taktarten, die nicht
-/// auf einem Taktanfang liegen und deshalb fehlen.
-fn adopted_map(map: &TempoMap, song: &MidiSong, at: Tick) -> (TempoMap, usize) {
+/// Tempo und Taktart einer Datei in einem leeren Projekt, Ergebnis von [`adopt`].
+struct Adopted {
+    map: TempoMap,
+    /// Hier beginnt die Datei im neuen Raster.
+    start: Tick,
+    /// Taktarten, die nicht auf einem Taktanfang liegen und deshalb fehlen.
+    missed: usize,
+}
+
+/// Die Tempo Karte `map` eines leeren Projekts mit Tempo und Taktart der Datei, die auf `drop`
+/// abgelegt wurde. Vor ihr gilt, was sie an ihrem Anfang hat.
+fn adopt(map: &TempoMap, song: &MidiSong, drop: Tick) -> Adopted {
     let mut out = map.clone();
-    // Eine Datei ohne Angabe an ihrem Anfang meint laut Standard 120 BPM und 4/4.
-    if let Some(&(first, bpm)) = song.tempos.first() {
-        let start = if first == Tick::ZERO {
-            bpm
-        } else {
-            DEFAULT_BPM
-        };
-        out.set_curve(Tick::ZERO, TempoCurve::Step);
-        out.set_tempo(Tick::ZERO, start);
-        for &(tick, bpm) in song.tempos.iter().filter(|(tick, _)| *tick > Tick::ZERO) {
-            out.set_tempo(at.saturating_add(tick), bpm);
-        }
-    }
+    let mut at = drop;
     let mut missed = 0;
+    // Eine Datei ohne Angabe an ihrem Anfang meint laut Standard 120 BPM und 4/4.
     if let Some(&(first, sig)) = song.time_sigs.first() {
         let mut sig = if first == Tick::ZERO {
             sig
         } else {
             TimeSig::COMMON
         };
+        at = same_bar(drop, map.time_sig_at_bar(1), sig);
         out.set_time_sig(1, sig);
         // Takt und Tick des letzten Wechsels, damit nicht jeder die Karte von vorn abläuft.
         let (mut bar, mut start) = (1u64, 0u64);
@@ -271,7 +271,34 @@ fn adopted_map(map: &TempoMap, song: &MidiSong, at: Tick) -> (TempoMap, usize) {
             }
         }
     }
-    (out, missed)
+    if let Some(&(first, bpm)) = song.tempos.first() {
+        let start = if first == Tick::ZERO {
+            bpm
+        } else {
+            DEFAULT_BPM
+        };
+        out.set_curve(Tick::ZERO, TempoCurve::Step);
+        out.set_tempo(Tick::ZERO, start);
+        for &(tick, bpm) in song.tempos.iter().filter(|(tick, _)| *tick > Tick::ZERO) {
+            out.set_tempo(at.saturating_add(tick), bpm);
+        }
+    }
+    Adopted {
+        map: out,
+        start: at,
+        missed,
+    }
+}
+
+/// Die Stelle `tick` aus dem Raster `old` im Raster `new`: derselbe Takt, und die Lage im Takt,
+/// wenn der neue Takt so lang ist, sonst sein Anfang.
+fn same_bar(tick: Tick, old: TimeSig, new: TimeSig) -> Tick {
+    let (bars, rest) = (tick.0 / old.ticks_per_bar(), tick.0 % old.ticks_per_bar());
+    let rest = if rest < new.ticks_per_bar() { rest } else { 0 };
+    Tick(
+        bars.saturating_mul(new.ticks_per_bar())
+            .saturating_add(rest),
+    )
 }
 
 /// Hinweis auf Tempo und Taktart der Datei, die vom Projekt ab `at` abweichen und nicht gelten.
@@ -317,7 +344,8 @@ fn clip_end(map: &TempoMap, start: Tick, notes: &[Note]) -> Tick {
 /// Plant den Import: vergibt Kennungen aus `project` und baut den Edit, der noch nicht angewendet
 /// ist.
 ///
-/// Alle Clips beginnen bei `target.tick`, die Pausen am Anfang der Datei bleiben also. Liegt eine
+/// Alle Clips beginnen bei `target.tick`, die Pausen am Anfang der Datei bleiben also. Gilt danach
+/// die Taktart der Datei, beginnen sie im neuen Raster auf demselben Takt. Liegt eine
 /// Instrumentenspur unter der Maus, bekommt sie den ersten Clip. Jeder weitere (und ohne
 /// Instrumentenspur jeder) bekommt eine neue Instrumentenspur, untereinander direkt unter der Spur
 /// unter der Maus, sonst hinter den normalen Spuren.
@@ -340,6 +368,7 @@ pub fn plan_midi_import(
     let mut entries = Vec::new();
     let mut map = project.tempo_map.clone();
     let mut tempo = None;
+    let mut start = target.tick;
     let mut dropped = MidiDropped::default();
     let (mut errors, mut created, mut hints) = (Vec::new(), Vec::new(), Vec::new());
     let mut on_existing = None;
@@ -362,8 +391,9 @@ pub fn plan_midi_import(
         };
         dropped.add(&song.dropped);
         if blank && entries.is_empty() {
-            let (after, missed) = adopted_map(&map, &song, target.tick);
-            dropped.time_sigs += missed;
+            let adopted = adopt(&map, &song, target.tick);
+            (start, dropped.time_sigs) = (adopted.start, dropped.time_sigs + adopted.missed);
+            let after = adopted.map;
             if after != map {
                 let sig = after.time_sig_at_bar(1);
                 hints.push(format!(
@@ -378,7 +408,7 @@ pub fn plan_midi_import(
                 });
             }
         } else {
-            hints.extend(tempo_hint(&map, &song, target.tick));
+            hints.extend(tempo_hint(&map, &song, start));
         }
         first_name.get_or_insert_with(|| name_from_path(&file.path));
         for part in song.parts {
@@ -404,8 +434,8 @@ pub fn plan_midi_import(
                 clip: Clip {
                     comp_of: None,
                     id: project.next_clip_id(),
-                    start: target.tick,
-                    length: clip_end(&map, target.tick, &part.notes).saturating_sub(target.tick),
+                    start,
+                    length: clip_end(&map, start, &part.notes).saturating_sub(start),
                     offset: Tick::ZERO,
                     name: part.name,
                     color: None,
@@ -431,6 +461,7 @@ pub fn plan_midi_import(
     MidiImportPlan {
         edit,
         message: parts.join(", "),
+        start,
     }
 }
 
