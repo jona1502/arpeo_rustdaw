@@ -893,7 +893,6 @@ impl Runner {
             // Erst wenn nichts mehr ansteht: das Plugin spielt schon, die Suche kann dauern.
             if !std::mem::replace(&mut searched, true)
                 && let Ok(presets) = control.presets()
-                && !presets.is_empty()
             {
                 self.shared.update(|l| l.presets = presets.into());
             }
