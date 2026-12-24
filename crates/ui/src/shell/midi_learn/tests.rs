@@ -320,3 +320,41 @@ fn a_plugin_parameter_follows_by_its_instance(cx: &mut TestAppContext) {
     turn(&shell, &link, cx, cc(20), 0.0);
     assert_eq!(*plugin.0.borrow(), [(700, 10.0), (700, -10.0)]);
 }
+
+/// Stellt Pan wie die Maus auf `to`, je Aufruf ein eigener Undo Schritt.
+fn set_pan(shell: &Entity<Shell>, cx: &mut VisualTestContext, to: f32) {
+    shell.update(cx, |s, cx| {
+        let from = pan(s, cx);
+        let track = TrackId(1);
+        s.apply_mixer(&MixerEvent::Pan { track, from, to }, cx);
+    });
+    // Länger als die Zusammenfassung der Historie.
+    std::thread::sleep(Duration::from_millis(550));
+}
+
+fn pan(shell: &Shell, cx: &App) -> f32 {
+    let project = shell.song_page.read(cx).project();
+    project.track(TrackId(1)).unwrap().pan
+}
+
+#[gpui::test]
+fn a_history_jump_counts_the_running_move(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    let start = frac(&shell, cx, VOLUME);
+    learn(&shell, &link, cx, VOLUME, cc(7), 0.0);
+    for to in [0.2, 0.4, 0.6] {
+        set_pan(&shell, cx, to);
+    }
+    turn(&shell, &link, cx, cc(7), 1.0);
+    shell.update(cx, |s, cx| s.jump_to_history(1, cx));
+    shell.read_with(cx, |s, cx| assert_eq!(pan(s, cx), 0.2));
+    assert_eq!(frac(&shell, cx, VOLUME), start);
+    // Vorwärts: die Bewegung ist ein neuer Schritt, das alte Redo gibt es nicht mehr.
+    turn(&shell, &link, cx, cc(7), 0.9);
+    turn(&shell, &link, cx, cc(7), 0.0);
+    let moved = frac(&shell, cx, VOLUME);
+    assert_ne!(moved, start);
+    shell.update(cx, |s, cx| s.jump_to_history(3, cx));
+    shell.read_with(cx, |s, cx| assert_eq!(pan(s, cx), 0.2));
+    assert_eq!(frac(&shell, cx, VOLUME), moved);
+}
