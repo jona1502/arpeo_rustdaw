@@ -1181,10 +1181,20 @@ mod tests {
     #[test]
     fn half_mix_of_a_voice_in_tune_does_not_comb() {
         let mut worst = (0.0f64, f64::MIN);
-        for (note, off) in [(40.0, 0.0), (57.0, 0.01), (60.0, -0.01), (69.0, 0.0)] {
+        for (note, off) in [
+            (40.0, 0.0),
+            (45.0, 0.01),
+            (57.0, 0.0),
+            (57.0, 0.01),
+            (60.0, -0.01),
+            (64.0, 0.0),
+            (69.0, 0.0),
+        ] {
             let x = voice(SR, 1.0, |_| note_hz(note + off));
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(MODE, 1.0), (MIX, 0.5)] {
+            // Die Stimmlagen von damals: Tief und Mittel.
+            let range = if note < 45.0 { 0.0 } else { 1.0 };
+            for (i, v) in [(MODE, 1.0), (RANGE, range), (MIX, 0.5)] {
                 fx.set_param(i, v);
             }
             let (l, _) = run(&mut fx, &x);

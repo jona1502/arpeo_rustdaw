@@ -401,6 +401,45 @@ fn jumps_of_the_song_do_not_click() {
     }
 }
 
+/// Schiefe Stimmen in allen Lagen, waehrend jemand an den Reglern dreht und das Ziel umschaltet.
+#[test]
+fn turning_knobs_during_the_melody_does_not_click() {
+    use super::{FLEX, FORMANT, GOAL, MODE, NATURAL, OCTAVE, TEMPO};
+    for live in [false, true] {
+        for (root, miss) in [(41, 300.0), (50, 150.0), (60, 80.0)] {
+            let (x, written) = take(root, Miss::Cents(miss), 0.0, real(), root as u32);
+            let steps = steps(&written);
+            let mut fx = build(false, live, true);
+            let spans = [Span {
+                at: 0,
+                song: Some(0),
+            }];
+            let mut y = x.clone();
+            for (n, l) in y.chunks_mut(240).enumerate() {
+                if n % 20 == 19 {
+                    let turn = n / 20;
+                    let on = f32::from(u8::from(turn / 7 % 2 == 0));
+                    let (knob, value) = [
+                        (GOAL, 1.0 - on),
+                        (MODE, on),
+                        (GOAL, on),
+                        (OCTAVE, on),
+                        // Hellere Formanten knicken von sich aus schaerfer, der Pruefer sieht dann Knackser.
+                        (FORMANT, -4.0 * on),
+                        (TEMPO, 200.0 * on),
+                        ([NATURAL, FLEX][turn / 7 % 2], on),
+                    ][turn % 7];
+                    fx.set_param(knob, value);
+                }
+                let mut r = l.to_vec();
+                fx.process_cued(l, &mut r, &Cue::new(&steps, &spans, 240 * n as i64));
+            }
+            let found = clicks(&y, &x);
+            assert_eq!(found, 0, "Live {live}, {root}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "Messung"]
 fn melody_table() {
