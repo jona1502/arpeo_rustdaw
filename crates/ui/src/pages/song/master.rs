@@ -177,3 +177,45 @@ impl SongPage {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::design::TRACK_NAME_W;
+    use crate::layout_tests::{assert_apart, assert_inside, bounds};
+    use crate::song::demo::demo_project;
+    use crate::song::track_layout::MIN_TRACK_W;
+    use crate::theme::Theme;
+
+    /// "Master" steht ganz da, mit jedem Wert daneben und auch in der schmalsten Spalte.
+    #[gpui::test]
+    fn the_name_of_the_master_is_never_cut(cx: &mut TestAppContext) {
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(demo_project(), Theme::dark(), cx));
+        let mut show = |width: f32, db: f32| {
+            page.update(cx, |page, cx| {
+                page.cols.track = width;
+                page.master.db = db;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let cell = bounds(cx, "master-name-cell");
+            assert_inside(cx, "master-label", cell);
+            assert_inside(cx, "master-value", cell);
+            assert_apart(cx, &["master-label".into(), "master-value".into()]);
+            bounds(cx, "master-label").size.width
+        };
+        let whole = show(600.0, 0.0);
+        for width in [MIN_TRACK_W, TRACK_NAME_W] {
+            for db in [0.0, -12.5, f32::NEG_INFINITY] {
+                let got = show(width, db);
+                assert!(
+                    got >= whole,
+                    "Spalte {width}, {db} dB: {got:?} von {whole:?}"
+                );
+            }
+        }
+    }
+}
