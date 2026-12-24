@@ -13,8 +13,8 @@ use rustdaw_app::plugin_fx::SILENT_TOKEN;
 use rustdaw_app::plugin_rack::{Health, NamedPlugin, PluginRack};
 use rustdaw_engine::{Command, CommandSender, Engine, InsertKind, InsertTarget, demo_engine};
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Note, PPQ, PluginRef, PluginState, Project, Rgb, Slot, Tick, Track,
-    TrackId, TrackKind,
+    Clip, ClipContent, ClipId, Note, PPQ, PluginRef, PluginState, Project, Rgb, Slot, StateBlob,
+    Tick, Track, TrackId, TrackKind,
 };
 use rustdaw_plugins::client::HostCommand;
 
@@ -278,6 +278,66 @@ fn the_state_survives_removal_reload_and_the_file() {
     rack.sync(&project(vec![slot(copy)]));
     ready(&rack, 3);
     assert_eq!(value(&rack, 3, LEVEL), 0.25);
+}
+
+#[test]
+fn a_rejected_state_is_kept_until_the_user_changes_something() {
+    let rack = rack();
+    let project = project(vec![slot(plugin(SYNTH, 1))]);
+    let broken = PluginState {
+        instance: 1,
+        state: StateBlob::from(vec![1, 2, 3]),
+    };
+    rack.replace_states(&project, std::slice::from_ref(&broken));
+    rack.sync(&project);
+    ready(&rack, 1);
+    assert!(rack.look(1).expect("Instanz").note.is_some());
+    rack.refresh(Duration::from_secs(5));
+    assert_eq!(
+        rack.states(),
+        [broken.clone()],
+        "Speichern lässt ihn stehen"
+    );
+    rack.set_param(1, LEVEL, 0.25);
+    rack.refresh(Duration::from_secs(5));
+    assert_ne!(rack.states(), [broken]);
+}
+
+#[test]
+fn a_plugin_removed_and_restored_at_once_comes_back() {
+    let rack = rack();
+    let with = project(vec![slot(plugin(SYNTH, 1))]);
+    rack.sync(&with);
+    ready(&rack, 1);
+    rack.set_param(1, LEVEL, 0.25);
+    let old = rack.kind(1);
+    rack.sync(&project(vec![]));
+    rack.sync(&with);
+    restarted(&rack, 1, old);
+    assert_eq!(value(&rack, 1, LEVEL), 0.25);
+}
+
+#[test]
+fn an_instrument_that_fails_to_restart_leaves_silence() {
+    let dir = std::env::temp_dir().join(format!("arpeo-rack-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("Ordner");
+    let path = dir.join("synth.clap");
+    std::fs::copy(built().join("examples/libtest_plugins.so"), &path).expect("Kopie");
+    let rack = rack();
+    let reference = PluginRef {
+        path,
+        ..plugin(SYNTH, 1)
+    };
+    rack.sync(&project(vec![slot(reference)]));
+    ready(&rack, 1);
+    std::fs::remove_dir_all(&dir).expect("Aufräumen");
+    rack.reload(1);
+    wait("gemeldet", || {
+        matches!(rack.look(1).map(|l| l.health), Some(Health::Failed(_)))
+    });
+    // Nicht die alte Kennung: deren Hälfte ist vergeben, der Platz bliebe nach einem Umbau leer
+    // und das eingebaute Instrument spränge ein.
+    assert_eq!(rack.kind(1), Some(InsertKind::External(SILENT_TOKEN)));
 }
 
 #[test]
