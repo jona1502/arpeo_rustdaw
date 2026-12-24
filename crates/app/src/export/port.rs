@@ -5,10 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustdaw_analysis::{LiveLoudness, LiveReading};
 use rustdaw_io::{FlacDepth, WavFormat, WriteOptions, write_flac, write_wav_with};
-use rustdaw_model::{ClipContent, Project, Slot};
+use rustdaw_model::{ClipContent, Project, Slot, TrackId};
 use rustdaw_ui::fx_params::FxKind;
 use rustdaw_ui::fx_values::defaults;
+use rustdaw_ui::loudness::SongLoudness;
 use rustdaw_ui::song::export::{
     ExportDepth, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportSettings,
     Exporter, SAMPLE_RATES, export_blockers,
@@ -31,6 +33,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const LOAD_POLL: Duration = Duration::from_millis(50);
 /// Anteil des Fortschritts, den das Laden bekommt.
 const LOAD_SHARE: f32 = 0.05;
+/// Bis hierhin geht der Fortschritt beim Messen des Songs für das Rendern.
+const RENDER_SHARE: f32 = 0.9;
 /// Längste Grundnamen und Spurnamen in Bytes.
 const NAME_BYTES: usize = 120;
 const TRACK_BYTES: usize = 80;
@@ -120,54 +124,13 @@ impl Exporter for FileExporter {
                 settings.depth.label()
             ));
         }
-        let blockers = export_blockers(project, settings.range);
-        if !blockers.is_empty() {
-            return Err(blockers.join(", "));
-        }
+        let ready = self.prepare(request, progress)?;
+        let job = ready.job(request, self.rack.as_deref());
         let check = || match progress.is_cancelled() {
             true => Err("Abgebrochen".to_owned()),
             false => Ok(()),
         };
-        check()?;
-        if let Some(rack) = &self.rack {
-            rack.refresh(REFRESH);
-        }
-
-        // Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
-        let _held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
-        let loader = load(request, progress)?;
-        let timings: Vec<AssetTiming> = request
-            .assets
-            .iter()
-            .map(|a| AssetTiming {
-                id: a.id,
-                duration_seconds: a.duration_seconds,
-                nominal_ticks: a.nominal_ticks,
-            })
-            .collect();
-        let inserts: Vec<_> = project
-            .tracks
-            .iter()
-            .map(|t| {
-                let knobs = request
-                    .params
-                    .iter()
-                    .filter(|(id, _)| *id == t.id)
-                    .map(|(_, v)| v);
-                (t.id, settings_of(&t.inserts, knobs))
-            })
-            .collect();
-        let master_inserts = settings_of(&project.master_inserts, request.master_params.iter());
-        let job = ExportJob {
-            project,
-            assets: &timings,
-            sample_rate: rate,
-            inserts: &inserts,
-            master_inserts: &master_inserts,
-            master_gain: request.master_gain,
-            rack: self.rack.as_deref(),
-        };
-        let mut audio = |a| loader.source(a);
+        let mut audio = |a| ready.loader.source(a);
         let range = span(&job, settings.range == ExportRange::Loop).map_err(|e| e.to_string())?;
         let stems = if settings.stems {
             stem_tracks(&job, range, &mut audio)
@@ -219,6 +182,141 @@ impl Exporter for FileExporter {
         progress.set(1.0);
         Ok(paths)
     }
+
+    fn measure(
+        &self,
+        request: &ExportRequest,
+        progress: &ExportProgress,
+    ) -> Result<SongLoudness, String> {
+        let ready = self.prepare(request, progress)?;
+        let job = ready.job(request, self.rack.as_deref());
+        let mut audio = |a| ready.loader.source(a);
+        let range = span(&job, false).map_err(|e| e.to_string())?;
+        let report = |from: f32, to: f32, f: f32| {
+            progress.set(from + (to - from) * f);
+            !progress.is_cancelled()
+        };
+        let mix = render(&job, None, range, Length::Tail, &mut audio, &|f| {
+            report(LOAD_SHARE, RENDER_SHARE, f)
+        })
+        .map_err(|e| e.to_string())?;
+        let measured = measure_buffer(&mix, &|f| report(RENDER_SHARE, 1.0, f))?;
+        let place = measured.peak_frame.map(|frame| {
+            let seconds = (range.0 + frame) as f64 / f64::from(job.sample_rate);
+            request.project.tempo_map.seconds_to_tick(seconds)
+        });
+        let finite = |v: f64| v.is_finite().then_some(v as f32);
+        Ok(SongLoudness {
+            integrated: finite(measured.reading.integrated_lufs),
+            true_peak: finite(measured.reading.true_peak_dbtp),
+            peak_tick: place,
+        })
+    }
+}
+
+/// Alles, was Export und Messung vor dem Rendern brauchen.
+struct Prepared {
+    loader: ClipLoader,
+    timings: Vec<AssetTiming>,
+    inserts: Vec<(TrackId, Vec<InsertSetting>)>,
+    master_inserts: Vec<InsertSetting>,
+    /// Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
+    _held: crate::stretch_refs::Hold,
+}
+
+impl Prepared {
+    fn job<'a>(
+        &'a self,
+        request: &'a ExportRequest,
+        rack: Option<&'a PluginRack>,
+    ) -> ExportJob<'a> {
+        ExportJob {
+            project: &request.project,
+            assets: &self.timings,
+            sample_rate: request.settings.sample_rate,
+            inserts: &self.inserts,
+            master_inserts: &self.master_inserts,
+            master_gain: request.master_gain,
+            rack,
+        }
+    }
+}
+
+impl FileExporter {
+    /// Prüft den Auftrag, lädt alle Dateien und sammelt die Reglerwerte.
+    fn prepare(
+        &self,
+        request: &ExportRequest,
+        progress: &ExportProgress,
+    ) -> Result<Prepared, String> {
+        let project = &*request.project;
+        let blockers = export_blockers(project, request.settings.range);
+        if !blockers.is_empty() {
+            return Err(blockers.join(", "));
+        }
+        if progress.is_cancelled() {
+            return Err("Abgebrochen".to_owned());
+        }
+        if let Some(rack) = &self.rack {
+            rack.refresh(REFRESH);
+        }
+        let held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
+        let loader = load(request, progress)?;
+        let timings = request.assets.iter().map(|a| AssetTiming {
+            id: a.id,
+            duration_seconds: a.duration_seconds,
+            nominal_ticks: a.nominal_ticks,
+        });
+        let inserts = project.tracks.iter().map(|t| {
+            let knobs = request.params.iter().filter(|(id, _)| *id == t.id);
+            (t.id, settings_of(&t.inserts, knobs.map(|(_, v)| v)))
+        });
+        Ok(Prepared {
+            loader,
+            timings: timings.collect(),
+            inserts: inserts.collect(),
+            master_inserts: settings_of(&project.master_inserts, request.master_params.iter()),
+            _held: held,
+        })
+    }
+}
+
+/// Messwerte eines fertigen Mix und das Frame, in dessen Nähe die größte Spitze liegt.
+struct Measured {
+    reading: LiveReading,
+    peak_frame: Option<u64>,
+}
+
+/// Misst `mix` mit derselben Messung wie live. `progress` wie bei [`render`].
+fn measure_buffer(
+    mix: &rustdaw_io::AudioBuffer,
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<Measured, String> {
+    /// Frames je Stück, dazwischen Fortschritt und Abbruch.
+    const PIECE: usize = 1 << 14;
+    let mut meter = LiveLoudness::new(mix.sample_rate).ok_or("Abtastrate nicht messbar")?;
+    let mut top = f64::NEG_INFINITY;
+    let mut peak_frame = None;
+    let mut frames = Vec::with_capacity(2 * PIECE);
+    let mut done = 0;
+    for (left, right) in mix.left.chunks(PIECE).zip(mix.right.chunks(PIECE)) {
+        frames.clear();
+        frames.extend(left.iter().zip(right).flat_map(|(&l, &r)| [l, r]));
+        meter.add_each(&frames, |step| {
+            if step.true_peak_dbtp > top {
+                top = step.true_peak_dbtp;
+                peak_frame = Some((done + step.end).saturating_sub(1) as u64);
+            }
+        });
+        done += left.len();
+        if !progress(done as f32 / mix.left.len().max(1) as f32) {
+            return Err("Abgebrochen".to_owned());
+        }
+    }
+    Ok(Measured {
+        reading: meter.reading(),
+        peak_frame,
+    })
 }
 
 fn folder_error(dir: &std::path::Path, e: &std::io::Error) -> String {

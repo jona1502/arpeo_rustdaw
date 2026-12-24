@@ -2347,6 +2347,27 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         Some(pitch_frame(&reading))
     }
 
+    fn insert_loudness(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> Option<rustdaw_ui::loudness::LoudnessFrame> {
+        let report = self.core.borrow().insert_loudness(owner.track(), slot)?;
+        Some(crate::loudness_port::frame_of(&report))
+    }
+
+    fn reset_insert_loudness(
+        &mut self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) {
+        self.core
+            .borrow()
+            .reset_insert_loudness(owner.track(), slot);
+    }
+
+    fn hold_loudness(&mut self, on: bool) {
+        self.core.borrow_mut().hold_loudness(on);
+    }
+
     fn insert_delay(
         &self,
         (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
