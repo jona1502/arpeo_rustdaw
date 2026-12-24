@@ -17,3 +17,7 @@ impl Shell {
     ) {
     }
 }
+
+#[cfg(test)]
+#[path = "tune_tests.rs"]
+mod tests;
