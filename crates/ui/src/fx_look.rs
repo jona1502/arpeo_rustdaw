@@ -249,6 +249,12 @@ const LOOKS: &[(&str, Look)] = &[
                 ("Erkennung", &["Hochpass", "Link", "Detektor"]),
                 (OUTPUT, &["Makeup", "Mix", "Auto Makeup"]),
             ],
+            simple: simple(&[
+                ("Schwelle", "Schwelle"),
+                ("Ratio", "Ratio"),
+                ("Release", "Release"),
+                ("Makeup", "Makeup"),
+            ]),
             ..PLAIN
         },
     ),
@@ -274,6 +280,12 @@ const LOOKS: &[(&str, Look)] = &[
                 ),
                 (OUTPUT, &["Ausgleich", "Mix"]),
             ],
+            simple: simple(&[
+                ("Schwelle", "Schwelle"),
+                ("Attack", "Attack"),
+                ("Release", "Release"),
+                ("Ausgleich", "Ausgleich"),
+            ]),
             ..PLAIN
         },
     ),
@@ -289,6 +301,121 @@ const LOOKS: &[(&str, Look)] = &[
                 ("Vorverstärker", &["Drive", "Hochpass"]),
                 (OUTPUT, &["Ausgang"]),
             ],
+            simple: simple(&[
+                ("Drive", "Drive"),
+                ("Tiefen", "Tiefen"),
+                ("Mitten", "Mitten"),
+                ("Höhen", "Höhen"),
+            ]),
+            ..PLAIN
+        },
+    ),
+    (
+        "Kanal E",
+        Look {
+            width: Some(Width::Large),
+            groups: &[
+                ("Tiefen", &["Tiefen"]),
+                ("Mitten 1", &["Mitten 1"]),
+                ("Mitten 2", &["Mitten 2"]),
+                ("Höhen", &["Höhen"]),
+                ("Filter", &["Hochpass", "Tiefpass"]),
+                (
+                    "Gate und Kompressor",
+                    &["Gate", "Schwelle", "Ratio", "Release"],
+                ),
+                (OUTPUT, &["Ausgang"]),
+            ],
+            simple: simple(&[
+                ("Tiefen", "Tiefen"),
+                ("Mitten 2", "Mitten"),
+                ("Höhen", "Höhen"),
+                ("Schwelle", "Kompressor"),
+            ]),
+            ..PLAIN
+        },
+    ),
+    (
+        "P1 EQ",
+        Look {
+            width: Some(Width::Large),
+            groups: &[
+                ("Tiefen", &["Tiefen"]),
+                ("Höhen", &["Höhen +", "Breite", "Höhen Freq"]),
+                ("Höhen senken", &["Höhen -", "Senk. Freq"]),
+                (OUTPUT, &["Röhre", "Ausgang"]),
+            ],
+            simple: simple(&[
+                ("Tiefen +", "Tiefen"),
+                ("Höhen +", "Höhen"),
+                ("Röhre", "Röhre"),
+                ("Ausgang", "Ausgang"),
+            ]),
+            ..PLAIN
+        },
+    ),
+    (
+        "Dyn EQ",
+        Look {
+            width: Some(Width::Large),
+            groups: &[
+                ("Band 1", &["1"]),
+                ("Band 2", &["2"]),
+                ("Band 3", &["3"]),
+                ("Band 4", &["4"]),
+                ("Zeit", &["Attack", "Release"]),
+                (OUTPUT, &["Output"]),
+            ],
+            simple: simple(&[
+                ("1 Bereich", "Band 1"),
+                ("2 Bereich", "Band 2"),
+                ("3 Bereich", "Band 3"),
+                ("4 Bereich", "Band 4"),
+            ]),
+            ..PLAIN
+        },
+    ),
+    (
+        "Multi 4",
+        Look {
+            width: Some(Width::Large),
+            groups: &[
+                ("Band 1", &["1"]),
+                ("Band 2", &["2"]),
+                ("Band 3", &["3"]),
+                ("Band 4", &["4"]),
+                ("Trennung", &["Trenn 1", "Trenn 2", "Trenn 3"]),
+                ("Kompressor", &["Ratio", "Tempo"]),
+                (OUTPUT, &["Mix"]),
+            ],
+            simple: simple(&[
+                ("1 Schwelle", "Band 1"),
+                ("2 Schwelle", "Band 2"),
+                ("3 Schwelle", "Band 3"),
+                ("4 Schwelle", "Band 4"),
+            ]),
+            ..PLAIN
+        },
+    ),
+    (
+        "Lin EQ",
+        Look {
+            width: Some(Width::Medium),
+            groups: &[
+                ("Tiefen", &["Tiefen"]),
+                ("Höhen", &["Höhen"]),
+                ("Filter", &["Hochpass", "Tiefpass"]),
+                ("Mitten 1", &["Mitten 1"]),
+                ("Mitten 2", &["Mitten 2"]),
+                ("Mitten 3", &["Mitten 3"]),
+            ],
+            narrow: true,
+            simple: simple(&[
+                ("Tiefen", "Tiefen"),
+                ("Mitten 1", "Tiefmitten"),
+                ("Mitten 3", "Hochmitten"),
+                ("Höhen", "Höhen"),
+            ]),
             ..PLAIN
         },
     ),
@@ -299,6 +426,104 @@ const LOOKS: &[(&str, Look)] = &[
             ("Tiefe", "Tiefe"),
             ("Hold", "Hold"),
             ("Release", "Release"),
+        ]),
+    ),
+    (
+        "DeEss",
+        plain(&[
+            ("Freq", "Frequenz"),
+            ("Schwelle", "Schwelle"),
+            ("Ratio", "Ratio"),
+        ]),
+    ),
+    (
+        "Chorus",
+        plain(&[
+            ("Rate", "Rate"),
+            ("Tiefe", "Tiefe"),
+            ("Breite", "Breite"),
+            ("Mix", "Mix"),
+        ]),
+    ),
+    (
+        "Phaser",
+        plain(&[
+            ("Rate", "Rate"),
+            ("Tiefe", "Tiefe"),
+            ("Feedback", "Feedback"),
+            ("Mix", "Mix"),
+        ]),
+    ),
+    (
+        "Doubler",
+        plain(&[
+            ("Verstimmung", "Verstimmung"),
+            ("Verzögerung", "Verzögerung"),
+            ("Breite", "Breite"),
+            ("Pegel", "Pegel"),
+        ]),
+    ),
+    (
+        "Vocoder",
+        plain(&[
+            ("Zischlaute", "Zischlaute"),
+            ("Breite", "Breite"),
+            ("Pegel", "Pegel"),
+            ("Mix", "Mix"),
+        ]),
+    ),
+    (
+        "Band",
+        plain(&[
+            ("Eingang", "Eingang"),
+            ("Vormagn.", "Vormagnetisierung"),
+            ("Wow", "Wow"),
+            ("Ausgang", "Ausgang"),
+        ]),
+    ),
+    (
+        "Amp",
+        plain(&[
+            ("Gain", "Gain"),
+            ("Bass", "Bass"),
+            ("Mitten", "Mitten"),
+            ("Höhen", "Höhen"),
+        ]),
+    ),
+    (
+        "Filter",
+        plain(&[
+            ("Frequenz", "Frequenz"),
+            ("Resonanz", "Resonanz"),
+            ("LFO Tiefe", "LFO"),
+            ("Hüllkurve", "Hüllkurve"),
+        ]),
+    ),
+    (
+        "Bandecho",
+        plain(&[
+            ("Zeit", "Zeit"),
+            ("Feedback", "Feedback"),
+            ("Sättigung", "Sättigung"),
+            ("Mix", "Mix"),
+        ]),
+    ),
+    (
+        "Raum",
+        plain(&[
+            ("Größe", "Größe"),
+            ("Länge", "Länge"),
+            ("Dämpfung", "Dämpfung"),
+            ("Mix", "Mix"),
+        ]),
+    ),
+    (
+        "Frische",
+        plain(&[
+            ("Bass", "Bass"),
+            ("Mitten", "Mitten"),
+            ("Präsenz", "Präsenz"),
+            ("Luft", "Luft"),
         ]),
     ),
 ];
@@ -321,8 +546,24 @@ pub fn shown_spec(name: &str, spec: KnobSpec) -> KnobSpec {
 /// Beschriftung des Reglers `name` in der Karte `title`. Was die Karte schon sagt, fällt weg, aus
 /// "Mitten 1 Fq" wird in "Mitten 1" also "Freq". Der Name selbst bleibt, er steht in den Presets.
 fn short_name(title: &str, name: &'static str) -> &'static str {
-    let _ = title;
-    name
+    let rest = match name.split_once(' ') {
+        // "1 Gain" in "Band 1".
+        Some((band, rest)) if title.strip_prefix("Band ") == Some(band) => rest,
+        _ if name == title && title != OUTPUT => "Gain",
+        _ => name
+            .strip_prefix(title)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .unwrap_or(name),
+    };
+    match rest {
+        "Höhen -" => "Absenken",
+        "Senk. Freq" => "Freq",
+        "+" => "Anheben",
+        "-" => "Absenken",
+        "Fq" => "Freq",
+        "Output" => OUTPUT,
+        _ => rest,
+    }
 }
 
 /// Wie eine Wahl aussieht, mit ihrer Breite in Pixeln.
