@@ -278,6 +278,9 @@ pub fn icon(icon: Icon) -> Svg {
 }
 
 #[cfg(test)]
+mod glyph_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
