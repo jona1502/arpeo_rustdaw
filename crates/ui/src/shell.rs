@@ -656,6 +656,7 @@ mod export;
 #[cfg(test)]
 mod loop_record_tests;
 mod pads;
+mod presets;
 mod project;
 mod record;
 #[cfg(test)]
@@ -798,6 +799,8 @@ pub struct Shell {
     stretch_request: Option<(ClipId, String, Option<f64>)>,
     /// "Exportieren …", siehe [`export`].
     export: export::ExportHost,
+    /// Ablage der Effekt Presets (ADR 0068).
+    presets: presets::PresetHost,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
@@ -1093,6 +1096,7 @@ impl Shell {
             stretch_dialog: None,
             stretch_request: None,
             export: export::ExportHost::default(),
+            presets: presets::PresetHost::default(),
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
@@ -2832,6 +2836,12 @@ impl Shell {
                 self.effects.open(key, window, cx);
             }
         }
+        // Liegt im Platz ein anderer Effekt, passt die Liste seiner Presets nicht mehr.
+        if let Some((key, kind)) = self.effects.preset_target(cx)
+            && self.effect_at(key, cx).map(|(_, k)| k) != Some(kind)
+        {
+            self.effects.close_presets(window, cx);
+        }
         let project = self.song_page.read(cx).project();
         self.effects.prune(|key| {
             effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
@@ -3427,19 +3437,23 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        let values = self.state.history().undo_insert_values();
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
+        self.apply_insert_state(values, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        let values = self.state.history().redo_insert_values();
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
+        self.apply_insert_state(values, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }

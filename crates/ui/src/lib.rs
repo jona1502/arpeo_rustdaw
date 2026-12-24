@@ -112,6 +112,8 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("space", gpui::NoAction, Some("BrowserFilter")),
         KeyBinding::new("tab", gpui::NoAction, Some("BrowserFilter")),
         KeyBinding::new("ctrl-tab", gpui::NoAction, Some("BrowserFilter")),
+        // Und beim Namen eines Presets, sonst startet die Leertaste die Wiedergabe.
+        KeyBinding::new("space", gpui::NoAction, Some("PresetPanel")),
         // Effektfenster liegen neben dem Shell Kontext, brauchen aber Transport und Undo.
         KeyBinding::new("space", TogglePlay, Some("EffectWindow")),
         KeyBinding::new("ctrl-z", Undo, Some("EffectWindow")),
@@ -245,6 +247,7 @@ pub fn run_with_detector(
             exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
+            effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
         },
     );
 }
@@ -289,6 +292,8 @@ pub struct Ports {
     pub plugins: Rc<dyn plugin_settings::PluginPort>,
     /// Die Plugins des laufenden Projekts (siehe [`plugin_instances::PluginInstances`]).
     pub plugin_instances: Rc<dyn plugin_instances::PluginInstances>,
+    /// Ablage der eigenen Presets der eingebauten Effekte (ADR 0068).
+    pub effect_presets: Arc<dyn fx_presets::EffectPresets>,
 }
 
 impl Default for Ports {
@@ -313,6 +318,7 @@ impl Default for Ports {
             exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
+            effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
         }
     }
 }
@@ -342,6 +348,7 @@ pub fn run_with_ports(
         exporter,
         plugins,
         plugin_instances,
+        effect_presets,
         store,
     } = ports;
     application()
@@ -385,6 +392,7 @@ pub fn run_with_ports(
                         shell.set_exporter(exporter);
                         shell.set_plugin_instances(plugin_instances);
                         shell.set_plugin_port(plugins);
+                        shell.set_effect_presets(effect_presets);
                         shell.set_project_store(store);
                         shell
                     });
