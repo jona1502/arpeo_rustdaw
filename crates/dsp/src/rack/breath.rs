@@ -1,4 +1,386 @@
 //! Atemgeraeusche zwischen den Worten einer Stimme senken.
+//!
+//! Das Signal laeuft 30 ms verzoegert durch, die Erkennung hoert den unverzoegerten Eingang und
+//! weiss deshalb rechtzeitig, was kommt. Alle 5 ms prueft sie drei Merkmale:
+//!
+//! * Pegel: Atem liegt deutlich unter der Stimme, aber ueber dem Grundrauschen. Bezug ist der
+//!   Pegel der letzten stimmhaften Stellen, am Anfang ein ueblicher Wert.
+//! * Rauschanteil: Die normierte Autokorrelation im Bereich der Stimmlagen (80 bis 400 Hz) ist
+//!   bei Vokalen nahe 1 und bei Atem klein.
+//! * Spektrum: Atem hat seine Leistung unter etwa 4 kHz. Zischlaute wie s, sch und f liegen
+//!   darueber oder reichen gleichmaessig bis ganz nach oben.
+//!
+//! Erst wenn alle drei 35 ms lang zutreffen, gilt die Stelle als Atem und wird im Tempo des Reglers
+//! Fade gesenkt. Kurze Hauchlaute (h) bleiben so unberuehrt. Trifft eines nicht mehr zu, oeffnet
+//! der Effekt in hoechstens 15 ms und ist damit offen, bevor der Laut am Ausgang ankommt.
+//!
+//! Empfindl. weitet den Bereich des Pegels und die Grenze des Rauschanteils, Schutz verschiebt die
+//! Grenze zu den Zischlauten. Nur Atem gibt aus, was sonst wegfaellt, zum Einstellen.
+//!
+//! Grenzen: gedacht fuer eine einzelne, trockene Stimme. Gefluesterte Worte und lange gehauchte
+//! Laute sind von Atem nicht zu unterscheiden. Atem, in den die Stimme gleitet, wird nur bis zum
+//! ersten stimmhaften Anteil gesenkt.
+
+use super::amp::clean_input;
+use super::util::{Knobs, Steps, aim, db_gain, smoothstep, valid_rate};
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::{Effect, prefaulted_line};
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef, ramp_len};
+use std::f32::consts::FRAC_1_SQRT_2;
+
+const SENSITIVITY: usize = 0;
+const DEPTH: usize = 1;
+const FADE: usize = 2;
+const PROTECT: usize = 3;
+const LISTEN: usize = 4;
+
+/// Regler von [`Breath`], die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 5] = [
+    Param::percent("Empfindl.", 0.5),
+    Param::linear("Absenkung", (0.0, 40.0), 14.0, Unit::Db),
+    Param::log("Fade", (5.0, 100.0), 20.0, Unit::Ms),
+    Param::percent("Schutz", 0.5),
+    Param::toggle("Nur Atem", false),
+];
+
+/// Vorausschau und damit Latenz in Sekunden.
+const LOOK_SECS: f32 = 0.030;
+/// Abstand zweier Pruefungen in Sekunden.
+const HOP_SECS: f32 = 0.005;
+/// So viele Pruefungen in Folge muessen Atem ergeben.
+const CONFIRM: u32 = 7;
+/// Laengste Dauer des Oeffnens in Sekunden.
+const OPEN_SECS: f32 = 0.015;
+/// Bandgrenzen fuer den Vergleich im Spektrum in Hz.
+const MID_HZ: (f32, f32) = (300.0, 3_000.0);
+const HIGH_HZ: f32 = 4_500.0;
+/// Rate, mit der die Autokorrelation etwa rechnet, ihr Fenster und die Stimmlagen.
+const SLOW_RATE: f32 = 8_000.0;
+const SLOW_CUTOFF: f32 = 2_500.0;
+const WINDOW_SECS: f32 = 0.020;
+const PITCH_HZ: (f32, f32) = (80.0, 400.0);
+/// Bezugspegel, bis die erste Stimme kommt, als Effektivwert in dB.
+const START_DB: f32 = -20.0;
+/// Ab dieser Korrelation zaehlt eine Stelle als Stimme und stellt den Bezug.
+const VOICED: f32 = 0.75;
+const LEARN_SECS: f32 = 0.150;
+/// Leiser ist kein Atem, sondern Grundrauschen oder Stille.
+const SILENCE_DB: f32 = -75.0;
+
+fn power_db(power: f32) -> f32 {
+    10.0 * power.max(1e-12).log10()
+}
+
+/// Ringspeicher mit fester Laenge.
+struct Line {
+    buf: Vec<f32>,
+    pos: usize,
+}
+
+impl Line {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: prefaulted_line(len.max(1)),
+            pos: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buf.fill(0.0);
+        self.pos = 0;
+    }
+
+    /// Schreibt `x` und liefert den Wert, der `len` Samples alt ist.
+    fn swap(&mut self, x: f32) -> f32 {
+        let old = self
+            .buf
+            .get_mut(self.pos)
+            .map_or(0.0, |slot| std::mem::replace(slot, x));
+        self.pos = if self.pos + 1 < self.buf.len() {
+            self.pos + 1
+        } else {
+            0
+        };
+        old
+    }
+
+    /// Kopiert den Inhalt, der aelteste Wert zuerst.
+    fn unroll(&self, out: &mut [f32]) {
+        let (new, old) = self.buf.split_at(self.pos.min(self.buf.len()));
+        for (o, v) in out.iter_mut().zip(old.iter().chain(new)) {
+            *o = *v;
+        }
+    }
+}
+
+/// Hoert auf einen Kanal: Leistung je Band und langsames Signal fuer die Autokorrelation.
+struct Ear {
+    mid: [Biquad; 2],
+    high: [Biquad; 2],
+    slow: [Biquad; 2],
+    /// Letzte Werte mit niedriger Rate.
+    recent: Line,
+    /// Quadratsummen seit der letzten Pruefung: ganz, Mitten, Hoehen.
+    sums: [f32; 3],
+}
+
+impl Ear {
+    fn new(sr: f32, recent: usize) -> Self {
+        let filter = |kind, hz| Biquad::new(sr, kind, hz, FRAC_1_SQRT_2, 0.0);
+        Self {
+            mid: [
+                filter(FilterKind::HighPass, MID_HZ.0),
+                filter(FilterKind::LowPass, MID_HZ.1),
+            ],
+            high: [
+                filter(FilterKind::HighPass, HIGH_HZ),
+                filter(FilterKind::HighPass, HIGH_HZ),
+            ],
+            slow: [
+                filter(FilterKind::LowPass, SLOW_CUTOFF),
+                filter(FilterKind::LowPass, SLOW_CUTOFF),
+            ],
+            recent: Line::new(recent),
+            sums: [0.0; 3],
+        }
+    }
+
+    fn reset(&mut self) {
+        let pairs = [&mut self.mid, &mut self.high, &mut self.slow];
+        pairs.into_iter().flatten().for_each(Biquad::reset);
+        self.recent.reset();
+        self.sums = [0.0; 3];
+    }
+
+    fn feed(&mut self, x: f32, keep: bool) {
+        let run = |pair: &mut [Biquad; 2]| pair.iter_mut().fold(x, |v, f| f.process_sample(v));
+        let (mid, high, slow) = (run(&mut self.mid), run(&mut self.high), run(&mut self.slow));
+        for (sum, v) in self.sums.iter_mut().zip([x, mid, high]) {
+            *sum += v * v;
+        }
+        if keep {
+            self.recent.swap(slow);
+        }
+    }
+}
+
+/// Skalarprodukt in Achtergruppen, damit der Compiler es vektorisieren kann.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0.0f32; 8];
+    let (a, b) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    for (a, b) in a.0.iter().zip(b.0) {
+        for ((s, a), b) in acc.iter_mut().zip(a).zip(b) {
+            *s += a * b;
+        }
+    }
+    let rest: f32 = a.1.iter().zip(b.1).map(|(a, b)| a * b).sum();
+    acc.iter().sum::<f32>() + rest
+}
+
+/// Groesste normierte Korrelation des letzten Fensters mit sich selbst, um eine Periode versetzt.
+fn periodicity(x: &[f32], window: usize, min_lag: usize) -> f32 {
+    let Some(start) = x.len().checked_sub(window) else {
+        return 0.0;
+    };
+    let (_, now) = x.split_at(start);
+    let own = dot(now, now);
+    let mut best = 0.0f32;
+    for lag in min_lag..=start {
+        let Some(then) = x.get(start - lag..start - lag + window) else {
+            break;
+        };
+        let scale = own * dot(then, then);
+        if scale > 1e-18 {
+            best = best.max(dot(now, then) / scale.sqrt());
+        }
+    }
+    best
+}
+
+/// Senkt Atemgeraeusche einer Stimme, siehe Moduldoku.
+pub struct Breath {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<5>,
+    ears: [Ear; 2],
+    lines: [Line; 2],
+    /// Arbeitsspeicher der Autokorrelation, aelteste Werte zuerst.
+    scratch: Vec<f32>,
+    window: usize,
+    min_lag: usize,
+    /// Jedes wievielte Sample in die Autokorrelation geht.
+    keep_every: u32,
+    until_keep: u32,
+    hop: u32,
+    count: u32,
+    /// Pegel der Stimme in dB.
+    voice_db: f32,
+    streak: u32,
+    /// Atem erkannt.
+    breathing: bool,
+    /// Weg des Fades, 0 offen und 1 gesenkt.
+    fade: f32,
+    gain: Ramp,
+    listen: Ramp,
+}
+
+impl Breath {
+    /// Baut den Effekt, hier wird allokiert.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        let keep_every = (sr / SLOW_RATE).round().max(1.0) as u32;
+        let slow = sr / keep_every as f32;
+        let window = (WINDOW_SECS * slow) as usize;
+        let recent = window + (slow / PITCH_HZ.0).ceil() as usize;
+        let look = ramp_len(LOOK_SECS, sr) as usize;
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            ears: [Ear::new(sr, recent), Ear::new(sr, recent)],
+            lines: [Line::new(look), Line::new(look)],
+            scratch: prefaulted_line(recent),
+            window,
+            min_lag: (slow / PITCH_HZ.1) as usize,
+            keep_every,
+            until_keep: 0,
+            hop: ramp_len(HOP_SECS, sr),
+            count: 0,
+            voice_db: START_DB,
+            streak: 0,
+            breathing: false,
+            fade: 0.0,
+            gain: steps.ramp(1.0),
+            listen: steps.ramp(0.0),
+        }
+    }
+
+    /// Prueft die letzten 5 ms.
+    fn detect(&mut self) {
+        let count = std::mem::take(&mut self.count).max(1) as f32;
+        let mut power = [0.0; 3];
+        for ear in &mut self.ears {
+            for (p, sum) in power.iter_mut().zip(std::mem::take(&mut ear.sums)) {
+                *p += 0.5 * sum / count;
+            }
+        }
+        let [level, mid, high] = power.map(power_db);
+        // Der Kanal mit mehr Energie, sonst koennte sich Gegenphasiges ausloeschen.
+        let mut voiced = 0.0f32;
+        if level > SILENCE_DB {
+            for ear in &self.ears {
+                ear.recent.unroll(&mut self.scratch);
+                voiced = voiced.max(periodicity(&self.scratch, self.window, self.min_lag));
+            }
+        }
+        if voiced > VOICED && level > self.voice_db - 25.0 {
+            let k = coef(LEARN_SECS, 1.0 / HOP_SECS);
+            self.voice_db += k * (level - self.voice_db);
+        }
+        let open = self.knobs.get(SENSITIVITY);
+        let below = level - self.voice_db;
+        let quiet_enough = below < -16.0 + 12.0 * open;
+        let loud_enough = below > -25.0 - 30.0 * open && level > SILENCE_DB;
+        let noisy = voiced < 0.45 + 0.3 * open;
+        let dull = high - mid < 4.0 - 10.0 * self.knobs.get(PROTECT);
+        self.streak = if quiet_enough && loud_enough && noisy && dull {
+            self.streak.saturating_add(1)
+        } else {
+            0
+        };
+        self.breathing = self.streak >= CONFIRM;
+    }
+
+    /// Ein Rechenschritt: Regler und Fade.
+    fn step(&mut self) {
+        let (_, jump) = self.knobs.advance();
+        let rate = self.steps.rate(self.sr);
+        let secs = self.knobs.get(FADE) * 0.001;
+        let step = if self.breathing {
+            1.0 / (secs * rate)
+        } else {
+            -1.0 / (secs.min(OPEN_SECS) * rate)
+        };
+        self.fade = (self.fade + step).clamp(0.0, 1.0);
+        let gain = db_gain(-self.knobs.get(DEPTH) * smoothstep(self.fade));
+        aim(&mut self.gain, gain, jump);
+        aim(&mut self.listen, self.knobs.get(LISTEN), jump);
+    }
+}
+
+impl Effect for Breath {
+    fn reset(&mut self) {
+        self.ears.iter_mut().for_each(Ear::reset);
+        self.lines.iter_mut().for_each(Line::reset);
+        (self.until_keep, self.count, self.streak) = (0, 0, 0);
+        self.voice_db = START_DB;
+        self.breathing = false;
+        self.fade = 0.0;
+        self.steps = Steps::new(self.sr);
+        let mut knobs = Knobs::new(&PARAMS, self.steps.rate(self.sr));
+        knobs.restart(&self.knobs);
+        self.knobs = knobs;
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            let mut next = Self::new(sr);
+            next.knobs.restart(&self.knobs);
+            *self = next;
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let input = [clean_input(*l), clean_input(*r)];
+            let keep = self.until_keep == 0;
+            self.until_keep = if keep {
+                self.keep_every
+            } else {
+                self.until_keep
+            }
+            .saturating_sub(1);
+            for (ear, x) in self.ears.iter_mut().zip(input) {
+                ear.feed(x, keep);
+            }
+            self.count += 1;
+            if self.count >= self.hop {
+                self.detect();
+            }
+            let gain = self.gain.tick();
+            // Normal wirkt die Verstaerkung, beim Hoeren der Rest zu 1.
+            let factor = gain + self.listen.tick() * (1.0 - 2.0 * gain);
+            for ((io, line), x) in [l, r].into_iter().zip(&mut self.lines).zip(input) {
+                *io = sanitize(flush_denormal(line.swap(x) * factor));
+            }
+        }
+    }
+}
+
+impl RackEffect for Breath {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.lines[0].buf.len()
+    }
+
+    fn silent_gap_ms(&self) -> f32 {
+        1_000.0 * LOOK_SECS
+    }
+}
 
 #[cfg(test)]
 mod tests {
