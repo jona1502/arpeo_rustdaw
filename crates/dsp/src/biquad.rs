@@ -233,6 +233,20 @@ impl Biquad {
         self.z2 = 0.0;
     }
 
+    /// Setzt den Speicher so, als laege `x` schon immer an. Tiefe Toene beginnen dann ohne
+    /// Einschwingen.
+    pub fn settle(&mut self, x: f32) {
+        let c = self.current;
+        let x = f64::from(sanitize(x));
+        let y = x * (c.b0 + c.b1 + c.b2) / (1.0 + c.a1 + c.a2);
+        let (z1, z2) = (y - c.b0 * x, c.b2 * x - c.a2 * y);
+        if z1.is_finite() && z2.is_finite() {
+            (self.z1, self.z2) = (z1, z2);
+        } else {
+            self.reset();
+        }
+    }
+
     /// Ungueltige Abtastraten werden ignoriert. Die Koeffizienten springen.
     pub fn set_sample_rate(&mut self, sr: f32) {
         if valid_sr(sr) {
@@ -303,6 +317,12 @@ impl StereoBiquad {
     pub fn snap(&mut self) {
         self.left.snap();
         self.right.snap();
+    }
+
+    /// Setzt die Speicher so, als laegen `left` und `right` schon immer an.
+    pub fn settle(&mut self, left: f32, right: f32) {
+        self.left.settle(left);
+        self.right.settle(right);
     }
 }
 

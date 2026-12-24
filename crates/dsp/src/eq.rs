@@ -23,8 +23,8 @@ const KINDS: [FilterKind; NUM_BANDS] = [
     FilterKind::HighShelf,
 ];
 
-/// Dauer der Blende beim Schalten eines Bandes in Sekunden.
-const SWITCH_SECS: f32 = 0.01;
+/// Dauer der Blende beim Schalten und bei einer grossen Aenderung eines Bandes in Sekunden.
+const FADE_SECS: f32 = 0.02;
 
 const DEFAULT_FREQS: [f32; NUM_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
@@ -43,10 +43,107 @@ impl BandParams {
 }
 
 struct Band {
+    /// Gewuenschte Werte.
     params: BandParams,
+    /// Werte, die `filter` hat oder zu denen es gleitet.
+    applied: BandParams,
     /// Anteil des Bandes, 0 ist aus.
     on: Ramp,
     filter: StereoBiquad,
+    /// Filter mit den Werten vor der letzten grossen Aenderung.
+    old: StereoBiquad,
+    /// Anteil von `filter` gegenueber `old`.
+    change: Ramp,
+    /// Das Filter war aus und beginnt mit dem naechsten Sample.
+    fresh: bool,
+}
+
+/// Ob ein Filter auf dem Weg von `a` nach `b` hoerbar durch die Werte dazwischen zwitschert.
+fn is_far(a: BandParams, b: BandParams) -> bool {
+    let octaves = |a: f32, b: f32| (a.max(1e-3) / b.max(1e-3)).log2().abs();
+    octaves(a.freq, b.freq) > 0.5 || octaves(a.q, b.q) > 1.0 || (a.gain_db - b.gain_db).abs() > 6.0
+}
+
+/// Weicher Anfang und weiches Ende einer Blende.
+fn ease(g: f32) -> f32 {
+    g * g * (3.0 - 2.0 * g)
+}
+
+impl Band {
+    fn is_off(&self) -> bool {
+        self.on.is_settled() && self.on.get() <= 0.0
+    }
+
+    /// Uebernimmt die gewuenschten Werte ohne Uebergang.
+    fn snap(&mut self) {
+        self.apply();
+        self.filter.snap();
+        self.on.snap();
+        self.change.set_target(1.0);
+        self.change.snap();
+    }
+
+    fn apply(&mut self) {
+        self.applied = self.params;
+        let p = self.params;
+        self.filter.set_params(p.freq, p.q, p.gain_db);
+    }
+
+    /// Geht zu den gewuenschten Werten: kleine Aenderungen gleiten, grosse blenden zu einem zweiten
+    /// Filter. `left` und `right` sind der Eingang, mit dem es weitergeht.
+    fn follow(&mut self, left: f32, right: f32) {
+        if self.is_off() || !is_far(self.applied, self.params) {
+            self.apply();
+            return;
+        }
+        std::mem::swap(&mut self.old, &mut self.filter);
+        self.apply();
+        self.filter.snap();
+        self.filter.settle(left, right);
+        self.change.set_target(0.0);
+        self.change.snap();
+        self.change.set_target(1.0);
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for i in 0..left.len().min(right.len()) {
+            let (Some(l), Some(r)) = (left.get_mut(i), right.get_mut(i)) else {
+                return;
+            };
+            if self.change.is_settled() && self.applied != self.params {
+                self.follow(*l, *r);
+            }
+            if self.is_off() {
+                return;
+            }
+            if self.fresh {
+                self.fresh = false;
+                self.filter.snap();
+                self.filter.settle(*l, *r);
+            }
+            if self.on.is_settled() && self.change.is_settled() {
+                if let (Some(l), Some(r)) = (left.get_mut(i..), right.get_mut(i..)) {
+                    self.filter.process(l, r);
+                }
+                return;
+            }
+            let (dry_l, dry_r) = (*l, *r);
+            let one = std::slice::from_mut;
+            self.filter.process(one(l), one(r));
+            if !self.change.is_settled() {
+                let (mut old_l, mut old_r) = (dry_l, dry_r);
+                self.old.process(one(&mut old_l), one(&mut old_r));
+                let g = ease(self.change.tick());
+                *l = old_l + (*l - old_l) * g;
+                *r = old_r + (*r - old_r) * g;
+            }
+            if !self.on.is_settled() {
+                let g = ease(self.on.tick());
+                *l = dry_l + (*l - dry_l) * g;
+                *r = dry_r + (*r - dry_r) * g;
+            }
+        }
+    }
 }
 
 /// Low Shelf, drei Peaks und High Shelf, jedes Band einzeln abschaltbar.
@@ -72,10 +169,15 @@ impl ParametricEq {
                 0.0,
             );
             let kind = KINDS.get(i).copied().unwrap_or(FilterKind::Peak);
+            let filter = || StereoBiquad::new(sr, kind, params.freq, params.q, params.gain_db);
             Band {
                 params,
-                on: Ramp::new(1.0, ramp_len(SWITCH_SECS, sr)),
-                filter: StereoBiquad::new(sr, kind, params.freq, params.q, params.gain_db),
+                applied: params,
+                on: Ramp::new(1.0, ramp_len(FADE_SECS, sr)),
+                filter: filter(),
+                old: filter(),
+                change: Ramp::new(1.0, ramp_len(FADE_SECS, sr)),
+                fresh: false,
             }
         });
         Self {
@@ -85,12 +187,12 @@ impl ParametricEq {
     }
 
     /// Setzt ein Band. Ein ungueltiger Index wird ignoriert, ungueltige
-    /// Werte begrenzt der Filter.
+    /// Werte begrenzt der Filter. Grosse Aenderungen blenden in 20 ms, weitere folgen danach.
     pub fn set_band(&mut self, index: usize, params: BandParams) {
         if let Some(b) = self.bands.get_mut(index) {
             b.params = params;
-            b.filter.set_params(params.freq, params.q, params.gain_db);
             if !self.primed {
+                b.apply();
                 b.filter.snap();
             }
         }
@@ -101,12 +203,13 @@ impl ParametricEq {
         self.bands.get(index).map(|b| b.params)
     }
 
-    /// Schaltet ein Band ein oder aus (Bypass). Beim Einschalten startet
-    /// der Filter mit leerem Speicher.
+    /// Schaltet ein Band ein oder aus (Bypass). Beim Einschalten beginnt
+    /// der Filter eingeschwungen auf den aktuellen Eingang.
     pub fn set_enabled(&mut self, index: usize, on: bool) {
         if let Some(b) = self.bands.get_mut(index) {
-            if on && b.on.is_settled() && b.on.get() <= 0.0 {
+            if on && b.is_off() {
                 b.filter.reset();
+                b.fresh = self.primed;
             }
             b.on.set_target(if on { 1.0 } else { 0.0 });
             if !self.primed {
@@ -123,8 +226,7 @@ impl ParametricEq {
     /// Springt ohne Glaettung auf alle Zielparameter.
     pub fn snap(&mut self) {
         for b in &mut self.bands {
-            b.filter.snap();
-            b.on.snap();
+            b.snap();
         }
     }
 }
@@ -132,8 +234,9 @@ impl ParametricEq {
 impl Effect for ParametricEq {
     fn reset(&mut self) {
         for b in &mut self.bands {
+            b.snap();
             b.filter.reset();
-            b.on.snap();
+            b.fresh = false;
         }
         self.primed = false;
     }
@@ -141,32 +244,17 @@ impl Effect for ParametricEq {
     fn set_sample_rate(&mut self, sr: f32) {
         for b in &mut self.bands {
             b.filter.set_sample_rate(sr);
+            b.old.set_sample_rate(sr);
+            b.change = Ramp::new(1.0, ramp_len(FADE_SECS, sr));
             let on = b.on.target();
-            b.on = Ramp::new(on, ramp_len(SWITCH_SECS, sr));
+            b.on = Ramp::new(on, ramp_len(FADE_SECS, sr));
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed |= !left.is_empty();
         for b in &mut self.bands {
-            let mut done = 0;
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                if b.on.is_settled() {
-                    break;
-                }
-                let (dry_l, dry_r) = (*l, *r);
-                b.filter
-                    .process(std::slice::from_mut(l), std::slice::from_mut(r));
-                let g = b.on.tick();
-                *l = dry_l + (*l - dry_l) * g;
-                *r = dry_r + (*r - dry_r) * g;
-                done += 1;
-            }
-            if b.on.get() > 0.0
-                && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
-            {
-                b.filter.process(l, r);
-            }
+            b.process(left, right);
         }
     }
 }
