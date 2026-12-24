@@ -3877,7 +3877,6 @@ impl Render for Shell {
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
-            .font_family(crate::assets::FONT_FAMILY)
             .track_focus(&self.focus)
             .on_action(cx.listener(|shell, _: &TogglePage, _window, cx| shell.toggle_page(cx)))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _window, cx| shell.toggle_theme(cx)))
@@ -4061,9 +4060,11 @@ impl Render for Shell {
                     }),
             );
         // Leertaste und Strg+Z/Y hängen an der äußeren Hülle: Wurzel und Effektfenster sind
-        // Geschwister, nur dieser gemeinsame Vorfahr liegt im Pfad beider Fokusse.
+        // Geschwister, nur dieser gemeinsame Vorfahr liegt im Pfad beider Fokusse. Aus demselben
+        // Grund steht die Schrift hier: alle Fenster, Menüs und Dialoge erben sie.
         div()
             .size_full()
+            .font_family(crate::assets::FONT_FAMILY)
             .on_action(cx.listener(|shell, _: &TogglePlay, _window, cx| shell.toggle_play(cx)))
             .on_action(cx.listener(|shell, _: &Undo, _window, cx| shell.undo(cx)))
             .on_action(cx.listener(|shell, _: &Redo, _window, cx| shell.redo(cx)))

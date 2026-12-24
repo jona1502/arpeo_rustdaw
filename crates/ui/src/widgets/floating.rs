@@ -7,8 +7,11 @@
 //! Shell und brauchen nichts.
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, Render, StatefulInteractiveElement, Window,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div,
 };
+
+use crate::assets::FONT_FAMILY;
 
 /// Hinweis und Ziehbild in der Schrift der Oberfläche.
 pub trait Floating: StatefulInteractiveElement + Sized {
@@ -34,7 +37,7 @@ struct InFont<V>(Entity<V>);
 
 impl<V: Render> Render for InFont<V> {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.0.clone()
+        div().font_family(FONT_FAMILY).child(self.0.clone())
     }
 }
 
