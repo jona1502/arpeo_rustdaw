@@ -47,7 +47,7 @@ pub enum MidiMsg {
     AllOff,
     /// Ein Regler der Tastatur.
     Control {
-        /// MIDI Controller 0 bis 119 und 121, [`PRESSURE`] oder [`PITCH`].
+        /// MIDI Controller 0 bis 119 und 121, `PRESSURE` oder `PITCH`.
         number: u8,
         /// 0 bis 127, beim Pitch Rad 0 bis 16383.
         value: u16,
@@ -58,9 +58,9 @@ pub enum MidiMsg {
 const PRESSURE: u8 = 128;
 /// Das Pitch Rad.
 const PITCH: u8 = 129;
-/// Regler, die eine Spur nicht verstellt behalten darf, mit ihrer Ruhelage: Pitch, Modulation und
-/// Haltepedal.
-const REST: [(u8, u16); 3] = [(PITCH, 8192), (1, 0), (64, 0)];
+/// Regler, die eine Spur nicht verstellt behalten darf, mit ihrer Ruhelage: Pitch, Druck,
+/// Modulation und Haltepedal.
+const REST: [(u8, u16); 4] = [(PITCH, 8192), (PRESSURE, 0), (1, 0), (64, 0)];
 
 /// Liest eine MIDI Nachricht. Alles außer Noten, "alle Noten aus", Reglern, Pitch Rad und Druck
 /// ist `None`, ebenso kaputte oder abgeschnittene Nachrichten.
@@ -709,6 +709,7 @@ mod tests {
         let turn = |number, value| MidiMsg::Control { number, value };
         assert_eq!(r.route(turn(129, 0)), [LiveNote::control(1, 129, 0)]);
         r.route(turn(1, 90));
+        r.route(turn(128, 50));
         r.route(turn(64, 127));
         r.route(turn(64, 0));
         r.route(turn(7, 100)); // Lautstärke hat keine Ruhelage
@@ -718,6 +719,7 @@ mod tests {
             [
                 LiveNote::all_off(1),
                 LiveNote::control(1, 129, 8192),
+                LiveNote::control(1, 128, 0),
                 LiveNote::control(1, 1, 0),
                 LiveNote::control(2, 1, 91),
             ]
