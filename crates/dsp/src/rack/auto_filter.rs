@@ -101,6 +101,8 @@ pub struct AutoFilter {
     lfo: Lfo,
     /// Grundfrequenz als Zweierlogarithmus.
     pitch: Ramp,
+    /// Zweierlogarithmus von 1 minus Resonanz. So waechst die Guete auf dem ganzen Weg gleichmaessig
+    /// statt erst am Ende.
     resonance: Ramp,
     rate: Ramp,
     depth: Ramp,
@@ -161,7 +163,8 @@ impl AutoFilter {
             mix,
         ] = self.values;
         self.pitch.set_target(freq.log2());
-        self.resonance.set_target(resonance * MAX_RESONANCE);
+        self.resonance
+            .set_target((1.0 - resonance * MAX_RESONANCE).log2());
         self.rate.set_target(rate);
         self.depth.set_target(depth * LFO_OCTAVES);
         self.amount.set_target(amount * ENVELOPE_OCTAVES);
@@ -209,7 +212,7 @@ impl AutoFilter {
         let hz = (self.pitch.get() + octaves)
             .exp2()
             .clamp(20.0, self.sample_rate * 0.45);
-        let resonance = self.resonance.get();
+        let resonance = 1.0 - self.resonance.get().exp2();
         // Daempfung wie im Filter, dort nicht abfragbar.
         self.damping = 2.0 * (1.0 - resonance) * (1.0 - resonance);
         self.now.tune(hz, resonance);
