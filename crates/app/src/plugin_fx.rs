@@ -114,17 +114,29 @@ impl ExternalFx for HostedFx {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        for (left, right) in left.chunks_mut(PIECE).zip(right.chunks_mut(PIECE)) {
+        self.process_keyed(left, right, None);
+    }
+
+    fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+    ) {
+        let pieces = left.chunks_mut(PIECE).zip(right.chunks_mut(PIECE));
+        for (i, (left, right)) in pieces.enumerate() {
             let n = left.len().min(right.len());
+            let range = i * PIECE..i * PIECE + n;
+            let key = key.and_then(|(l, r)| Some([l.get(range.clone())?, r.get(range)?]));
             let (left, right) = (&mut left[..n], &mut right[..n]);
             let timeout = self.timeout(n);
             let [in_l, in_r] = &mut self.input;
             let (in_l, in_r) = (&mut in_l[..n], &mut in_r[..n]);
             in_l.copy_from_slice(left);
             in_r.copy_from_slice(right);
-            let done = self
-                .audio
-                .process([in_l, in_r], [&mut *left, &mut *right], timeout);
+            let done =
+                self.audio
+                    .process_keyed([in_l, in_r], key, [&mut *left, &mut *right], timeout);
             // Die Leitung läuft immer mit, damit sie beim Ausfall das Richtige enthält.
             self.dry.run(in_l, in_r);
             if done != Processed::Wet {
@@ -132,6 +144,10 @@ impl ExternalFx for HostedFx {
                 right.copy_from_slice(in_r);
             }
         }
+    }
+
+    fn tap(&mut self, output: usize, left: &mut [f32], right: &mut [f32]) {
+        self.audio.extra(output, left, right);
     }
 
     fn note(&mut self, note: ExternalNote) {
