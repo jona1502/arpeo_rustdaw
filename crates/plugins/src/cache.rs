@@ -31,6 +31,9 @@ use crate::record::{escape, read_plugin, unescape, write_plugin};
 /// Erste Zeile der Cache Datei, mit Version des Formats.
 pub const CACHE_HEADER: &str = "rustdaw-plugin-cache 1";
 
+/// So viele Einträge eines Bündels zählen höchstens für seinen Stempel.
+const BUNDLE_FILES: usize = 10_000;
+
 /// Schlüssel einer Plugin Datei: Änderungszeit und Größe. Ändert sich eines davon, gilt der
 /// Eintrag nicht mehr.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +47,47 @@ pub struct FileStamp {
 }
 
 impl FileStamp {
-    /// Der Stempel der Datei unter `path`, Links werden verfolgt.
+    /// Der Stempel der Datei oder des Bündels unter `path`, Links werden verfolgt.
     pub fn of(path: &Path) -> io::Result<Self> {
         let meta = std::fs::metadata(path)?;
+        if meta.is_dir() {
+            return Self::of_bundle(path, &meta);
+        }
+        Self::of_file(&meta)
+    }
+
+    /// Der Stempel eines Ordners: die jüngste Änderungszeit darin und die Summe der Größen, über
+    /// höchstens [`BUNDLE_FILES`] Einträge. Die Zeit des Ordners allein ändert sich nicht, wenn
+    /// ein Update eine Datei darin überschreibt.
+    fn of_bundle(path: &Path, meta: &std::fs::Metadata) -> io::Result<Self> {
+        let mut stamp = Self::of_file(meta)?;
+        stamp.len = 0;
+        let mut dirs = vec![path.to_path_buf()];
+        let mut left = BUNDLE_FILES;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir)? {
+                if left == 0 {
+                    return Ok(stamp);
+                }
+                left -= 1;
+                let entry = entry?;
+                // Ohne Links zu folgen, sonst könnte der Lauf im Kreis gehen.
+                let meta = entry.metadata()?;
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                    continue;
+                }
+                let file = Self::of_file(&meta)?;
+                stamp.len = stamp.len.saturating_add(file.len);
+                if (file.secs, file.nanos) > (stamp.secs, stamp.nanos) {
+                    (stamp.secs, stamp.nanos) = (file.secs, file.nanos);
+                }
+            }
+        }
+        Ok(stamp)
+    }
+
+    fn of_file(meta: &std::fs::Metadata) -> io::Result<Self> {
         let modified = meta.modified()?;
         let (secs, nanos) = match modified.duration_since(UNIX_EPOCH) {
             Ok(d) => (
@@ -488,5 +529,21 @@ mod tests {
             assert_eq!(mode(&dir.join("sub")), 0o700);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bundle_changes_with_any_file_in_it() {
+        let dir = temp_dir("bundle-stamp").join("x.lv2");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("manifest.ttl"), "a").unwrap();
+        let file = dir.join("sub/x.so");
+        std::fs::write(&file, "bb").unwrap();
+        let before = FileStamp::of(&dir).unwrap();
+        assert_eq!(before.len, 3);
+        assert_eq!(FileStamp::of(&dir).unwrap(), before);
+        // Überschreiben ändert die Zeit des Ordners nicht.
+        std::fs::write(&file, "ccc").unwrap();
+        assert_ne!(FileStamp::of(&dir).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

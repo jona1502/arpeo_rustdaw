@@ -107,6 +107,12 @@ impl Signals {
         let _ = rustix::io::read(&self.wake, &mut buf);
     }
 
+    /// Das Plugin wünscht sich diese Größe für sein Fenster.
+    pub fn wish_size(&self, size: GuiSize) {
+        self.gui_size.store(size.pack_to_u64(), Ordering::Release);
+        self.notify();
+    }
+
     /// Nimmt die gewünschte Fenstergröße.
     pub fn take_gui_size(&self) -> Option<GuiSize> {
         match self.gui_size.swap(0, Ordering::AcqRel) {
@@ -139,6 +145,28 @@ impl Watches {
             .iter()
             .map(|t| t.next.saturating_duration_since(now))
             .min()
+    }
+
+    /// Meldet einen Zeitgeber an, `None`, wenn es zu viele sind.
+    pub fn add_timer(&self, period: Duration) -> Option<TimerId> {
+        let mut timers = self.timers.borrow_mut();
+        if timers.len() >= MAX_WATCHES {
+            return None;
+        }
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1));
+        let period = period.max(MIN_TIMER);
+        timers.push(Timer {
+            id,
+            period,
+            next: Instant::now() + period,
+        });
+        Some(TimerId(id))
+    }
+
+    /// Meldet alle Zeitgeber ab.
+    pub fn clear_timers(&self) {
+        self.timers.borrow_mut().clear();
     }
 
     /// Fällige Zeitgeber, ihr nächster Termin zählt ab jetzt.
@@ -226,10 +254,7 @@ impl HostGuiImpl for HostShared {
     fn resize_hints_changed(&self) {}
 
     fn request_resize(&self, new_size: GuiSize) -> Result<(), HostError> {
-        self.0
-            .gui_size
-            .store(new_size.pack_to_u64(), Ordering::Release);
-        self.0.notify();
+        self.0.wish_size(new_size);
         Ok(())
     }
 
@@ -311,19 +336,9 @@ impl HostStateImpl for HostMain {
 
 impl HostTimerImpl for HostMain {
     fn register_timer(&self, period_ms: u32) -> Result<TimerId, HostError> {
-        let mut timers = self.watches.timers.borrow_mut();
-        if timers.len() >= MAX_WATCHES {
-            return Err(HostError::Message("zu viele Zeitgeber"));
-        }
-        let id = self.watches.next_id.get();
-        self.watches.next_id.set(id.wrapping_add(1));
-        let period = Duration::from_millis(u64::from(period_ms)).max(MIN_TIMER);
-        timers.push(Timer {
-            id,
-            period,
-            next: Instant::now() + period,
-        });
-        Ok(TimerId(id))
+        self.watches
+            .add_timer(Duration::from_millis(u64::from(period_ms)))
+            .ok_or(HostError::Message("zu viele Zeitgeber"))
     }
 
     fn unregister_timer(&self, timer_id: TimerId) -> Result<(), HostError> {

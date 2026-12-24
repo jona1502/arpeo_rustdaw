@@ -1,19 +1,30 @@
 //! Was ein Scan über ein Plugin weiß: [`PluginInfo`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Format einer Plugin Datei. Heute nur CLAP, VST3 und LV2 folgen (ADR 0023).
+/// Format einer Plugin Datei.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PluginFormat {
     /// CLAP, eine `*.clap` Datei.
     Clap,
+    /// LV2, ein Ordner `*.lv2`.
+    Lv2,
 }
 
 impl PluginFormat {
+    /// Das Format nach der Endung. Alles Unbekannte gilt als CLAP, dessen Lader prüft selbst.
+    pub fn of(path: &Path) -> Self {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("lv2") => Self::Lv2,
+            _ => Self::Clap,
+        }
+    }
+
     /// Der Name im Text der Scanner Ausgabe und des Caches.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Clap => "clap",
+            Self::Lv2 => "lv2",
         }
     }
 
@@ -21,6 +32,7 @@ impl PluginFormat {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "clap" => Some(Self::Clap),
+            "lv2" => Some(Self::Lv2),
             _ => None,
         }
     }
@@ -152,10 +164,12 @@ mod tests {
 
     #[test]
     fn format_round_trips() {
-        assert_eq!(
-            PluginFormat::parse(PluginFormat::Clap.as_str()),
-            Some(PluginFormat::Clap)
-        );
+        for format in [PluginFormat::Clap, PluginFormat::Lv2] {
+            assert_eq!(PluginFormat::parse(format.as_str()), Some(format));
+            let path = format!("/p/x.{}", format.as_str());
+            assert_eq!(PluginFormat::of(Path::new(&path)), format);
+        }
+        assert_eq!(PluginFormat::of(Path::new("/p/x.so")), PluginFormat::Clap);
         assert_eq!(PluginFormat::parse("vst2"), None);
     }
 }

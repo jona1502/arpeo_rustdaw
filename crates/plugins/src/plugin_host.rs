@@ -24,6 +24,7 @@
 //! aus dieser Zeit verpassen ihre Frist und bleiben trocken.
 
 mod clap;
+pub(crate) mod lv2;
 
 use std::io::{BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -45,6 +46,7 @@ use rustix::thread::futex;
 
 use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
 use crate::host_callbacks::{Signals, Watches};
+use crate::info::PluginFormat;
 use crate::shm::{
     NOTE_RING, PARAM_RING, PackedNote, RESULT_BAD_BLOCK, RESULT_OK, RESULT_PLUGIN_ERROR,
     SharedBlock, now_ns, unpack_param,
@@ -55,7 +57,7 @@ use crate::x11::{HostWindow, WindowEvent};
 pub const CHANNELS: u32 = 2;
 /// So viele Anschlüsse je Richtung und Kanäle je Anschluss werden bedient.
 const MAX_PORTS: u32 = 64;
-const MAX_PORT_CHANNELS: u32 = 64;
+pub(crate) const MAX_PORT_CHANNELS: u32 = 64;
 /// Höchstens so viele Parameter Änderungen gehen in einen Block, der Rest in den nächsten.
 const EVENTS_PER_BLOCK: usize = 64;
 /// So lange schläft der Audio Thread höchstens am Stück, bevor er nach dem Ende fragt.
@@ -141,7 +143,7 @@ unsafe fn adopt(fd: RawFd) -> Option<OwnedFd> {
 
 /// Parameter Änderungen vom Steuerkanal an den Audio Thread. Der Audio Thread nimmt sie nur mit
 /// `try_lock`, wartet also nie, schlimmstenfalls kommt eine Änderung einen Block später.
-type Mailbox = Mutex<Vec<(u32, f64)>>;
+pub(crate) type Mailbox = Mutex<Vec<(u32, f64)>>;
 
 /// Läuft den Host bis zum Ende. Antwortet beim Start mit `ready`, `unsupported` oder `error`.
 ///
@@ -193,8 +195,14 @@ pub unsafe fn run(args: HostArgs) -> ExitCode {
     };
     let _ = setrlimit(Resource::Rttime, limit);
 
+    let max_frames = shm.layout().max_frames;
     // SAFETY: Vertrag von `run`: eigener Host Prozess.
-    let started = unsafe { clap::start(&args, shm.layout().max_frames) };
+    let started = unsafe {
+        match PluginFormat::of(&args.plugin) {
+            PluginFormat::Clap => clap::start(&args, max_frames),
+            PluginFormat::Lv2 => lv2::start(&args, max_frames),
+        }
+    };
     let mut plugin: Box<dyn Instance> = match started {
         Ok(plugin) => plugin,
         Err(reply) => {
@@ -337,6 +345,16 @@ fn wait(plugin: &Core, control: &UnixStream, buffered: bool) -> Ready {
     ready
 }
 
+/// Legt einen Parameter in den Briefkasten. Nur der letzte Wert je Parameter zählt, so bleibt die
+/// Schlange kurz.
+pub(crate) fn set(mailbox: &Mailbox, id: u32, value: f64) {
+    let mut queue = mailbox.lock().unwrap_or_else(|e| e.into_inner());
+    match queue.iter_mut().find(|(i, _)| *i == id) {
+        Some(entry) => entry.1 = value,
+        None => queue.push((id, value)),
+    }
+}
+
 /// Beantwortet eine Anfrage. `false`, wenn der Kanal nicht mehr geht.
 fn answer(
     plugin: &mut dyn Instance,
@@ -354,13 +372,7 @@ fn answer(
             if !plugin.core().param_ids.contains(&id) {
                 return send(&Reply::Error(format!("unbekannter Parameter {id}")));
             }
-            let mut queue = mailbox.lock().unwrap_or_else(|e| e.into_inner());
-            // Nur der letzte Wert je Parameter zählt, so bleibt die Schlange kurz.
-            match queue.iter_mut().find(|(i, _)| *i == id) {
-                Some(entry) => entry.1 = value,
-                None => queue.push((id, value)),
-            }
-            drop(queue);
+            set(mailbox, id, value);
             send(&Reply::Ok)
         }
         Request::Latency => send(&Reply::Latency(plugin.latency())),
@@ -388,7 +400,10 @@ fn answer(
             let _ = reader.get_ref().set_read_timeout(None);
             read.is_ok() && send(&result(plugin.load_state(&data)))
         }
-        Request::OpenGui(title) => send(&result(plugin.open_gui(&title))),
+        Request::OpenGui(title) => {
+            crate::x11_errors::survive();
+            send(&result(plugin.open_gui(&title)))
+        }
         Request::CloseGui => {
             plugin.close_gui();
             send(&Reply::Ok)
@@ -468,6 +483,9 @@ trait Processor: Send + 'static {
 
     /// Beendet sie, im Audio Thread.
     fn end(&mut self);
+
+    /// Der Anfang eines Blocks, vor allen Ereignissen.
+    fn prepare(&mut self, _frames: usize, _at: &Position) {}
 
     /// Ein Parameter in der Einheit des Plugins, ab dem Anfang des Blocks.
     fn param(&mut self, id: u32, value: f64);
@@ -761,9 +779,10 @@ impl AudioLoop {
                 RESULT_BAD_BLOCK
             } else {
                 self.read_input(&mut inputs, frames);
+                let at = Position::read(&self.shm);
+                processor.prepare(frames, &at);
                 self.take_values(&mut processor);
                 self.take_notes(&mut processor, &mut panic, frames as u32);
-                let at = Position::read(&self.shm);
                 let outcome = processor.process(&mut inputs, &mut outputs, frames, &at);
                 self.passed_on(outcome.changed);
                 if outcome.ok {
