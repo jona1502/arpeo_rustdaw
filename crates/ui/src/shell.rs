@@ -1336,6 +1336,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// Lädt ein Preset, das ein Plugin mitbringt.
+    pub(crate) fn load_plugin_preset(
+        &mut self,
+        instance: u64,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_instances.load_preset(instance, index);
+        cx.notify();
+    }
+
     /// Öffnet oder schließt das eigene Fenster eines Plugins.
     pub(crate) fn toggle_plugin_window(
         &mut self,

@@ -660,6 +660,7 @@ impl crate::plugin_instances::PluginInstances for FakePlugins {
         None
     }
     fn set_param(&self, _instance: u64, _id: u32, _value: f64) {}
+    fn load_preset(&self, _instance: u64, _index: usize) {}
     fn open_window(&self, _instance: u64, _title: &str) {}
     fn close_window(&self, _instance: u64) {}
     fn reload(&self, _instance: u64) {}
@@ -796,6 +797,8 @@ impl crate::plugin_instances::PluginInstances for OnePlugin {
                 automatable: true,
                 text: String::new(),
             }],
+            presets: Arc::default(),
+            preset: None,
             latency: 0,
             misses: 0,
             note: None,
@@ -804,6 +807,7 @@ impl crate::plugin_instances::PluginInstances for OnePlugin {
     fn set_param(&self, _instance: u64, id: u32, value: f64) {
         self.0.borrow_mut().push((id, value));
     }
+    fn load_preset(&self, _instance: u64, _index: usize) {}
     fn open_window(&self, _instance: u64, _title: &str) {}
     fn close_window(&self, _instance: u64) {}
     fn reload(&self, _instance: u64) {}
