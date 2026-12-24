@@ -1153,8 +1153,11 @@ impl InsertChain {
     /// Schaltet die Latenz um, wo der Platz dafuer bereit ist. Liefert `true`, wenn sich eine
     /// geaendert hat: dann muss der Ausgleich vor dem naechsten Stueck neu rechnen.
     pub(crate) fn commit_switch(&mut self) -> bool {
-        let slots = self.slots.iter_mut();
-        slots.fold(false, |done, s| s.commit_switch() || done)
+        let mut done = false;
+        for s in &mut self.slots {
+            done |= s.commit_switch();
+        }
+        done
     }
 
     /// Ob ein Platz noch auf das Umschalten seiner Latenz wartet.
