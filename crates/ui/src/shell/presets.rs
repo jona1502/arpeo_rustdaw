@@ -169,8 +169,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
-    /// inzwischen ein anderer Effekt, passiert nichts.
+    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. NaN lässt den
+    /// Regler, wie er ist. Liegt dort inzwischen ein anderer Effekt, passiert nichts.
     pub(super) fn apply_insert_state(
         &mut self,
         state: Option<InsertState>,
@@ -182,7 +182,7 @@ impl Shell {
         if self.effect_at(key, cx).map(|(_, k)| k) != Some(kind) {
             return;
         }
-        for (index, value) in values.into_iter().enumerate() {
+        for (index, value) in values.into_iter().enumerate().filter(|(_, v)| !v.is_nan()) {
             let changed = self
                 .effects
                 .set_param_from_inspector(key, kind, index, value, cx);
