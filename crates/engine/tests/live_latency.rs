@@ -10,7 +10,7 @@ use rustdaw_engine::{
     TempoTable, demo_engine,
 };
 use rustdaw_model::{ParamDescriptor, ParamId, PointCurve};
-use switched::{KIND, LATE, LIVE, switched};
+use switched::{KIND, LATE, LEVEL, LIVE, switched};
 
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
@@ -353,4 +353,129 @@ fn the_end_of_monitoring_brings_the_compensation_back() {
     assert_in_place(&out[done..], done, base() + DENOISE, "danach");
     let s = steepest(&out[6_000..], 1);
     assert!(s < 2.0 * STEP, "Knack: {s}");
+}
+
+// Kein Knacks, auch kein leiser.
+
+/// Groesste Aenderung der Steigung je Seite. Ein Knacks steht darin weit ueber jedem Ton.
+fn bend(out: &[[f32; 2]]) -> [f32; 2] {
+    [0, 1].map(|side| {
+        let turn = |w: &[[f32; 2]]| (w[2][side] - 2.0 * w[1][side] + w[0][side]).abs();
+        out.windows(3).map(turn).fold(0.0, f32::max)
+    })
+}
+
+/// Ob `out` staerker knickt als die ruhige Strecke `calm`.
+fn clicks(calm: &[[f32; 2]], out: &[[f32; 2]]) -> bool {
+    let (calm, out) = (bend(calm), bend(out));
+    (0..2).any(|side| out[side] > 1.5 * calm[side])
+}
+
+/// 200 Hz: 240 Frames je Schwingung, Schleifen aus ganzen Schwingungen haben keine Naht.
+fn held(phase: usize) -> Vec<f32> {
+    let at = |i: usize| (std::f32::consts::TAU * ((i + phase) % 240) as f32 / 240.0).sin();
+    (0..48_000).map(|i| 0.1 * at(i)).collect()
+}
+
+/// Drei Spuren, zwei davon mit Sends (vor und hinter dem Fader) in den Bus 3, eine laeuft durch die
+/// Gruppe 4. Bus und Gruppe haben eigene Latenz, dazu eine Schleife.
+fn busy_song() -> Box<Plan> {
+    let send = |pre_fader| {
+        Some(rustdaw_engine::PlanSend {
+            target: 3,
+            level: 0.5,
+            pre_fader,
+            pan: 0.3,
+        })
+    };
+    let mut p = Plan::new(1, SR);
+    p.tempo = TempoTable::constant(1.0);
+    p.tracks = (0..5).map(|i| track(0.0, i)).collect();
+    p.tracks[0].pan = -0.6;
+    p.tracks[0].sends[0] = send(true);
+    p.tracks[1].pan = 0.4;
+    p.tracks[1].sends[0] = send(false);
+    p.tracks[2].output = Some(4);
+    p.regions = (0..3).map(|i| region(i, 0, held(50 * i))).collect();
+    p.loop_range = Some((9_600, 33_600));
+    Box::new(p)
+}
+
+#[test]
+fn the_click_detector_hears_the_smallest_click() {
+    let calm: Vec<[f32; 2]> = held(0).iter().map(|&v| [v, v]).collect();
+    assert!(!clicks(&calm, &calm));
+    // Ein Sprung um ein Prozent des Tons, ein fehlender Frame, ein Knick.
+    let mut step = calm.clone();
+    step[5_000..].iter_mut().for_each(|f| f[1] += 0.001);
+    let mut gap = calm.clone();
+    gap.remove(5_010);
+    let mut kink = calm.clone();
+    for (i, f) in kink[5_000..5_480].iter_mut().enumerate() {
+        f[0] += 0.1 * i as f32 / 480.0;
+    }
+    for (what, broken) in [("Sprung", step), ("Luecke", gap), ("Knick", kink)] {
+        assert!(clicks(&calm, &broken), "{what} nicht erkannt");
+    }
+}
+
+#[test]
+fn a_held_tone_on_every_path_survives_wild_switching() {
+    for block in [32, 64, 128, 256, 512, 1024] {
+        let more = |tx: &mut CommandSender| {
+            tx.install(InsertTarget::Plan(4), 0, switched()).unwrap();
+            tx.install(InsertTarget::Master, 0, switched()).unwrap();
+            denoise(tx, InsertTarget::Plan(3), 0);
+            // Der Effekt klingt anders als das Trockensignal, ohne "Live" am lautesten.
+            for target in [TUNE, InsertTarget::Plan(4), InsertTarget::Master] {
+                set(tx, target, 0, LEVEL, 1.25);
+            }
+        };
+        let (mut e, mut tx) = start(busy_song(), TUNE, more);
+        let (mut input, ctl) = e.take_monitor().unwrap();
+        tx.send(Command::SetLoop { on: true }).unwrap();
+        // Der Eingang laeuft mit, wie bei einer Aufnahme mit Mithoeren.
+        let tone = held(120);
+        let mut fed = 0;
+        let mut play = |e: &mut Engine, blocks: usize| {
+            let mut out = Vec::new();
+            for _ in 0..blocks {
+                let data: Vec<f32> = (0..block)
+                    .flat_map(|i| [tone[(fed + i) % 48_000]; 2])
+                    .collect();
+                fed += block;
+                input.push(&data, 2);
+                out.extend(render(e, block, block));
+            }
+            out
+        };
+        ctl.set_track(1, true);
+        // Der Eingang beginnt mitten im Ton, erst danach zaehlt es.
+        play(&mut e, 24_000 / block);
+        let calm = play(&mut e, 24_000 / block);
+        let mut out = vec![calm[calm.len() - 2], calm[calm.len() - 1]];
+        let targets = [TUNE, InsertTarget::Plan(4), InsertTarget::Master];
+        for k in 0..60usize {
+            live(&mut tx, targets[k % 3], k % 2 == 0);
+            if k % 5 == 0 {
+                live(&mut tx, targets[(k + 1) % 3], k % 4 == 0);
+            }
+            out.extend(play(&mut e, (k * k * 37 % 4_000) / block + 1));
+        }
+        // Und zum Schluss in Ruhe hin und zurueck.
+        for on in [true, false] {
+            for target in targets {
+                live(&mut tx, target, on);
+            }
+            out.extend(play(&mut e, 12_000 / block));
+        }
+        assert!(
+            !clicks(&calm, &out),
+            "Block {block}: {:?} statt {:?}",
+            bend(&out),
+            bend(&calm)
+        );
+        let stats = ctl.stats();
+        assert_eq!((stats.dropped, stats.overflow), (0, 0), "{stats:?}");
+    }
 }
