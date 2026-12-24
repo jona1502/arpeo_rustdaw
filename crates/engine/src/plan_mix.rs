@@ -101,6 +101,7 @@ use crate::engine::PARAM_RAMP_MS;
 use crate::engine::PLAN_FADE_FRAMES;
 use crate::external::ExternalInsert;
 use crate::external::{ExternalControl, ExternalNote, ExternalTransport};
+use crate::guide::GuideView;
 use crate::insert::Cables;
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
@@ -696,6 +697,11 @@ impl PlanMixer {
         done
     }
 
+    /// Laengster Weg durch die Spuren in Frames.
+    pub(crate) fn longest(&self) -> usize {
+        self.comp.longest()
+    }
+
     /// Rechnet den Latenzausgleich neu, wenn sich Plan oder Ketten geaendert haben. Liefert den
     /// laengsten Weg in die Summe in Frames und ob ein Weg nicht ganz ausgeglichen ist.
     pub(crate) fn update_latency(&mut self, plan: &Plan) -> (usize, bool) {
@@ -1201,7 +1207,16 @@ impl PlanMixer {
     /// der danach an der Reihe ist. Ein Bus ohne Signal laesst seinen Fader auf das Ziel
     /// springen, hoerbar ist das nicht. Hat seine Spur eine arbeitende Kette, laeuft der Bus
     /// trotzdem mit Stille durch, damit Fahnen ausklingen.
-    pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+    ///
+    /// `guides` sind die Leitmelodien des Stuecks. Wer mithoert, singt zu dem, was aus dem
+    /// Lautsprecher kommt, also um `heard` Frames spaeter.
+    pub(crate) fn finish(
+        &mut self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        guides: Option<GuideView>,
+        heard: usize,
+    ) {
         let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
         let Self {
             bus_l,
@@ -1441,10 +1456,14 @@ impl PlanMixer {
                 };
                 if cables.touch(i) {
                     cables.clear_taps(i, n);
-                    chain.process_wired(bl, br, &mut TrackCables { cables, track: i });
-                } else {
-                    chain.process(bl, br);
                 }
+                let sung = if mask_has(&monitored, i) { heard } else { 0 };
+                let mut wired = TrackCables {
+                    cables,
+                    track: i,
+                    guides: guides.map(|g| g.late(comp.arrival(i) + sung)),
+                };
+                chain.process_wired(bl, br, &mut wired);
                 if !is_used {
                     // Ist die Fahne lange genug verklungen, schlaeft die Kette.
                     let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR)
@@ -1731,9 +1750,14 @@ impl PlanCables {
 struct TrackCables<'a> {
     cables: &'a mut PlanCables,
     track: usize,
+    guides: Option<GuideView<'a>>,
 }
 
 impl Cables for TrackCables<'_> {
+    fn guides(&self) -> Option<GuideView<'_>> {
+        self.guides
+    }
+
     fn key(
         &self,
         slot: usize,

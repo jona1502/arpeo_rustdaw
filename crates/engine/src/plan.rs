@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::stream::StreamCell;
 
 use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
+use crate::guide::Guide;
 use crate::insert::{INSERT_SLOTS, InsertKind};
 use crate::plan_mix::PLAN_MIX_TRACKS;
 use rustdaw_model::{ParamDescriptor, PointCurve};
@@ -759,6 +760,9 @@ pub struct Plan {
     pub keys: Vec<PlanKey>,
     /// Weitere Ausgaenge von Plugins, nach Spur sortiert (sorgt [`Plan::normalize`] fuer).
     pub taps: Vec<PlanTap>,
+    /// Noten der Spuren fuer Effekte, die ihnen folgen (ADR 0075), unabhaengig von Mute und
+    /// Instrument. Nach Kennung sortiert, je Kennung einer (sorgt [`Plan::normalize`] fuer).
+    pub guides: Vec<Guide>,
 }
 
 impl Plan {
@@ -845,6 +849,11 @@ impl Plan {
             .retain(|c| c.len_samples > 0 && c.start_sample < frames);
         self.count_in.sort_by_key(|c| c.start_sample);
         self.normalize_notes();
+        for g in &mut self.guides {
+            g.steps.sort_by_key(|s| s.at);
+        }
+        self.guides.sort_by_key(|g| g.id);
+        self.guides.dedup_by_key(|g| g.id);
         self.normalize_lanes();
         self.loop_range = self.loop_range.filter(|&(start, end)| start < end);
         self.song_end = self.song_end.filter(|&end| end > 0);

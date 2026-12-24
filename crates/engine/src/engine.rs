@@ -1074,6 +1074,7 @@ impl Engine {
                 mask,
                 l: ml,
                 r: mr,
+                heard: self.latency,
             };
             self.playback.render(
                 self.playing,
@@ -1106,8 +1107,9 @@ impl Engine {
                 self.master_ramp.snap();
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
+            let keys = (&self.key_l[..], &self.key_r[..]);
             self.master_inserts
-                .process_keyed(bl, br, &self.key_l, &self.key_r);
+                .process_guided(bl, br, keys, self.playback.guides(n));
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {

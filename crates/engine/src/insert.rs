@@ -144,6 +144,7 @@ use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::guide::GuideView;
 use crate::reduction::ReductionWriter;
 use std::ops::Range;
 
@@ -1197,7 +1198,23 @@ impl InsertChain {
         key_l: &[Vec<f32>],
         key_r: &[Vec<f32>],
     ) {
-        self.process_wired(left, right, &mut TrackKeys { key_l, key_r });
+        self.process_guided(left, right, (key_l, key_r), None);
+    }
+
+    /// Wie `process_keyed`, dazu die Leitmelodien.
+    pub(crate) fn process_guided(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        (key_l, key_r): (&[Vec<f32>], &[Vec<f32>]),
+        guides: Option<GuideView>,
+    ) {
+        let mut keys = TrackKeys {
+            key_l,
+            key_r,
+            guides,
+        };
+        self.process_wired(left, right, &mut keys);
     }
 
     /// Wie `process`, Schluessel und weitere Ausgaenge der Plaetze laufen ueber `cables`.
@@ -1214,6 +1231,8 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        // Latenz der Plaetze davor.
+        let mut before = 0;
         let Self {
             slots,
             dry_l,
@@ -1227,6 +1246,8 @@ impl InsertChain {
         } = self;
         for (index, s) in slots.iter_mut().enumerate() {
             s.aim_duck();
+            let late = before;
+            before += s.latency();
             let transit = s.in_transit();
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
@@ -1262,7 +1283,7 @@ impl InsertChain {
                 }
                 // Fertig im Bypass steht der Effekt still.
                 if !s.bypass || !s.wet.is_settled() {
-                    run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                    run_fx(fx, (index, s.sidechain, late), l, r, cables, done);
                 }
                 let mut gains = [0.0f32; FADE_BLOCK];
                 for ((((l, r), (&dl, &dr)), (&wl, &wr)), gain) in l
@@ -1305,7 +1326,7 @@ impl InsertChain {
                 };
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                run_fx(fx, (index, s.sidechain, late), l, r, cables, done);
                 let mut gains = [0.0f32; FADE_BLOCK];
                 for (((l, r), (&dl, &dr)), gain) in l
                     .iter_mut()
@@ -1326,7 +1347,7 @@ impl InsertChain {
                 && !s.bypass
                 && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
             {
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                run_fx(fx, (index, s.sidechain, late), l, r, cables, done);
             }
             if let Some(p) = probed {
                 p.write_post(left, right);
@@ -1352,6 +1373,10 @@ pub(crate) trait Cables {
         sidechain: Option<usize>,
         range: Range<usize>,
     ) -> Option<(&[f32], &[f32])>;
+    /// Leitmelodien fuer die Kette (ADR 0075), `None` ohne.
+    fn guides(&self) -> Option<GuideView<'_>> {
+        None
+    }
     /// Nimmt die weiteren Ausgaenge der Instanz im Platz ab, direkt nach ihrem Stueck.
     fn take_taps(&mut self, _slot: usize, _range: Range<usize>, _fx: &mut ExternalInsert) {}
     /// Blendet sie danach mit `gains` wie den Haupt Ausgang des Platzes, ein Wert je Frame.
@@ -1362,9 +1387,14 @@ pub(crate) trait Cables {
 struct TrackKeys<'a> {
     key_l: &'a [Vec<f32>],
     key_r: &'a [Vec<f32>],
+    guides: Option<GuideView<'a>>,
 }
 
 impl Cables for TrackKeys<'_> {
+    fn guides(&self) -> Option<GuideView<'_>> {
+        self.guides
+    }
+
     fn key(
         &self,
         _slot: usize,
@@ -1382,9 +1412,10 @@ impl Cables for TrackKeys<'_> {
 /// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
 /// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
 /// hoert er auf sich selbst. Ein Plugin bekommt den Schluessel an seinen Sidechain Eingang.
+/// `late` ist die Latenz der Plaetze davor, um sie kommen die Noten einer Leitmelodie spaeter.
 fn run_fx(
     fx: &mut InsertFx,
-    (slot, sidechain): (usize, Option<usize>),
+    (slot, sidechain, late): (usize, Option<usize>, usize),
     left: &mut [f32],
     right: &mut [f32],
     cables: &mut impl Cables,
@@ -1398,6 +1429,16 @@ fn run_fx(
         (InsertFx::External(x), key) => {
             x.process(left, right, key);
             cables.take_taps(slot, range, x);
+        }
+        (InsertFx::Rack(_, x, _), _) => {
+            let guides = x.cue_source().zip(cables.guides());
+            match guides {
+                Some((source, guides)) => {
+                    let cue = guides.late(late).cue(source, offset);
+                    x.process_cued(left, right, &cue);
+                }
+                None => x.process(left, right),
+            }
         }
         _ => fx.process(left, right),
     }
