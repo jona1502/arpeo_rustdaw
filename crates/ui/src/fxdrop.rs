@@ -126,8 +126,8 @@ pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
 ///
 /// Ein Effekt aus dem Browser und ein Platz einer anderen Spur werden kopiert, mit `ctrl`
 /// wandert der Platz stattdessen in einem Schritt, samt Automation. Ein belegter Zielplatz oder ein
-/// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur auf einen Platz
-/// ordnet der Drop um, auf den Kopf der Spur selbst tut er nichts. Ein Instrument geht nur auf
+/// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur oder des Masters auf
+/// einen Platz ordnet der Drop um, auf den Kopf selbst tut er nichts. Ein Instrument geht nur auf
 /// eine MIDI Spur.
 pub fn plan_drop(
     project: &Project,
@@ -158,11 +158,8 @@ pub fn plan_drop(
     if ctrl && same_owner {
         return match (drag.source, target) {
             (
-                FxSource::Slot {
-                    owner: owner @ FxOwner::Track(_),
-                    slot: from,
-                },
-                FxTarget::Slot(_, to),
+                FxSource::Slot { owner, slot: from },
+                FxTarget::Slot(_, to) | FxTarget::MasterSlot(to),
             ) if from != to => vec![MixerEvent::MoveInsert { owner, from, to }],
             _ => Vec::new(),
         };

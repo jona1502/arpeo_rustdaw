@@ -9,6 +9,7 @@
 use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot};
 
 use crate::history::{Commands, Edit};
+use crate::mixer::master::MASTER_NAME;
 use crate::popup::effect_logic::{InsertOwner, Key};
 
 /// Eine neue Reihenfolge der Insert Plätze einer Spur oder des Masters. Reglerwerte, Fenster und Automation hängen
@@ -49,32 +50,41 @@ impl SlotOrder {
         changed.map(|(slot, _)| (self.owner, slot))
     }
 
-    /// Ordnet die Plätze der Spur um, ihre Automation zieht mit.
+    /// Ordnet die Plätze um, ihre Automation zieht mit.
     pub fn apply(&self, project: &mut Project) {
-        let InsertOwner::Track(id) = self.owner else {
-            return;
+        let (inserts, lanes) = match self.owner {
+            InsertOwner::Track(id) => {
+                let Some(track) = project.track_mut(id) else {
+                    return;
+                };
+                (&mut track.inserts, &mut track.lanes)
+            }
+            InsertOwner::Master => (&mut project.master_inserts, &mut project.master_lanes),
         };
-        let Some(track) = project.track_mut(id) else {
-            return;
-        };
-        let inserts = std::mem::take(&mut track.inserts);
-        for (slot, &old) in track.inserts.iter_mut().zip(&self.old) {
-            if let Some(effect) = inserts.get(old) {
+        let before = inserts.clone();
+        for (slot, &old) in inserts.iter_mut().zip(&self.old) {
+            if let Some(effect) = before.get(old) {
                 slot.clone_from(effect);
             }
         }
-        for lane in &mut track.lanes {
-            if let AutoTarget::Insert { track, slot, .. } = &mut lane.target
-                && *track == id
-                && let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot)))
-            {
+        for lane in lanes {
+            let slot = match (&mut lane.target, self.owner) {
+                (AutoTarget::Insert { track, slot, .. }, InsertOwner::Track(id))
+                    if *track == id =>
+                {
+                    slot
+                }
+                (AutoTarget::MasterInsert { slot, .. }, InsertOwner::Master) => slot,
+                _ => continue,
+            };
+            if let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot))) {
                 *slot = new;
             }
         }
     }
 }
 
-/// Verschiebt das Plugin einer Spur von Platz `from` nach Platz `to`, die Plätze dazwischen
+/// Verschiebt das Plugin einer Spur oder des Masters von Platz `from` nach Platz `to`, die Plätze dazwischen
 /// rücken nach. Zurücknehmen verschiebt von `to` zurück nach `from`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReorderSlotEdit {
@@ -147,16 +157,19 @@ pub fn reorder_edit(
     if from == to || to >= INSERT_SLOTS {
         return None;
     }
-    let InsertOwner::Track(id) = owner else {
-        return None;
+    let (title, slots) = match owner {
+        InsertOwner::Track(id) => {
+            let track = project.track(id)?;
+            (track.name.as_str(), &track.inserts)
+        }
+        InsertOwner::Master => (MASTER_NAME, &project.master_inserts),
     };
-    let t = project.track(id)?;
-    let Slot::Plugin { name, .. } = t.inserts.get(from)? else {
+    let Slot::Plugin { name, .. } = slots.get(from)? else {
         return None;
     };
     Some(ReorderSlotEdit {
         owner,
-        name: t.name.clone(),
+        name: title.to_owned(),
         plugin: name.clone(),
         from,
         to,
