@@ -54,12 +54,15 @@ pub(crate) fn midi_inputs(world: &World, plugin: &livi::Plugin) -> Vec<usize> {
         .collect()
 }
 
-/// Regler, deren Grenzen in Vielfachen der Abtastrate stehen. `livi` rechnet sie nicht um, das
-/// Plugin bekäme falsche Werte.
-pub(crate) fn has_rate_ports(world: &World, plugin: &livi::Plugin) -> bool {
-    plugin
-        .ports_with_type(PortType::ControlInput)
-        .any(|p| has_property(world, plugin.raw(), p.index.0, "sampleRate"))
+/// Ob `livi` alle Regler richtig bedient. Grenzen in Vielfachen der Abtastrate rechnet es nicht um,
+/// das Plugin bekäme falsche Werte, und an verkehrten Grenzen bricht es ab.
+pub(crate) fn has_sound_ports(world: &World, plugin: &livi::Plugin) -> bool {
+    plugin.ports_with_type(PortType::ControlInput).all(|p| {
+        let min = p.min_value.unwrap_or(f32::NEG_INFINITY);
+        let max = p.max_value.unwrap_or(f32::INFINITY);
+        // Auch NaN fällt hier durch.
+        min <= max && !has_property(world, plugin.raw(), p.index.0, "sampleRate")
+    })
 }
 
 /// Liest die Plugins des Bündels unter `path`. Ein Bündel ohne Plugins (etwa nur mit Presets) ist
@@ -69,7 +72,7 @@ pub fn scan_bundle(path: &Path) -> Result<Vec<PluginInfo>, String> {
     let world = open_bundle(path)?;
     let known: Vec<livi::Plugin> = world
         .iter_plugins()
-        .filter(|p| !has_rate_ports(&world, p))
+        .filter(|p| has_sound_ports(&world, p))
         .collect();
     if known.is_empty() && world.raw().plugins().iter().count() > 0 {
         return Err("braucht Funktionen von LV2, die Arpeo nicht kennt".to_owned());
@@ -94,8 +97,20 @@ fn describe(world: &World, plugin: &livi::Plugin, path: &Path) -> PluginInfo {
         (None, None) => String::new(),
         (minor, micro) => format!("{}.{}", minor.unwrap_or(0), micro.unwrap_or(0)),
     };
-    let class = raw.class().uri();
-    let class = class.as_ref().and_then(Node::as_uri).unwrap_or_default();
+    // Nicht `raw.class()`: die Klassen kennt lilv nur aus dem Bündel des Standards, das hier nicht
+    // geladen ist.
+    let types = raw.value(
+        &world
+            .raw()
+            .new_uri("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+    );
+    let is = |class: &str| {
+        let mut uris = types.iter();
+        uris.any(|t| t.as_uri().and_then(|t| t.strip_prefix(CORE)) == Some(class))
+    };
+    let class = ["InstrumentPlugin", "AnalyserPlugin"]
+        .into_iter()
+        .find(|c| is(c));
     let counts = plugin.port_counts();
     let shape = Shape {
         inputs: counts.audio_inputs,
@@ -108,7 +123,7 @@ fn describe(world: &World, plugin: &livi::Plugin, path: &Path) -> PluginInfo {
         name: plugin.name(),
         vendor: text(raw.author_name()).unwrap_or_default(),
         version,
-        features: features(class.strip_prefix(CORE).unwrap_or_default(), shape),
+        features: features(class.unwrap_or_default(), shape),
         audio_ports: None,
     }
 }

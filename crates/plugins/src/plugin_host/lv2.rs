@@ -16,7 +16,7 @@ use livi::event::{LV2AtomEventBuilder, LV2AtomSequence};
 use livi::{EmptyPortConnections, Features, FeaturesBuilder, PortIndex, PortType, World};
 
 use super::*;
-use crate::lv2::{has_property, has_rate_ports, midi_inputs, open_bundle, supports};
+use crate::lv2::{has_property, has_sound_ports, midi_inputs, open_bundle, supports};
 use crate::lv2_ui::{Link as UiLink, Pipe, Ui};
 
 /// So groß ist die Folge der Ereignisse eines Anschlusses mindestens, in Bytes.
@@ -24,7 +24,7 @@ const SEQUENCE: usize = 64 << 10;
 /// Und höchstens, falls ein Plugin Unsinn verlangt.
 const MAX_SEQUENCE: usize = 16 << 20;
 /// Größtes Ereignis aus dem Fenster des Plugins.
-const MAX_UI_EVENT: usize = 4096;
+pub(crate) const MAX_UI_EVENT: usize = 32 << 10;
 /// So oft wird das Fenster des Plugins bedient.
 const UI_PERIOD: Duration = Duration::from_millis(33);
 /// Kennung, unter der ein Zustand in seinem Text steht.
@@ -34,7 +34,6 @@ const TIME_POSITION: &str = "http://lv2plug.in/ns/ext/time#Position";
 /// Ein Anschluss mit einem Wert je Block, in beide Richtungen.
 pub(crate) struct Control {
     pub(crate) index: u32,
-    pub(crate) symbol: String,
     /// Der aktuelle Wert als Bits.
     value: AtomicU32,
 }
@@ -53,6 +52,8 @@ impl Control {
 pub(crate) struct Shared {
     /// Eingänge und Ausgänge, nach Index sortiert.
     pub(crate) controls: Vec<Control>,
+    /// Name und Index aller Anschlüsse.
+    pub(crate) symbols: Vec<(String, u32)>,
     latency: AtomicU32,
     /// Ereignisse vom Fenster an das Plugin und zurück.
     pub(crate) to_plugin: Pipe,
@@ -107,6 +108,8 @@ struct Lv2 {
     instance: Arc<Mutex<livi::Instance>>,
     shared: Arc<Shared>,
     knobs: Vec<Knob>,
+    /// Regler, die der Host führt: Bypass und Offline.
+    fixed: Vec<(PortIndex, f32)>,
     layout: Layout,
     sample_rate: f64,
     audio: Option<AudioThread<Lv2Processor>>,
@@ -145,8 +148,8 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
     let plugin = world
         .plugin_by_uri(&args.id)
         .ok_or_else(|| Reply::Error(format!("Plugin {} nicht im Bündel", args.id)))?;
-    if has_rate_ports(&world, &plugin) {
-        return Err(Reply::Unsupported("Regler in Abtastraten".into()));
+    if !has_sound_ports(&world, &plugin) {
+        return Err(Reply::Unsupported("Grenzen der Regler".into()));
     }
     let layout = read_layout(&world, &plugin)?;
     let features = FeaturesBuilder {
@@ -160,8 +163,15 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
     // `parse_args` endlich und positiv.
     let mut instance = unsafe { plugin.instantiate(features.clone(), args.sample_rate) }
         .map_err(|e| Reply::Error(format!("Instanz nicht anlegbar: {e:?}")))?;
-    if let Some(port) = designated(&plugin, &world, "freeWheeling") {
-        instance.set_control_input(PortIndex(port), f32::from(u8::from(args.offline)));
+    let fixed: Vec<(PortIndex, f32)> = [("freeWheeling", args.offline), ("enabled", true)]
+        .into_iter()
+        .filter_map(|(name, on)| {
+            let port = designated(&plugin, &world, name)?;
+            Some((PortIndex(port), f32::from(u8::from(on))))
+        })
+        .collect();
+    for &(port, value) in &fixed {
+        instance.set_control_input(port, value);
     }
     let mut controls: Vec<Control> = plugin
         .ports()
@@ -173,14 +183,15 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             }?;
             Some(Control {
                 index: u32::try_from(p.index.0).ok()?,
-                symbol: p.symbol,
                 value: AtomicU32::new(value.to_bits()),
             })
         })
         .collect();
     controls.sort_by_key(|c| c.index);
+    let symbols = plugin.ports().map(|p| (p.symbol, p.index.0 as u32));
     let shared = Arc::new(Shared {
         controls,
+        symbols: symbols.collect(),
         latency: AtomicU32::new(0),
         to_plugin: Pipe::new(),
         to_ui: Pipe::new(),
@@ -197,6 +208,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         instance: Arc::new(Mutex::new(instance)),
         shared,
         knobs,
+        fixed,
         layout,
         sample_rate: args.sample_rate,
         audio: None,
@@ -447,6 +459,10 @@ impl Instance for Lv2 {
             .map_err(failed)?;
         let mut instance = lock(&self.instance);
         instance.restore_state(&state).map_err(failed)?;
+        // Im Zustand steht auch, ob er beim Export entstand.
+        for &(port, value) in &self.fixed {
+            instance.set_control_input(port, value);
+        }
         self.read_back(&instance);
         Ok(())
     }
@@ -498,6 +514,8 @@ impl Instance for Lv2 {
             mailbox,
             sample_rate: self.sample_rate as f32,
         };
+        // Was das Plugin ohne Fenster meldete, ist alt.
+        self.shared.to_ui.clear();
         let handle = lock(&self.instance).raw().instance().handle();
         // SAFETY: Eigener Host Prozess (Vertrag von `run`). Das Fenster lebt, bis `close_gui` die
         // Oberfläche zerstört hat, die Instanz lebt bis zum Ende des Prozesses.

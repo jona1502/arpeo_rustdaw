@@ -71,8 +71,15 @@ impl FileStamp {
                 }
                 left -= 1;
                 let entry = entry?;
-                // Ohne Links zu folgen, sonst könnte der Lauf im Kreis gehen.
-                let meta = entry.metadata()?;
+                let mut meta = entry.metadata()?;
+                if meta.is_symlink() {
+                    // Eine verlinkte Datei zählt mit ihrem Inhalt. Verlinkten Ordnern folgt der
+                    // Lauf nicht, sonst ginge er womöglich im Kreis, und tote Links zählen nicht.
+                    match std::fs::metadata(entry.path()) {
+                        Ok(target) if target.is_file() => meta = target,
+                        _ => continue,
+                    }
+                }
                 if meta.is_dir() {
                     dirs.push(entry.path());
                     continue;

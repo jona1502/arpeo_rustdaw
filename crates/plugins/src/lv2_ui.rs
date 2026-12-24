@@ -20,7 +20,7 @@ use lv2_sys::{
 
 use crate::host_callbacks::Signals;
 use crate::plugin_host::Mailbox;
-use crate::plugin_host::lv2::Shared;
+use crate::plugin_host::lv2::{MAX_UI_EVENT, Shared};
 
 /// Platz in einem Rohr. Was nicht passt, fällt weg, das Plugin schickt Anzeigen laufend neu.
 const PIPE_BYTES: usize = 256 << 10;
@@ -31,8 +31,9 @@ const NO_PORT: u32 = u32::MAX;
 /// Bilder je Sekunde, die eine Oberfläche von sich aus zeichnen soll.
 const UPDATE_RATE: f32 = 30.0;
 
-/// Ereignisse zwischen Audio Thread und Fenster. Der Platz steht von Anfang an fest, und beide
-/// Seiten warten nie auf die Sperre: ist sie belegt, versucht es der nächste Durchlauf.
+/// Ereignisse zwischen Audio Thread und Fenster. Der Platz steht von Anfang an fest. Der Audio Thread
+/// wartet nie auf die Sperre: ist sie belegt, nimmt er die Ereignisse im nächsten Block, und seine
+/// eigenen (Anzeigen) fallen weg. Das Fenster wartet, eine Bitte des Nutzers darf nicht fehlen.
 pub(crate) struct Pipe(Mutex<Vec<u8>>);
 
 impl Pipe {
@@ -40,11 +41,24 @@ impl Pipe {
         Self(Mutex::new(Vec::with_capacity(PIPE_BYTES)))
     }
 
-    /// Legt ein Ereignis ab. `false`, wenn gerade kein Platz ist.
+    /// Legt ein Ereignis ab, ohne zu warten. `false`, wenn es wegfällt.
     pub(crate) fn put(&self, port: u32, kind: u32, bytes: &[u8]) -> bool {
-        let Ok(mut buffer) = self.0.try_lock() else {
-            return false;
-        };
+        let buffer = self.0.try_lock();
+        buffer.is_ok_and(|mut b| Self::push(&mut b, port, kind, bytes))
+    }
+
+    /// Dasselbe für das Fenster: wartet auf die Sperre.
+    fn send(&self, port: u32, kind: u32, bytes: &[u8]) -> bool {
+        let mut buffer = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Self::push(&mut buffer, port, kind, bytes)
+    }
+
+    /// Verwirft alles.
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn push(buffer: &mut Vec<u8>, port: u32, kind: u32, bytes: &[u8]) -> bool {
         let Ok(len) = u32::try_from(bytes.len()) else {
             return false;
         };
@@ -102,8 +116,6 @@ struct Controller {
     event_transfer: u32,
     /// Was die Oberfläche als Werte kennt, in der Reihenfolge von [`Shared::controls`].
     sent: Vec<Cell<f32>>,
-    /// Die Oberfläche hat selbst gerade eine Größe verlangt.
-    asked: Cell<bool>,
 }
 
 /// Eine offene Oberfläche.
@@ -202,7 +214,6 @@ impl Ui {
             sent,
             link,
             event_transfer,
-            asked: Cell::new(false),
         });
         let this: *const Controller = &raw const *controller;
         let support = Support::new(this, parent, instance, &controller.link);
@@ -302,10 +313,6 @@ impl Ui {
     }
 
     pub(crate) fn resized(&mut self, size: GuiSize) {
-        // Die eigene Bitte der Oberfläche käme sonst als Wunsch des Nutzers zurück.
-        if self.controller.asked.take() {
-            return;
-        }
         let (Ok(width), Ok(height)) = (c_int::try_from(size.width), c_int::try_from(size.height))
         else {
             return;
@@ -478,7 +485,10 @@ unsafe extern "C" fn write(
         let (head, body) = bytes.split_at(8);
         let word = |i: usize| u32::from_ne_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
         if let Some(body) = body.get(..word(0) as usize) {
-            link.shared.to_plugin.put(port, word(4), body);
+            let fits = body.len() <= MAX_UI_EVENT;
+            if !(fits && link.shared.to_plugin.send(port, word(4), body)) {
+                eprintln!("Ereignis der Oberfläche verworfen: {} Bytes", body.len());
+            }
         }
     }
 }
@@ -507,7 +517,6 @@ unsafe extern "C" fn wish_size(handle: *mut c_void, width: c_int, height: c_int)
     };
     match (u32::try_from(width), u32::try_from(height)) {
         (Ok(width @ 1..=16_384), Ok(height @ 1..=16_384)) => {
-            controller.asked.set(true);
             controller.link.signals.wish_size(GuiSize { width, height });
             0
         }
@@ -521,9 +530,9 @@ unsafe extern "C" fn port_index(handle: *mut c_void, symbol: *const c_char) -> u
         match controller(handle) {
             Some(c) if !symbol.is_null() => {
                 let symbol = CStr::from_ptr(symbol).to_bytes();
-                let ports = &c.link.shared.controls;
-                let found = ports.iter().find(|p| p.symbol.as_bytes() == symbol);
-                found.map_or(NO_PORT, |p| p.index)
+                let mut ports = c.link.shared.symbols.iter();
+                let found = ports.find(|(name, _)| name.as_bytes() == symbol);
+                found.map_or(NO_PORT, |(_, index)| *index)
             }
             _ => NO_PORT,
         }
