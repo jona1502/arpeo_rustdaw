@@ -19,6 +19,7 @@ use gpui::{
 use rustdaw_model::{Project, Slot, Track, TrackId};
 use rustdaw_protocol::{Event, MeterTarget};
 
+use crate::assets::FONT_FAMILY;
 use crate::chrome::state::{LevelZone, level_zone};
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
@@ -88,6 +89,8 @@ impl Render for NameTip {
             .border_1()
             .border_color(Hsla::from(t.border))
             .bg(Hsla::from(t.surface))
+            // Hinweise erben die Schrift der Oberfläche nicht.
+            .font_family(FONT_FAMILY)
             .text_size(px(FONT_CHIP))
             .text_color(Hsla::from(t.text))
             .child(self.0.clone())

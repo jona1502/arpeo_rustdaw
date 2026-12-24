@@ -74,6 +74,10 @@ pub trait Preferences {
     fn audio_log_minutes(&self) -> u32;
     /// Merkt die Länge des Audio Loggers, 0 schaltet ihn aus.
     fn set_audio_log_minutes(&self, minutes: u32);
+    /// Ob Effektfenster mit einfacher Ansicht alle Regler zeigen, ohne Angabe nein (ADR 0070).
+    fn advanced_effects(&self) -> bool;
+    /// Merkt die Ansicht der Effektfenster.
+    fn set_advanced_effects(&self, on: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -93,6 +97,7 @@ pub struct MemoryPreferences {
     overview: Cell<bool>,
     click: Cell<ClickSettings>,
     audio_log: Cell<u32>,
+    advanced_effects: Cell<bool>,
 }
 
 impl Default for MemoryPreferences {
@@ -112,6 +117,7 @@ impl Default for MemoryPreferences {
             click: Cell::new(ClickSettings::default()),
             overview: Cell::new(true),
             audio_log: Cell::new(0),
+            advanced_effects: Cell::new(false),
         }
     }
 }
@@ -221,6 +227,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_overview_strip(&self, on: bool) {
         self.overview.set(on);
+    }
+
+    fn advanced_effects(&self) -> bool {
+        self.advanced_effects.get()
+    }
+
+    fn set_advanced_effects(&self, on: bool) {
+        self.advanced_effects.set(on);
     }
 
     fn audio_log_minutes(&self) -> u32 {

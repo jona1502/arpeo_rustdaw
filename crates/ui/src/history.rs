@@ -115,7 +115,7 @@ pub struct InsertState {
     pub key: Key,
     /// Art des Effekts. Liegt dort inzwischen eine andere, gelten die Werte nicht.
     pub kind: FxKind,
-    /// Werte in der Reihenfolge der Engine.
+    /// Werte in der Reihenfolge der Engine. NaN lässt den Regler, wie er ist.
     pub values: Vec<f32>,
 }
 

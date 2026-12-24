@@ -22,6 +22,7 @@ pub mod eq_view;
 pub mod export_dialog;
 pub mod focus_guard;
 pub mod fx_chains;
+pub mod fx_look;
 pub mod fx_params;
 pub mod fx_presets;
 pub mod fx_values;
@@ -66,6 +67,7 @@ pub mod theme;
 pub mod timeline;
 pub mod transients;
 pub mod transport;
+pub mod tune;
 pub mod widgets;
 
 use std::rc::Rc;
