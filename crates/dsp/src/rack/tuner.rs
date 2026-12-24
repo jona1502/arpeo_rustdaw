@@ -64,15 +64,15 @@ pub(super) const NOTES: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
 ];
 const SCALES: &[&str] = &[
-    "Chromatisch",
-    "Dur",
-    "Moll",
-    "Dur Pentatonik",
-    "Harmonisch Moll",
-    "Moll Pentatonik",
+    "Chromatic",
+    "Major",
+    "Minor",
+    "Major Pentatonic",
+    "Harmonic Minor",
+    "Minor Pentatonic",
     "Blues",
-    "Dorisch",
-    "Mixolydisch",
+    "Dorian",
+    "Mixolydian",
     "Eigene",
 ];
 /// Halbtoene je Tonleiter als Bits ab dem Grundton, "Eigene" steht in den Schaltern.

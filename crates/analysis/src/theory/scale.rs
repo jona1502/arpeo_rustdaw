@@ -85,28 +85,28 @@ impl ScaleKind {
 
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Major => "Dur",
-            Self::NaturalMinor => "Moll natürlich",
-            Self::HarmonicMinor => "Moll harmonisch",
-            Self::MelodicMinor => "Moll melodisch",
-            Self::Dorian => "Dorisch",
-            Self::Phrygian => "Phrygisch",
-            Self::Lydian => "Lydisch",
-            Self::Mixolydian => "Mixolydisch",
-            Self::Locrian => "Lokrisch",
-            Self::MajorPentatonic => "Pentatonik Dur",
-            Self::MinorPentatonic => "Pentatonik Moll",
+            Self::Major => "Major",
+            Self::NaturalMinor => "Natural Minor",
+            Self::HarmonicMinor => "Harmonic Minor",
+            Self::MelodicMinor => "Melodic Minor",
+            Self::Dorian => "Dorian",
+            Self::Phrygian => "Phrygian",
+            Self::Lydian => "Lydian",
+            Self::Mixolydian => "Mixolydian",
+            Self::Locrian => "Locrian",
+            Self::MajorPentatonic => "Major Pentatonic",
+            Self::MinorPentatonic => "Minor Pentatonic",
             Self::Blues => "Blues",
-            Self::MajorBlues => "Blues Dur",
-            Self::WholeTone => "Ganzton",
-            Self::DiminishedWholeHalf => "Halbton Ganzton vermindert (Ganzton zuerst)",
-            Self::DiminishedHalfWhole => "Halbton Ganzton vermindert (Halbton zuerst)",
-            Self::PhrygianDominant => "Phrygisch Dominant",
-            Self::HarmonicMajor => "Dur harmonisch",
-            Self::LydianDominant => "Lydisch Dominant",
-            Self::Altered => "Alteriert",
-            Self::HungarianMinor => "Ungarisch Moll",
-            Self::Chromatic => "Chromatisch",
+            Self::MajorBlues => "Major Blues",
+            Self::WholeTone => "Whole Tone",
+            Self::DiminishedWholeHalf => "Diminished (Whole Half)",
+            Self::DiminishedHalfWhole => "Diminished (Half Whole)",
+            Self::PhrygianDominant => "Phrygian Dominant",
+            Self::HarmonicMajor => "Harmonic Major",
+            Self::LydianDominant => "Lydian Dominant",
+            Self::Altered => "Altered",
+            Self::HungarianMinor => "Hungarian Minor",
+            Self::Chromatic => "Chromatic",
         }
     }
 
@@ -209,7 +209,7 @@ impl Scale {
         matches!(major % 12, 5 | 10 | 3 | 8 | 1)
     }
 
-    /// Name wie "C Dur" oder "A Moll natürlich".
+    /// Name wie "C Major" oder "A Natural Minor".
     pub fn name(self) -> String {
         format!(
             "{} {}",

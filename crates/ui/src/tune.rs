@@ -55,11 +55,11 @@ pub fn stays_put(kind: FxKind, index: usize) -> bool {
             .is_some_and(|p| [LIVE, SOURCE].contains(&p.name))
 }
 
-/// Name einer Tonart, etwa "A Moll".
+/// Name einer Tonart, etwa "A Minor".
 pub fn key_name(tonic: u8, mode: KeyMode) -> String {
     let mode = match mode {
-        KeyMode::Major => "Dur",
-        KeyMode::Minor => "Moll",
+        KeyMode::Major => "Major",
+        KeyMode::Minor => "Minor",
     };
     format!("{} {mode}", NOTE_NAMES[usize::from(tonic % 12)])
 }
@@ -76,8 +76,8 @@ pub fn note_name(note: i32) -> String {
 /// Eintrag der Tonleiter, bei dem die Schalter der Noten gelten.
 const OWN: &str = "Eigene";
 
-/// Die Tonleiter zu einer Beschriftung, die Reihenfolge der Wörter ist egal ("Moll harmonisch"
-/// wie "Harmonisch Moll"). `None` bei einem unbekannten Namen.
+/// Die Tonleiter zu einer Beschriftung, die Reihenfolge der Wörter ist egal ("Minor Harmonic"
+/// wie "Harmonic Minor"). `None` bei einem unbekannten Namen.
 fn scale_kind(label: &str) -> Option<ScaleKind> {
     let words = |text: &str| {
         let mut words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
@@ -85,10 +85,8 @@ fn scale_kind(label: &str) -> Option<ScaleKind> {
         words
     };
     let label = words(label);
-    match label.as_slice() {
-        [one] if one == "moll" => return Some(ScaleKind::NaturalMinor),
-        [one] if one == "pentatonisch" => return Some(ScaleKind::MajorPentatonic),
-        _ => {}
+    if label == ["minor"] {
+        return Some(ScaleKind::NaturalMinor);
     }
     ScaleKind::ALL
         .into_iter()
@@ -615,7 +613,7 @@ mod tests {
             choice("Grundton", &NOTE_NAMES, &STEPS, 0),
             choice(
                 "Tonleiter",
-                &["Chromatisch", "Dur", "Moll", "Harmonisch Moll", "Eigene"],
+                &["Chromatic", "Major", "Minor", "Harmonic Minor", "Eigene"],
                 &[0.0, 1.0, 2.0, 3.0, 4.0],
                 0,
             ),
@@ -668,7 +666,7 @@ mod tests {
         v[0] = 9.0;
         assert_eq!(map.shown(0, true, &v), Err("Auto (Erweitert)"));
         assert_eq!(map.shown(0, false, &v), Err("A"));
-        assert_eq!(map.shown(1, true, &v), Err("Chromatisch"));
+        assert_eq!(map.shown(1, true, &v), Err("Chromatic"));
         v[6] = 1.0;
         assert_eq!(map.shown(0, true, &v), Ok(9));
         assert_eq!(map.shown(1, true, &v), Ok(0));
@@ -684,7 +682,7 @@ mod tests {
         v[6] = 0.0;
         assert!(!map.own_notes(&v), "Auto");
         (v[1], v[6]) = (1.0, 1.0);
-        assert!(!map.own_notes(&v), "Dur");
+        assert!(!map.own_notes(&v), "Major");
     }
 
     #[test]
@@ -699,15 +697,15 @@ mod tests {
     #[test]
     fn every_scale_of_the_effect_is_known() {
         for (label, bits) in [
-            ("Chromatisch", ALL_NOTES),
-            ("Dur", C_MAJOR),
-            ("Moll", 0b0101_1010_1101),
-            ("Harmonisch Moll", 0b1001_1010_1101),
-            ("Dur Pentatonik", 0b0010_1001_0101),
-            ("Moll Pentatonik", 0b0100_1010_1001),
+            ("Chromatic", ALL_NOTES),
+            ("Major", C_MAJOR),
+            ("Minor", 0b0101_1010_1101),
+            ("Harmonic Minor", 0b1001_1010_1101),
+            ("Major Pentatonic", 0b0010_1001_0101),
+            ("Minor Pentatonic", 0b0100_1010_1001),
             ("Blues", 0b0100_1110_1001),
-            ("Dorisch", 0b0110_1010_1101),
-            ("Mixolydisch", 0b0110_1011_0101),
+            ("Dorian", 0b0110_1010_1101),
+            ("Mixolydian", 0b0110_1011_0101),
         ] {
             let kind = scale_kind(label).unwrap_or_else(|| panic!("{label}"));
             assert_eq!(scale_bits(kind, 0), bits, "{label}");
@@ -870,7 +868,7 @@ mod tests {
         live.clear();
         let d = live.detected().unwrap();
         assert_eq!((d.tonic, d.mode, d.percent), (9, KeyMode::Minor, 82));
-        assert_eq!(key_name(d.tonic, d.mode), "A Moll");
+        assert_eq!(key_name(d.tonic, d.mode), "A Minor");
     }
 
     #[test]
@@ -912,10 +910,10 @@ mod tests {
 
     #[test]
     fn scale_names_match_in_any_order_of_words() {
-        assert_eq!(scale_kind("Harmonisch Moll"), scale_kind("Moll harmonisch"));
-        assert_eq!(scale_kind("Moll"), Some(ScaleKind::NaturalMinor));
+        assert_eq!(scale_kind("Harmonic Minor"), scale_kind("Minor Harmonic"));
+        assert_eq!(scale_kind("Minor"), Some(ScaleKind::NaturalMinor));
         assert_eq!(
-            scale_kind("Pentatonik Moll"),
+            scale_kind("Minor Pentatonic"),
             Some(ScaleKind::MinorPentatonic)
         );
         assert_eq!(scale_kind("Etwas anderes"), None);

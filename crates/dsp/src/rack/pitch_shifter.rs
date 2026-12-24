@@ -962,7 +962,7 @@ mod tests {
             let (l, _) = run(&mut fx, &x);
             let level = |x: &[f32], n| level_at(&x[19_200..], SR, note_hz(n));
             let each = notes.map(|n| db(level(&l, n + 4.0) / level(&x, n)));
-            println!("Dur ab {lowest}: {each:.1?} dB");
+            println!("Major ab {lowest}: {each:.1?} dB");
         }
         for (low, gap) in [
             (40.0, 7.0),
@@ -1085,7 +1085,7 @@ mod tests {
 
     #[test]
     fn a_major_chord_keeps_the_level_of_every_note() {
-        check_levels("Dur C4", &[60.0, 64.0, 67.0, 72.0], 4, &SHIFTS);
+        check_levels("Major C4", &[60.0, 64.0, 67.0, 72.0], 4, &SHIFTS);
     }
 
     #[test]
@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn a_low_major_chord_keeps_the_level_of_every_note() {
-        check_levels("Dur C3", &[48.0, 52.0, 55.0], 4, &SHIFTS);
+        check_levels("Major C3", &[48.0, 52.0, 55.0], 4, &SHIFTS);
     }
 
     #[test]
