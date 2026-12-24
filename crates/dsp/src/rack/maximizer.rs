@@ -1,4 +1,381 @@
-//! Platzhalter.
+//! Lautheit mit fester Obergrenze.
+//!
+//! Die Schwelle bestimmt, wie weit das Signal angehoben wird: alles, was an ihr liegt, landet an
+//! der Obergrenze, alles darueber wird abgesenkt.
+//!
+//! Verfahren: Der Eingang wird auf die Schwelle bezogen. Ein Interpolationsfilter schaetzt drei
+//! Zwischenwerte je Sample (vierfache Rate) und findet so auch Spitzen, die erst der Wandler
+//! zwischen den Samples erzeugt. Aus der groessten Spitze beider Kanaele folgt die noetige
+//! Absenkung. Ein gleitendes Minimum ueber die Vorausschau, die Rueckstellung und ein gleitender
+//! Mittelwert machen daraus einen weichen Verlauf, der fertig ist, bevor die Spitze den Ausgang
+//! erreicht. Zuletzt begrenzt eine harte Klemme jedes Sample auf die Obergrenze, sie trifft nur
+//! Rundungsfehler.
+//!
+//! Automatik: Neben der schnellen Rueckstellung laeuft ein traeger Mittelwert der noetigen
+//! Absenkung mit. Nach einer einzelnen Spitze kehrt der Pegel schnell zurueck, bei dauernder
+//! Absenkung nur bis zu diesem Mittelwert, das Pumpen bleibt klein.
+//!
+//! Genauigkeit: Samples ueberschreiten die Obergrenze nie. Zwischen den Werten der vierfachen
+//! Rate schaetzt eine Parabel den Scheitel, dazu kommt eine Reserve von 0,1 dB. Mit 16 facher
+//! Rate gemessen bleibt Material bis 19 kHz unter der Obergrenze, nur weisses Rauschen bis zur
+//! halben Abtastrate liegt gut 0,1 dB darueber (Test: Toleranz 0,2 dB).
+//!
+//! Dither: Dreieckfoermiges Rauschen vor dem Runden auf 16 oder 24 Bit. Bei Stille schweigt es
+//! nach 100 ms, damit die Spur einschlafen kann.
+
+use super::{Param, RackEffect, Unit};
+use crate::effect::{Effect, prefaulted_line};
+use crate::sanitize::sanitize;
+use crate::smooth::{Ramp, coef, ramp_len};
+use std::collections::VecDeque;
+use std::f64::consts::PI;
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 5] = [
+    Param::linear("Schwelle", (-24.0, 0.0), -3.0, Unit::Db),
+    Param::linear("Obergrenze", (-12.0, 0.0), -1.0, Unit::Db),
+    Param::log("Release", (1.0, 1_000.0), 80.0, Unit::Ms),
+    Param::toggle("Automatik", true),
+    Param::choice("Dither", &["Aus", "16 Bit", "24 Bit"], 0),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+const LOOKAHEAD_SECS: f32 = 0.003;
+/// Laenge des Interpolationsfilters je Zwischenwert und seine Verzoegerung.
+const TAPS: usize = 48;
+const HALF: usize = TAPS / 2;
+/// Zwischenwerte je Sample.
+const PHASES: usize = 3;
+/// Ziel der Absenkung, 0,1 dB unter der Obergrenze.
+const TARGET: f32 = 0.988_553;
+/// So viel traeger als die Rueckstellung ist der Mittelwert der Automatik, hoechstens 3 s.
+const SLOW_RATIO: f32 = 8.0;
+const INPUT_LIMIT: f32 = 1_000.0;
+const SEED: u32 = 0x9E37_79B9;
+
+/// Koeffizienten der Zwischenwerte bei 1/4, 2/4 und 3/4, Sinc mit Hann Fenster.
+fn interpolators() -> [[f32; TAPS]; PHASES] {
+    let mut table = [[0.0; TAPS]; PHASES];
+    for (p, row) in table.iter_mut().enumerate() {
+        let centre = (HALF - 1) as f64 + (p + 1) as f64 / (PHASES + 1) as f64;
+        let mut taps = [0.0f64; TAPS];
+        for (i, v) in taps.iter_mut().enumerate() {
+            let x = i as f64 - centre;
+            let window = (PI * x / (TAPS as f64 + 1.0)).cos().powi(2);
+            *v = (PI * x).sin() / (PI * x) * window;
+        }
+        let sum: f64 = taps.iter().sum();
+        for (out, v) in row.iter_mut().zip(taps) {
+            *out = (v / sum) as f32;
+        }
+    }
+    table
+}
+
+/// Spitzenmesser eines Kanals. Der Verlauf steht doppelt, damit jedes Fenster am Stueck liegt.
+struct TruePeak {
+    history: [f32; TAPS * 2],
+    pos: usize,
+    /// Letzter Zwischenwert vor dem aktuellen Sample.
+    before: f32,
+}
+
+/// Scheitel der Parabel durch drei Werte, wenn der mittlere der groesste ist, sonst sein Betrag.
+fn vertex(a: f32, b: f32, c: f32) -> f32 {
+    let top = b.abs();
+    let (a, c) = (a * b.signum(), c * b.signum());
+    let bend = 2.0 * top - a - c;
+    if top >= a && top >= c && bend > 1e-9 {
+        top + (a - c) * (a - c) / (8.0 * bend)
+    } else {
+        top
+    }
+}
+
+impl TruePeak {
+    fn new() -> Self {
+        Self {
+            history: [0.0; TAPS * 2],
+            pos: 0,
+            before: 0.0,
+        }
+    }
+
+    /// Groesster Betrag vom Sample vor [`HALF`] Schritten bis zum naechsten, beide eingeschlossen.
+    fn push(&mut self, x: f32, table: &[[f32; TAPS]; PHASES]) -> f32 {
+        for i in [self.pos, self.pos + TAPS] {
+            if let Some(slot) = self.history.get_mut(i) {
+                *slot = x;
+            }
+        }
+        self.pos = (self.pos + 1) % TAPS;
+        let window = self.history.get(self.pos..).unwrap_or(&[]);
+        let mut between = [0.0; PHASES];
+        for (v, row) in between.iter_mut().zip(table) {
+            // Vier Teilsummen, das rechnet der Compiler parallel.
+            let mut sums = [0.0f32; 4];
+            for (a, b) in window.as_chunks::<4>().0.iter().zip(row.as_chunks::<4>().0) {
+                for ((s, x), y) in sums.iter_mut().zip(a).zip(b) {
+                    *s += x * y;
+                }
+            }
+            *v = sums.iter().sum();
+        }
+        let sample = |i: usize| window.get(i).copied().unwrap_or(0.0);
+        let [first, second, third] = between;
+        let line = [
+            self.before,
+            sample(HALF - 1),
+            first,
+            second,
+            third,
+            sample(HALF),
+        ];
+        self.before = third;
+        line.array_windows()
+            .map(|[a, b, c]| vertex(*a, *b, *c))
+            .fold(sample(HALF).abs(), f32::max)
+    }
+}
+
+/// Maximizer.
+pub struct Maximizer {
+    values: [f32; PARAMS.len()],
+    sample_rate: f32,
+    max_sample_rate: f32,
+    primed: bool,
+    table: [[f32; TAPS]; PHASES],
+    peaks: [TruePeak; 2],
+    /// Kehrwert der Schwelle und Obergrenze, linear.
+    drive: Ramp,
+    ceiling: Ramp,
+    /// Laenge des Mittelwerts in Samples.
+    window: usize,
+    lines: [Vec<f32>; 2],
+    write: usize,
+    /// Kandidaten des gleitenden Minimums: Wert und Position.
+    minima: VecDeque<(f32, u64)>,
+    counter: u64,
+    held: f32,
+    slow: f32,
+    average: Vec<f32>,
+    average_pos: usize,
+    average_sum: f64,
+    release: f32,
+    slow_release: f32,
+    rng: u32,
+    /// Samples in Folge mit Stille am Ausgang.
+    quiet: u32,
+}
+
+impl Maximizer {
+    /// Baut den Effekt und legt alle Puffer fuer `sample_rate` an.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(8_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        let window = Self::window_len(sr);
+        let mut fx = Self {
+            values: PARAMS.map(|p| p.default),
+            sample_rate: sr,
+            max_sample_rate: sr,
+            primed: false,
+            table: interpolators(),
+            peaks: [0, 1].map(|_| TruePeak::new()),
+            drive: Ramp::new(1.0, 1),
+            ceiling: Ramp::new(1.0, 1),
+            window,
+            lines: [0, 1].map(|_| prefaulted_line(window + HALF + 1)),
+            write: 0,
+            minima: VecDeque::with_capacity(window + 4),
+            counter: 0,
+            held: 1.0,
+            slow: 1.0,
+            average: vec![1.0; window],
+            average_pos: 0,
+            average_sum: window as f64,
+            release: 1.0,
+            slow_release: 1.0,
+            rng: SEED,
+            quiet: 0,
+        };
+        fx.set_sample_rate(sr);
+        fx
+    }
+
+    fn window_len(sr: f32) -> usize {
+        ((LOOKAHEAD_SECS * sr).round() as usize).max(1)
+    }
+
+    fn apply(&mut self) {
+        let [threshold, ceiling, release, ..] = self.values;
+        self.drive.set_target(10.0f32.powf(-threshold / 20.0));
+        self.ceiling.set_target(10.0f32.powf(ceiling / 20.0));
+        let release = release * 0.001;
+        self.release = coef(release, self.sample_rate);
+        self.slow_release = coef((release * SLOW_RATIO).min(3.0), self.sample_rate);
+        if !self.primed {
+            self.drive.snap();
+            self.ceiling.snap();
+        }
+    }
+
+    /// Verstaerkung fuer das Sample, das gerade am Ausgang ankommt.
+    fn next_gain(&mut self, peak: f32) -> f32 {
+        let need = if peak > TARGET { TARGET / peak } else { 1.0 };
+        while self.minima.back().is_some_and(|(v, _)| *v >= need) {
+            self.minima.pop_back();
+        }
+        // Zwei Samples laenger als der Mittelwert, damit die Nachbarn der Spitze gedeckt sind.
+        // Es bleiben hoechstens `window + 2` Eintraege, der Platz dafuer steht seit dem Bau.
+        while let Some((_, at)) = self.minima.front()
+            && at + self.window as u64 + 2 <= self.counter
+        {
+            self.minima.pop_front();
+        }
+        self.minima.push_back((need, self.counter));
+        self.counter = self.counter.wrapping_add(1);
+        let min = self.minima.front().map_or(1.0, |(v, _)| *v);
+
+        self.slow += (min - self.slow) * self.slow_release;
+        let goal = if self.values[3] > 0.5 {
+            self.slow.max(self.held)
+        } else {
+            1.0
+        };
+        self.held = min.min(self.held + (goal - self.held) * self.release);
+
+        if let Some(slot) = self.average.get_mut(self.average_pos) {
+            self.average_sum += f64::from(self.held) - f64::from(*slot);
+            *slot = self.held;
+        }
+        self.average_pos += 1;
+        if self.average_pos >= self.window {
+            self.average_pos = 0;
+        }
+        ((self.average_sum / self.window as f64) as f32).clamp(0.0, 1.0)
+    }
+
+    /// Gleichverteilter Zufallswert von 0 bis 1 (xorshift).
+    fn random(&mut self) -> f64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        f64::from(x) / f64::from(u32::MAX)
+    }
+
+    /// Rundet auf `steps` Stufen je Einheit, mit Dither und nie ueber `ceiling`.
+    fn round(&mut self, x: f32, steps: f64, ceiling: f32) -> f32 {
+        let noise = self.random() - self.random();
+        let top = (f64::from(ceiling) * steps).floor();
+        ((f64::from(x) * steps + noise).round().clamp(-top, top) / steps) as f32
+    }
+}
+
+impl Effect for Maximizer {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.drive.snap();
+        self.ceiling.snap();
+        self.peaks = [0, 1].map(|_| TruePeak::new());
+        self.lines.iter_mut().for_each(|l| l.fill(0.0));
+        self.write = 0;
+        self.minima.clear();
+        self.counter = 0;
+        (self.held, self.slow) = (1.0, 1.0);
+        self.average.fill(1.0);
+        self.average_pos = 0;
+        self.average_sum = self.window as f64;
+        self.rng = SEED;
+        self.quiet = 0;
+    }
+
+    /// Hoechstens die Rate vom Bau, denn dafuer reichen die Puffer.
+    fn set_sample_rate(&mut self, sr: f32) {
+        if !(sr.is_finite() && sr >= 8_000.0) {
+            return;
+        }
+        self.sample_rate = sr.min(self.max_sample_rate);
+        self.window = Self::window_len(self.sample_rate).min(self.average.len());
+        let len = ramp_len(GLIDE_SECS, self.sample_rate);
+        self.drive = Ramp::new(1.0, len);
+        self.ceiling = Ramp::new(1.0, len);
+        self.primed = false;
+        self.apply();
+        self.reset();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let steps = match self.values[4] as u32 {
+            1 => Some(32_768.0),
+            2 => Some(8_388_608.0),
+            _ => None,
+        };
+        let hold = (self.sample_rate * 0.1) as u32;
+        let len = self.latency_samples() + 1;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let drive = self.drive.tick();
+            let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT) * drive);
+            let mut peak = 0.0f32;
+            for (p, x) in self.peaks.iter_mut().zip(input) {
+                peak = peak.max(p.push(x, &self.table));
+            }
+            let gain = self.next_gain(peak);
+            for (line, x) in self.lines.iter_mut().zip(input) {
+                if let Some(slot) = line.get_mut(self.write) {
+                    *slot = x;
+                }
+            }
+            // Das naechste Feld im Ring ist das aelteste.
+            self.write += 1;
+            if self.write >= len {
+                self.write = 0;
+            }
+            let ceiling = self.ceiling.tick();
+            let mut out = [0.0; 2];
+            for (o, line) in out.iter_mut().zip(&self.lines) {
+                let x = line.get(self.write).copied().unwrap_or(0.0);
+                *o = sanitize((x * gain * ceiling).clamp(-ceiling, ceiling));
+            }
+            if let Some(steps) = steps {
+                self.quiet = if out == [0.0; 2] {
+                    self.quiet.saturating_add(1)
+                } else {
+                    0
+                };
+                if self.quiet < hold {
+                    out = out.map(|x| self.round(x, steps, ceiling));
+                }
+            }
+            [*l, *r] = out;
+        }
+    }
+}
+
+impl RackEffect for Maximizer {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.window + HALF
+    }
+}
 
 #[cfg(test)]
 mod tests {
