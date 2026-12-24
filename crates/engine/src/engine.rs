@@ -41,7 +41,7 @@ const STEP_NOTE: u8 = 60;
 /// Obergrenze des Master Begrenzers in dBFS.
 const LIMITER_CEILING_DB: f32 = -0.3;
 /// Vorausschau des Master Begrenzers in Millisekunden, zugleich seine Latenz.
-const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Frames, die `render` auf einmal durch den Begrenzer schickt.
 const LIMITER_BLOCK: usize = 256;
 
@@ -1638,7 +1638,7 @@ mod tests {
 
     #[test]
     fn render_matches_golden_hash() {
-        const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
+        const GOLDEN: u64 = 0xdd6d_1767_6e0b_c01d;
         let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];

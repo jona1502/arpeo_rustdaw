@@ -14,7 +14,7 @@
 
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
-use crate::smooth::{Smoothed, clamp_finite, coef};
+use crate::smooth::{Smoothed, Switched, clamp_finite, coef, ramp_len};
 use std::f32::consts::{PI, TAU};
 
 /// Groesste Stufenzahl.
@@ -27,6 +27,8 @@ const SWING_OCTAVES: f32 = 2.0;
 const MAX_FEEDBACK: f32 = 0.95;
 /// Zeitkonstante der Parameterglaettung in Sekunden.
 const SMOOTH_SECS: f32 = 0.02;
+/// Dauer jeder Blende beim Wechsel eines Wahlwerts in Sekunden.
+const SWITCH_SECS: f32 = 0.008;
 const MIN_SR: f32 = 8_000.0;
 
 /// Zustand eines Kanals: Speicher jeder Stufe und letzte Rueckkopplung.
@@ -63,7 +65,7 @@ pub struct Phaser {
     smooth_k: f32,
     primed: bool,
     phase: f32,
-    stages: usize,
+    stages: Switched<usize>,
     left: Channel,
     right: Channel,
     rate: Smoothed,
@@ -84,7 +86,7 @@ impl Phaser {
             smooth_k: 0.0,
             primed: false,
             phase: 0.0,
-            stages: 4,
+            stages: Switched::new(STAGE_CHOICES[0], 1),
             left: Channel::CLEAR,
             right: Channel::CLEAR,
             rate: Smoothed::new(0.4),
@@ -132,17 +134,18 @@ impl Phaser {
     /// Zahl der Stufen. Es gelten 4, 6, 8 und 12, andere Werte werden auf die
     /// naechste kleinere Auswahl gerundet (mindestens 4).
     pub fn set_stages(&mut self, stages: usize) {
-        self.stages = STAGE_CHOICES
+        let stages = STAGE_CHOICES
             .iter()
             .rev()
             .copied()
             .find(|&s| s <= stages)
             .unwrap_or(STAGE_CHOICES[0]);
+        self.stages.set(stages, !self.primed);
     }
 
     /// Aktuelle Zahl der Stufen.
     pub fn stages(&self) -> usize {
-        self.stages
+        self.stages.wanted()
     }
 
     fn snap_all(&mut self) {
@@ -152,6 +155,7 @@ impl Phaser {
         self.feedback.snap();
         self.mix.snap();
         self.offset.snap();
+        self.stages.snap();
     }
 }
 
@@ -173,11 +177,11 @@ impl Effect for Phaser {
     fn set_sample_rate(&mut self, sr: f32) {
         self.sample_rate = clamp_finite(self.sample_rate, sr, MIN_SR, self.max_sample_rate);
         self.smooth_k = coef(SMOOTH_SECS, self.sample_rate);
+        self.stages.set_len(ramp_len(SWITCH_SECS, self.sample_rate));
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
-        let stages = self.stages;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
             let in_r = sanitize(*r);
@@ -186,7 +190,9 @@ impl Effect for Phaser {
             let depth = self.depth.next(k);
             let center = self.center.next(k);
             let fb = self.feedback.next(k);
-            let mix = self.mix.next(k);
+            let (share, _) = self.stages.tick();
+            let stages = self.stages.get();
+            let mix = self.mix.next(k) * share;
             let offset = self.offset.next(k) * 0.5;
 
             let lfo_l = (self.phase * TAU).sin();

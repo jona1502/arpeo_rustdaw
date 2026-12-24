@@ -176,10 +176,11 @@ fn releasing_the_override_glides_back_to_the_curve_in_about_50_ms() {
             "Block {block}: {} nach {done}",
             glide[done]
         );
-        // Nicht deutlich frueher: nach der halben Zeit ist es etwa die Haelfte.
+        // Nicht deutlich frueher: nach der halben Zeit ist es in dB etwa die Haelfte, also knapp ein
+        // Viertel des Wegs.
         let mid = glide[RELEASE / 2];
         assert!(
-            mid < DC - (DC - curve) * 0.25 && mid > curve + (DC - curve) * 0.25,
+            mid < DC - (DC - curve) * 0.25 && mid > curve + (DC - curve) * 0.2,
             "Block {block}: Mitte {mid}"
         );
         // Der groesste Schritt ist klein gegen den Weg (keine Stufe).

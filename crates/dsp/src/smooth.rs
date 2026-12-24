@@ -120,6 +120,80 @@ impl Ramp {
     }
 }
 
+/// Ein Wahlwert, der nur bei ausgeblendetem Effekt wechselt, damit der Wechsel nicht knackt.
+///
+/// Der Aufrufer mischt den Effekt mit dem Anteil aus [`Switched::tick`] zum trockenen Signal und
+/// rechnet mit [`Switched::get`]. Ein Wechsel blendet aus, tauscht den Wert und blendet ein, je
+/// `len` Samples.
+#[derive(Clone, Copy, Debug)]
+pub struct Switched<T> {
+    now: T,
+    wanted: T,
+    gain: Ramp,
+}
+
+impl<T: Copy + PartialEq> Switched<T> {
+    /// Startet ruhend auf `value`.
+    pub fn new(value: T, len: u32) -> Self {
+        Self {
+            now: value,
+            wanted: value,
+            gain: Ramp::new(1.0, len),
+        }
+    }
+
+    /// Waehlt einen Wert. Mit `jump` gilt er sofort.
+    pub fn set(&mut self, value: T, jump: bool) {
+        self.wanted = value;
+        if jump {
+            self.snap();
+        }
+    }
+
+    /// Uebernimmt den gewaehlten Wert ohne Blende.
+    pub fn snap(&mut self) {
+        self.now = self.wanted;
+        self.gain.set_target(1.0);
+        self.gain.snap();
+    }
+
+    /// Dauer einer Blende in Samples, ab dem naechsten Wechsel.
+    pub fn set_len(&mut self, len: u32) {
+        self.gain.len = len.max(1);
+    }
+
+    /// Der Wert, mit dem gerade gerechnet wird.
+    pub fn get(&self) -> T {
+        self.now
+    }
+
+    /// Der gewaehlte Wert, auch wenn er noch nicht gilt.
+    pub fn wanted(&self) -> T {
+        self.wanted
+    }
+
+    /// Ein Sample weiter: Anteil des Effekts und ob der Wert gerade gewechselt hat.
+    pub fn tick(&mut self) -> (f32, bool) {
+        let mut changed = false;
+        if self.now != self.wanted {
+            self.gain.set_target(0.0);
+            if self.gain.is_settled() {
+                self.now = self.wanted;
+                changed = true;
+            }
+        }
+        if self.now == self.wanted {
+            self.gain.set_target(1.0);
+        }
+        if self.gain.is_settled() {
+            return (self.gain.get(), changed);
+        }
+        let g = self.gain.tick();
+        // Weich an beiden Enden.
+        (g * g * (3.0 - 2.0 * g), changed)
+    }
+}
+
 /// Laenge einer Rampe von `seconds` bei der Abtastrate `sr` in Samples, mindestens 1.
 /// Nicht endliche Eingaben ergeben 1.
 pub fn ramp_len(seconds: f32, sr: f32) -> u32 {

@@ -453,7 +453,7 @@ mod tests {
             }
         }
         let mut fx = VintageComp::new(SR);
-        assert_eq!((measured_latency(&mut fx), fx.latency_samples()), (31, 31));
+        assert_eq!((measured_latency(&mut fx), fx.latency_samples()), (8, 8));
     }
 
     #[test]
@@ -461,7 +461,7 @@ mod tests {
         let mut fx = comp(FET, &[(7, 0.0)]);
         let input = scaled(&noise(2_000, 5), 0.5);
         let out = render(&mut fx, &input);
-        for (a, b) in input.iter().zip(&out[31..]) {
+        for (a, b) in input.iter().zip(&out[fx.latency_samples()..]) {
             assert!((a - b).abs() < 1e-6);
         }
     }

@@ -26,5 +26,6 @@ Status: angenommen. Berührt weder `model` noch `protocol`. Ändert den Vertrag 
 * Clips derselben Spur liegen beim Mithören mit "Live" um den fehlenden Ausgleich vor den anderen Spuren. Ohne langsame Effekte im Projekt ist das 0.
 * Beim Umschalten verschiebt sich der hörbare Ton des ganzen Songs um die 20 ms, wenn `Tune` auf dem längsten Weg liegt, überblendet in 10 ms. Die Spuren bleiben zueinander und zur Position richtig. In der Blende klingen beide Stellen zugleich, je nach Ton kurz leiser oder hohler, aber ohne Knacks.
 * Die Stimme ist beim Einschalten von "Live" rund 20 ms lang unkorrigiert, beim Ausschalten rund 40 ms.
+* Auch beim Einsetzen und Entfernen eines Effekts mit Latenz klingen 10 ms lang zwei Zeitpunkte zugleich. Bei den Effekten mit höchstens 4 ms ist das ein kurzer Kammfilter, kein Knacks.
 * Einsetzen und Entfernen von Effekten mit Latenz sind während einer Aufnahme weiter erlaubt und verschieben wie bisher (ADR 0055).
 * Offen: Mithören ganz am Master vorbei. Dafür braucht der Weg einen eigenen Begrenzer.
