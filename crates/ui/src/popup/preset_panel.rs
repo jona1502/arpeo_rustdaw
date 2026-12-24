@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::assets::{Icon, icon};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_SMALL, POPUP_RADIUS};
-use crate::fx_presets::{Preset, PresetList, clean_name};
+use crate::fx_presets::{Preset, PresetEntry, PresetList, clean_name};
 use crate::theme::Theme;
 use crate::widgets::field_bg;
 
@@ -28,18 +28,6 @@ const ROW_H: f32 = 24.0;
 const SKIPPED_SHOWN: usize = 3;
 /// Name des Eintrags mit allen Vorgaben.
 pub const DEFAULT_NAME: &str = "Werkseinstellung";
-
-/// Was die Liste zeigt und speichert: ein Preset oder eine Kette.
-pub trait PresetEntry: Clone + PartialEq + 'static {
-    /// Der Name in der Liste.
-    fn name(&self) -> &str;
-}
-
-impl PresetEntry for Preset {
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
 
 /// Die festen Teile der Liste.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -7,13 +7,13 @@ use gpui::WeakEntity;
 
 use super::*;
 use crate::fx_presets::{
-    EffectPresets, LoadPresetEdit, MemoryPresets, OfEffect, Preset, PresetList, PresetStore,
-    SaveError, factory, named_values, values_of,
+    EffectPresets, LoadPresetEdit, MemoryPresets, OfEffect, Preset, PresetEntry, PresetList,
+    PresetStore, SaveError, factory, named_values, values_of,
 };
 use crate::fx_values::defaults;
 use crate::history::InsertState;
 use crate::popup::preset_panel::{
-    Choice, DEFAULT_NAME, PanelContent, PresetEntry, PresetPanel, PresetPanelEvent, Question,
+    Choice, DEFAULT_NAME, PanelContent, PresetPanel, PresetPanelEvent, Question,
 };
 
 /// Was die Shell zu den Presets hält.

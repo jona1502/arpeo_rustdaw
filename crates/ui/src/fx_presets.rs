@@ -31,6 +31,18 @@ pub struct Preset {
     pub values: Vec<(String, f32)>,
 }
 
+/// Was eine Liste zeigt und eine Ablage speichert: ein Preset oder eine Kette.
+pub trait PresetEntry: Clone + PartialEq + 'static {
+    /// Der Name in der Liste.
+    fn name(&self) -> &str;
+}
+
+impl PresetEntry for Preset {
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 /// Die eigenen Presets eines Effekts oder die eigenen Ketten.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetList<T = Preset> {
@@ -142,6 +154,40 @@ impl EffectPresets for MemoryPresets {
     }
 }
 
+/// Ein [`PresetStore`] nur im Arbeitsspeicher, für Tests und die Mock Engine.
+pub struct MemoryStore<T>(Mutex<BTreeMap<String, T>>);
+
+impl<T> Default for MemoryStore<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: PresetEntry + Send> PresetStore<T> for MemoryStore<T> {
+    fn list(&self) -> Result<PresetList<T>, String> {
+        let stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(PresetList {
+            presets: stored.values().cloned().collect(),
+            skipped: Vec::new(),
+        })
+    }
+
+    fn save(&self, entry: &T, overwrite: bool) -> Result<(), SaveError> {
+        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !overwrite && stored.contains_key(entry.name()) {
+            return Err(SaveError::Exists);
+        }
+        stored.insert(entry.name().to_owned(), entry.clone());
+        Ok(())
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.remove(name);
+        Ok(())
+    }
+}
+
 /// Das Laden eines Presets als Undo Schritt. Zurücknehmen stellt alle Regler auf den Stand vor
 /// dem Laden, auch die danach von Hand bewegten: einzelne Regler zeichnet der Verlauf nicht auf.
 #[derive(Clone, Debug, PartialEq)]
@@ -249,6 +295,30 @@ pub fn values_of(kind: FxKind, named: &[(String, f32)]) -> Vec<f32> {
             && value.is_finite()
         {
             *slot = normalize(&param, *value);
+        }
+    }
+    out
+}
+
+/// Die Noten der eigenen Tonleiter in Tune, je ein Schalter.
+const OWN_SCALE: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
+];
+
+/// Ob der Regler zum Song gehört (Tonart, Stimmung, Stimmlage). Presets ab Werk und Ketten lassen
+/// ihn stehen.
+pub(crate) fn of_the_song(knob: &str) -> bool {
+    factory::OF_THE_SONG.contains(&knob) || OWN_SCALE.contains(&knob)
+}
+
+/// Wie [`values_of`], die Regler des Songs kommen aber nie aus `named`: sie behalten die Werte in
+/// `current`, ohne ihn gilt ihre Vorgabe.
+pub(crate) fn resolve(kind: FxKind, named: &[(String, f32)], current: Option<&[f32]>) -> Vec<f32> {
+    let mut out = values_of(kind, named);
+    for (index, slot) in out.iter_mut().enumerate() {
+        if let Some(param) = kind.param(index).filter(|p| of_the_song(p.name)) {
+            let kept = current.and_then(|c| c.get(index)).copied();
+            *slot = kept.unwrap_or_else(|| param.default_value());
         }
     }
     out
