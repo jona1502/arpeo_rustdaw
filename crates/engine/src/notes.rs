@@ -21,10 +21,15 @@
 //! `PARAM_RAMP_MS`, live aenderbar). Die Ueberblendung der Bereiche (Schweif) gilt fuer Noten nicht,
 //! sie blenden ueber ihre Huellkurven.
 //!
+//! **Fremde Instrumente.** Hat die Kette der Spur ein Instrument aus `external`, gehen ihre Noten
+//! dorthin und das eingebaute Instrument schweigt. Ein Loslassen geht an beide, falls das
+//! Instrument mitten in einer Note dazukam.
+//!
 //! **Speicher.** Alles wird in [`NoteBank::new`] angelegt, `render` und die anderen Methoden
 //! allokieren nicht, sperren nicht und geben nichts frei.
 
 use crate::engine::{NOTE_RELEASE_SECONDS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
+use crate::external::ExternalNote;
 use crate::live::{LiveKind, LiveNote};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
@@ -115,7 +120,9 @@ impl NoteBank {
     }
 
     /// Alle Stimmen klingen in `PLAN_FADE_FRAMES` Frames aus, eingeplante Ereignisse verfallen.
-    pub(crate) fn release_all(&mut self) {
+    /// Fremde Instrumente lassen los und klingen auf ihre Art aus.
+    pub(crate) fn release_all(&mut self, mixer: &mut PlanMixer) {
+        mixer.external_notes_off();
         for s in self.instruments.iter_mut() {
             s.release_all_in(self.cut_seconds);
         }
@@ -136,7 +143,7 @@ impl NoteBank {
     ) {
         let n = n.min(NOTE_BLOCK);
         if play {
-            self.schedule(plan, pos, n);
+            self.schedule(plan, pos, mixer, n);
         }
         let (Some(sl), Some(sr)) = (self.scratch_l.get_mut(..n), self.scratch_r.get_mut(..n))
         else {
@@ -174,7 +181,7 @@ impl NoteBank {
     }
 
     /// Reicht die Ereignisse in `[pos, pos + n)` mit Versatz an die Instrumente (siehe `apply`).
-    fn schedule(&mut self, plan: &Plan, pos: u64, n: usize) {
+    fn schedule(&mut self, plan: &Plan, pos: u64, mixer: &mut PlanMixer, n: usize) {
         let end = pos.saturating_add(n as u64);
         let lo = plan.notes.partition_point(|e| e.sample < pos);
         let hi = plan.notes.partition_point(|e| e.sample < end);
@@ -184,20 +191,21 @@ impl NoteBank {
         for e in events {
             // Kleiner als `n`, passt also in usize.
             let offset = (e.sample - pos) as usize;
-            self.apply(plan, e.track, e.on, e.pitch, e.velocity, offset);
+            self.apply(plan, mixer, e.track, e.on, e.pitch, e.velocity, offset);
         }
     }
 
     /// Reicht ein Live Ereignis (ADR 0045) am Anfang des Stuecks an das Instrument der Spur,
     /// mit denselben Regeln wie die Noten des Plans (Mute und Solo, verworfene Ein).
-    pub(crate) fn live(&mut self, plan: &Plan, e: &LiveNote) {
+    pub(crate) fn live(&mut self, plan: &Plan, mixer: &mut PlanMixer, e: &LiveNote) {
         match e.kind {
             LiveKind::On => {
                 let velocity = f32::from(e.velocity.min(127)) / 127.0;
-                self.apply(plan, e.track, true, e.pitch, velocity, 0);
+                self.apply(plan, mixer, e.track, true, e.pitch, velocity, 0);
             }
-            LiveKind::Off => self.apply(plan, e.track, false, e.pitch, 0.0, 0),
+            LiveKind::Off => self.apply(plan, mixer, e.track, false, e.pitch, 0.0, 0),
             LiveKind::AllOff => {
+                mixer.external_track_off(plan, e.track);
                 if let (Some(s), Some(dropped)) = (
                     self.instruments.get_mut(e.track),
                     self.dropped.get_mut(e.track),
@@ -219,9 +227,11 @@ impl NoteBank {
     /// Tonhoehe abwechseln laesst (Live Ereignisse tun das auch, solange der Sender zu jedem Ein
     /// ein Aus schickt): das naechste Ereignis dieser Tonhoehe ist das Aus des verworfenen Ein.
     /// Ein Aus, das nicht mehr passt, stellt der Synth selbst zurueck.
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         plan: &Plan,
+        mixer: &mut PlanMixer,
         track: usize,
         on: bool,
         pitch: u8,
@@ -233,6 +243,17 @@ impl NoteBank {
             .tracks
             .get(track)
             .is_some_and(|t| !on || (!t.mute && (!solo || t.solo)));
+        if audible {
+            let note = ExternalNote {
+                offset: offset as u32,
+                pitch,
+                velocity,
+                on,
+            };
+            if mixer.external_note(plan, track, note) && on {
+                return;
+            }
+        }
         let (true, Some(s), Some(pending), Some(dropped)) = (
             audible,
             self.instruments.get_mut(track),
@@ -344,7 +365,7 @@ mod tests {
         // Ein Sprung vergisst verworfene Noten ebenso.
         run(&mut bank, &plan, 0, 1);
         assert_eq!(bank.dropped(0), bit70);
-        bank.release_all();
+        bank.release_all(&mut PlanMixer::new(SR as f32));
         assert_eq!(bank.dropped(0), [0; 2]);
     }
 }

@@ -236,7 +236,7 @@ impl Playback {
         let gain = self.stream_gain(playing);
         // Klingende Noten des alten Plans enden, die Fader folgen ab dem naechsten Stueck den
         // Spuren des neuen (seine Startwerte ersetzen alle Live Werte, siehe `plan_mix`).
-        self.notes.release_all();
+        self.notes.release_all(&mut self.mixer);
         let mut new = new;
         hand_over_streams(self.plan.as_deref_mut(), &mut new);
         let old = self.plan.replace(new);
@@ -264,7 +264,7 @@ impl Playback {
         if was_playing {
             let gain = self.stream_gain(true);
             self.begin_fade(gain, None, self.pos, rx);
-            self.notes.release_all();
+            self.notes.release_all(&mut self.mixer);
         }
     }
 
@@ -277,7 +277,7 @@ impl Playback {
         self.count_in_left = 0;
         let gain = self.stream_gain(playing);
         self.begin_fade(gain, None, self.pos, rx);
-        self.notes.release_all();
+        self.notes.release_all(&mut self.mixer);
         self.pos = target;
         self.preseek_due = true;
     }
@@ -347,7 +347,7 @@ impl Playback {
     fn wrap_to(&mut self, start: u64, playing: bool, rx: &mut CommandReceiver) {
         let gain = self.stream_gain(playing);
         self.begin_fade(gain, None, self.pos, rx);
-        self.notes.release_all();
+        self.notes.release_all(&mut self.mixer);
         self.pos = start;
         self.preseek_due = true;
     }
@@ -464,7 +464,7 @@ impl Playback {
         // Live Noten wirken am Anfang des Stuecks, auch bei stehendem Transport (ADR 0045).
         if let Some(plan) = self.plan.as_deref() {
             for e in monitor.live {
-                self.notes.live(plan, e);
+                self.notes.live(plan, &mut self.mixer, e);
             }
         }
         let mut off = 0;

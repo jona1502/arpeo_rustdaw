@@ -102,6 +102,8 @@
 //! | Denoise | 0       | Staerke 0 bis 1 (Start 0.5, bis -30 dB Absenkung)      |
 //! | Denoise | 1       | Hoehen schonen 0 bis 1 (Start 0)                       |
 //!
+//! `External` (Plugins, siehe `external`) hat hier keine Parameter, sie gehen an ihren Prozess.
+//!
 //! Sidechain: Ein Kompressor oder Gate Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
 //! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
 //! allen Inserts, vor Gain, Pan und Mute (Pre Fader), aus dem aktuellen Block. Weil er vor jedem
@@ -129,6 +131,7 @@
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
 
 use crate::analysis::Probe;
+use crate::external::{ExternalFx, ExternalInsert, ExternalNote, ExternalTransport};
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
@@ -154,6 +157,9 @@ const DELAY_MAX_MS: f32 = 2000.0;
 const REVERB_PREDELAY_MAX_MS: f32 = 200.0;
 /// Laengste Verzoegerung von Chorus und Flanger in Millisekunden.
 const MOD_DELAY_MAX_MS: f32 = 30.0;
+/// So lange laeuft eine fremde Instanz ohne hoerbaren Ausgang weiter. Ihre Pausen kennt niemand,
+/// vier Sekunden decken lange Echos.
+const EXTERNAL_GAP_MS: f32 = 4000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
 const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
 /// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
@@ -169,7 +175,7 @@ pub struct DryDelay {
 }
 
 impl DryDelay {
-    fn new(frames: usize) -> Self {
+    pub(crate) fn new(frames: usize) -> Self {
         Self {
             left: vec![0.0; frames].into_boxed_slice(),
             right: vec![0.0; frames].into_boxed_slice(),
@@ -270,6 +276,8 @@ pub enum InsertKind {
     Gate,
     DeEsser,
     Denoise,
+    /// Eine fremde Instanz mit dieser Kennung, siehe `external`.
+    External(u64),
 }
 
 impl InsertKind {
@@ -285,6 +293,7 @@ impl InsertKind {
             Self::Bitcrusher => 3,
             Self::Gate | Self::DeEsser => 9,
             Self::Denoise => 2,
+            Self::External(_) => 0,
         }
     }
 }
@@ -320,10 +329,17 @@ pub enum InsertFx {
     Gate(Gate),
     DeEsser(DeEsser),
     Denoise(Denoise, DryDelay),
+    External(ExternalInsert),
 }
 
 impl InsertFx {
-    /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread).
+    /// Verpackt eine fremde Instanz, hier wird allokiert (nicht im Audio Thread).
+    pub fn external(fx: Box<dyn ExternalFx>) -> Self {
+        Self::External(ExternalInsert::new(fx))
+    }
+
+    /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread). Eine fremde
+    /// Instanz laesst sich so nicht bauen, `InsertKind::External` ergibt einen Durchgang.
     pub fn new(kind: InsertKind, sample_rate: f32) -> Self {
         match kind {
             InsertKind::Eq => Self::Eq(ParametricEq::new(sample_rate)),
@@ -347,6 +363,7 @@ impl InsertFx {
                 let dry = DryDelay::new(fx.latency_samples());
                 Self::Denoise(fx, dry)
             }
+            InsertKind::External(token) => Self::External(ExternalInsert::absent(token)),
         }
     }
 
@@ -366,14 +383,17 @@ impl InsertFx {
             Self::Gate(_) => InsertKind::Gate,
             Self::DeEsser(_) => InsertKind::DeEsser,
             Self::Denoise(..) => InsertKind::Denoise,
+            Self::External(fx) => InsertKind::External(fx.token()),
         }
     }
 
-    /// Verzoegerung des Effekts in Frames, 0 fuer alle ausser Limiter und Rauschunterdrueckung.
+    /// Verzoegerung des Effekts in Frames, 0 fuer die meisten: es verzoegern Limiter,
+    /// Rauschunterdrueckung und manche fremde Instanz.
     pub fn latency_samples(&self) -> usize {
         match self {
             Self::Limiter(fx, _) => fx.latency_samples(),
             Self::Denoise(fx, _) => fx.latency_samples(),
+            Self::External(fx) => fx.latency_samples(),
             _ => 0,
         }
     }
@@ -381,6 +401,7 @@ impl InsertFx {
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
             Self::Limiter(_, dry) | Self::Denoise(_, dry) => Some(dry),
+            Self::External(fx) => Some(&mut fx.dry),
             _ => None,
         }
     }
@@ -402,6 +423,7 @@ impl InsertFx {
             Self::Delay(_) => DELAY_MAX_MS,
             Self::Reverb(_) => REVERB_PREDELAY_MAX_MS,
             Self::Chorus(_) | Self::Flanger(_) => MOD_DELAY_MAX_MS,
+            Self::External(_) => EXTERNAL_GAP_MS,
             _ => 0.0,
         }
     }
@@ -430,6 +452,7 @@ impl InsertFx {
             Self::Gate(fx) => fx.reset(),
             Self::DeEsser(fx) => fx.reset(),
             Self::Denoise(fx, _) => fx.reset(),
+            Self::External(fx) => fx.all_notes_off(),
         }
     }
 
@@ -566,6 +589,7 @@ impl InsertFx {
                 0 => n.set_strength(value),
                 _ => n.set_protect_highs(value),
             },
+            Self::External(_) => return false,
         }
         true
     }
@@ -585,6 +609,7 @@ impl InsertFx {
             Self::Gate(fx) => fx.process(left, right),
             Self::DeEsser(fx) => fx.process(left, right),
             Self::Denoise(fx, _) => fx.process(left, right),
+            Self::External(fx) => fx.process(left, right),
         }
     }
 }
@@ -845,6 +870,9 @@ impl InsertChain {
             let resumes = s.bypass && !bypass && s.wet.is_settled();
             s.bypass = bypass;
             if bypass {
+                if let Some(InsertFx::External(fx)) = s.fx.as_deref_mut() {
+                    fx.all_notes_off();
+                }
                 s.wet_wait = 0;
                 s.wet.set_target(0.0);
             } else if resumes && let Some(fx) = s.fx.as_deref_mut() {
@@ -863,6 +891,54 @@ impl InsertChain {
                 s.wet.snap();
             }
         }
+    }
+
+    fn externals(&mut self) -> impl Iterator<Item = (&mut ExternalInsert, bool)> {
+        self.slots
+            .iter_mut()
+            .filter_map(|s| match s.fx.as_deref_mut() {
+                Some(InsertFx::External(fx)) => Some((fx, s.bypass)),
+                _ => None,
+            })
+    }
+
+    /// Ob ein fremdes Instrument in der Kette steckt, auch im Bypass.
+    pub(crate) fn has_instrument(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| matches!(s.fx.as_deref(), Some(InsertFx::External(fx)) if fx.takes_notes()))
+    }
+
+    /// Gibt eine Note an das fremde Instrument der Kette. `false`, wenn sie keines hat, dann ist
+    /// das eingebaute Instrument dran. Ein Instrument im Bypass schweigt, es nimmt nur noch das
+    /// Ende von Noten.
+    pub(crate) fn external_note(&mut self, note: ExternalNote) -> bool {
+        let Some((fx, bypass)) = self.externals().find(|(fx, _)| fx.takes_notes()) else {
+            return false;
+        };
+        if !(note.on && bypass) {
+            fx.note(note);
+        }
+        true
+    }
+
+    /// Laesst die Noten aller fremden Instanzen los.
+    pub(crate) fn external_notes_off(&mut self) {
+        self.externals().for_each(|(fx, _)| fx.all_notes_off());
+    }
+
+    /// Reicht den Stand der Wiedergabe an alle fremden Instanzen. `transport` wird nur gerechnet,
+    /// wenn es eine gibt.
+    pub(crate) fn set_transport(&mut self, transport: impl Fn() -> ExternalTransport) {
+        self.externals()
+            .for_each(|(fx, _)| fx.set_transport(transport()));
+    }
+
+    /// Ob eine fremde Instanz eine Note haelt. Ihr Ausgang darf dann auch laenger still sein.
+    pub(crate) fn holds_notes(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| matches!(s.fx.as_deref(), Some(InsertFx::External(fx)) if fx.holds_notes()))
     }
 
     /// Setzt einen Parameter der Instanz im Platz, siehe Tabelle in der Moduldoku. Liefert
