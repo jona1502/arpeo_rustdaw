@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustdaw_model::{
-    AssetId, Clip, ClipContent, ClipId, Fades, INSERT_SLOTS, Project, Slot, Tick, TrackId,
+    AssetId, Clip, ClipContent, ClipId, Fades, INSERT_SLOTS, Project, Slot, Tick, Track, TrackId,
     TrackKind,
 };
 
@@ -182,6 +182,23 @@ pub fn freeze_blocker(
         .any(|o| o.id != track && o.output == Some(track))
     {
         return Some("Andere Spuren geben in diese Spur aus".to_owned());
+    }
+    // Die Datei entsteht aus der Spur allein, ein Kabel liefe danach ins Leere.
+    let exists = |id: TrackId| project.track(id).is_some();
+    for (_, cables) in t.cables() {
+        if cables.sidechain.is_some_and(exists) {
+            return Some("Ein Sidechain der Spur hört auf eine andere".to_owned());
+        }
+        if cables.targets().any(|(_, id)| exists(id)) {
+            return Some("Weitere Ausgänge eines Plugins spielen auf anderen Spuren".to_owned());
+        }
+    }
+    let feeds = |o: &Track| {
+        let mut targets = o.cables().flat_map(|(_, c)| c.targets());
+        o.id != track && targets.any(|(_, id)| id == track)
+    };
+    if project.tracks.iter().any(feeds) {
+        return Some("Der Ausgang eines Plugins spielt auf dieser Spur".to_owned());
     }
     for c in &t.clips {
         if let ClipContent::Audio { asset, .. } = &c.content
@@ -624,6 +641,45 @@ mod tests {
                 .unwrap()
                 .contains("geben in diese Spur aus")
         );
+    }
+
+    #[test]
+    fn a_track_with_a_cable_cannot_be_frozen() {
+        let has = |_: AssetId| true;
+        let plug = |p: &mut Project, track: usize, cables| {
+            p.tracks[track].inserts[2] = Slot::Plugin {
+                name: "P".into(),
+                bypass: false,
+                external: Some(rustdaw_model::PluginRef {
+                    id: "a.b".into(),
+                    path: "/x.clap".into(),
+                    instance: 1,
+                    instrument: false,
+                    cables,
+                }),
+            };
+        };
+        let (own, other) = (TrackId(2), project().tracks[0].id);
+        let mut cables = rustdaw_model::PluginCables::default();
+        let mut p = project();
+        plug(&mut p, 1, cables.clone());
+        assert_eq!(freeze_blocker(&p, own, has), None);
+        cables.sidechain = Some(other);
+        plug(&mut p, 1, cables.clone());
+        assert!(freeze_blocker(&p, own, has).unwrap().contains("Sidechain"));
+        cables.sidechain = None;
+        cables.set_output(2, Some(other));
+        plug(&mut p, 1, cables.clone());
+        assert!(freeze_blocker(&p, own, has).unwrap().contains("Ausgänge"));
+        // Ein Kabel ins Leere stört nicht.
+        cables.set_output(2, Some(TrackId(99)));
+        plug(&mut p, 1, cables.clone());
+        assert_eq!(freeze_blocker(&p, own, has), None);
+        // Und umgekehrt: der Ausgang einer anderen Spur spielt hier.
+        let mut p = project();
+        cables.set_output(2, Some(own));
+        plug(&mut p, 0, cables);
+        assert!(freeze_blocker(&p, own, has).unwrap().contains("Ausgang"));
     }
 
     #[test]
