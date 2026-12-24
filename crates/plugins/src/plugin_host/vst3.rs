@@ -60,6 +60,8 @@ struct Vst3 {
     /// Welcher Parameter an welchem Regler der Tastatur hängt.
     wheels: Arc<Wheels>,
     ports: Ports,
+    /// Ob Sidechain und weitere Ausgänge eingeschaltet sind.
+    connected: (bool, bool),
     notes: bool,
     has_view: bool,
     setup: ProcessSetup,
@@ -172,6 +174,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             presets: Vec::new(),
             wheels,
             ports,
+            connected: (false, false),
             notes,
             has_view: false,
             setup: ProcessSetup {
@@ -418,7 +421,8 @@ unsafe fn bus_count(component: &ComPtr<IComponent>, media: u32, direction: u32) 
 }
 
 /// Bittet um Stereo, wo der Haupt Anschluss es nicht hat, liest die Anschlüsse und schaltet die
-/// Haupt Anschlüsse ein. Die übrigen bleiben aus.
+/// Haupt Anschlüsse ein. Die übrigen bleiben aus, bis [`Instance::connect`] sie braucht: manches
+/// Plugin verhält sich mit eingeschaltetem Sidechain anders.
 ///
 /// # Safety
 ///
@@ -498,22 +502,36 @@ unsafe fn read_ports(
     if !ports.outputs.iter().any(|p| p.main && p.channels > 0) {
         return Err(unsupported("kein Audio Ausgang".into()));
     }
-    let activate = |media: u32, direction, index: usize, on: bool| {
-        let (media, direction) = (media as MediaType, direction as BusDirection);
+    // SAFETY: Vertrag der Funktion.
+    unsafe {
+        switch_ports(component, &ports, false, false);
+        if bus_count(component, MediaTypes_::kEvent, BusDirections_::kInput) > 0 {
+            let (media, input) = (MediaTypes_::kEvent, BusDirections_::kInput);
+            component.activateBus(media as MediaType, input as BusDirection, 0, 1);
+        }
+    }
+    Ok(ports)
+}
+
+/// Schaltet die Haupt Anschlüsse ein, Sidechain und weitere Ausgänge nach Wunsch, alles andere aus.
+///
+/// # Safety
+///
+/// Das Plugin ist angelegt und nicht aktiv, Haupt Thread. `ports` sind seine Anschlüsse.
+unsafe fn switch_ports(component: &ComPtr<IComponent>, ports: &Ports, side: bool, outputs: bool) {
+    let activate = |direction: u32, index: usize, on: bool| {
+        let (media, direction) = (MediaTypes_::kAudio as MediaType, direction as BusDirection);
         // SAFETY: Vertrag der Funktion, der Anschluss existiert.
         unsafe { component.activateBus(media, direction, index as i32, u8::from(on)) };
     };
     for (i, port) in ports.inputs.iter().enumerate() {
-        activate(audio, BusDirections_::kInput, i, port.main);
+        let on = port.main || (side && ports.side() == Some(i));
+        activate(BusDirections_::kInput, i, on);
     }
     for (i, port) in ports.outputs.iter().enumerate() {
-        activate(audio, BusDirections_::kOutput, i, port.main);
+        let on = port.main || (outputs && ports.extra().any(|extra| extra == i));
+        activate(BusDirections_::kOutput, i, on);
     }
-    // SAFETY: Vertrag der Funktion.
-    if unsafe { bus_count(component, MediaTypes_::kEvent, BusDirections_::kInput) } > 0 {
-        activate(MediaTypes_::kEvent, BusDirections_::kInput, 0, true);
-    }
-    Ok(ports)
 }
 
 // Alle `unsafe` Blöcke in dieser Implementierung rufen das Plugin im Haupt Thread des Host
@@ -533,6 +551,15 @@ impl Vst3 {
             self.latency = latency.min(crate::control::MAX_LATENCY);
         }
         Ok(())
+    }
+
+    /// Aktiviert das angehaltene Plugin wieder.
+    fn restart(&mut self, link: &Link) {
+        let activated = self.activate();
+        // Manche melden bei jedem Aktivieren eine neue Latenz, das liefe sonst im Kreis.
+        self.handler.reactivate.store(false, Ordering::Release);
+        let restarted = activated.and_then(|()| self.start_audio(link));
+        exit_unless_restarted(restarted);
     }
 
     fn deactivate(&mut self) {
@@ -601,6 +628,8 @@ impl Instance for Vst3 {
             gui: self.has_view,
             notes: self.notes,
             state: true,
+            sidechain: self.ports.side().is_some(),
+            outputs: self.ports.extra().count() as u8,
         }
     }
 
@@ -730,6 +759,22 @@ impl Instance for Vst3 {
         Ok(())
     }
 
+    /// Anschlüsse lassen sich nur ohne Betrieb schalten, das Plugin startet dafür neu.
+    fn connect(&mut self, side: bool, outputs: bool, link: &Link) -> Result<(), String> {
+        let wanted = (
+            side && self.ports.side().is_some(),
+            outputs && self.ports.extra().next().is_some(),
+        );
+        if std::mem::replace(&mut self.connected, wanted) == wanted {
+            return Ok(());
+        }
+        self.stop_audio(link);
+        // SAFETY: Haupt Thread, das Plugin ist nicht mehr aktiv.
+        unsafe { switch_ports(&self.component, &self.ports, wanted.0, wanted.1) };
+        self.restart(link);
+        Ok(())
+    }
+
     fn start_audio(&mut self, link: &Link) -> Result<(), String> {
         let _ = self.handler.mailbox.set(link.mailbox.clone());
         let processor = Vst3Processor::new(self);
@@ -762,11 +807,7 @@ impl Instance for Vst3 {
         }
         // Die neue Latenz steht erst nach dem Aktivieren fest, also immer neu starten.
         self.stop_audio(link);
-        let activated = self.activate();
-        // Manche melden bei jedem Aktivieren eine neue Latenz, das liefe sonst im Kreis.
-        self.handler.reactivate.store(false, Ordering::Release);
-        let restarted = activated.and_then(|()| self.start_audio(link));
-        exit_unless_restarted(restarted);
+        self.restart(link);
     }
 
     fn serve_watches(&mut self, ready: &[(RawFd, FdFlags)]) {

@@ -268,7 +268,7 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
             time: supports(world, raw, index, TIME_POSITION),
         }
     };
-    // Sidechain Eingänge bleiben still, sie bekommen einen eigenen Anschluss.
+    // Sidechain Eingänge bekommen einen eigenen Anschluss.
     let mut inputs = Vec::new();
     let mut channels = [0usize; 2];
     for index in of(PortType::AudioInput) {
@@ -287,7 +287,11 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
     Ok(Layout {
         ports: Ports {
             inputs: vec![port(channels[0], true), port(channels[1], false)],
-            outputs: vec![port(outputs, true)],
+            // LV2 kennt keine Anschlüsse aus mehreren Kanälen: je zwei Ausgänge sind einer.
+            outputs: (0..outputs)
+                .step_by(2)
+                .map(|i| port((outputs - i).min(2), i == 0))
+                .collect(),
         },
         inputs,
         atom_inputs: of(PortType::AtomSequenceInput)
@@ -445,6 +449,8 @@ impl Instance for Lv2 {
             gui: HostWindow::available() && Ui::find(&self.world, &self.plugin).is_some(),
             notes: self.layout.atom_inputs.iter().any(|p| p.midi),
             state: true,
+            sidechain: self.layout.ports.side().is_some(),
+            outputs: self.layout.ports.extra().count() as u8,
         }
     }
 
@@ -825,6 +831,27 @@ impl Lv2Processor {
     }
 }
 
+/// Reicht `buffers` durch und weiß, wie viele noch kommen. livi verlangt das.
+struct Counted<I> {
+    buffers: I,
+    left: usize,
+}
+
+impl<I: Iterator> Iterator for Counted<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        self.left = self.left.saturating_sub(1);
+        self.buffers.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for Counted<I> {}
+
 impl Processor for Lv2Processor {
     fn begin(&mut self) -> bool {
         true
@@ -907,11 +934,9 @@ impl Processor for Lv2Processor {
             let buffer = inputs.get(port).and_then(|p| p.get(channel));
             buffer.and_then(|b| b.get(..frames)).unwrap_or(&[])
         });
-        let output = outputs
-            .first_mut()
-            .map_or(&mut [][..], |p| p.as_mut_slice())
-            .iter_mut()
-            .map(|b| &mut b[..frames]);
+        let left = outputs.iter().map(Vec::len).sum();
+        let buffers = outputs.iter_mut().flatten().map(|b| &mut b[..frames]);
+        let output = Counted { buffers, left };
         let connections = EmptyPortConnections::new()
             .with_audio_inputs(input)
             .with_audio_outputs(output)

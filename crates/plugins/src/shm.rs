@@ -25,6 +25,10 @@
 //! `param_write`, `param_read`), die Werte normalisiert von 0 bis 1. Ist er voll, nimmt der Client
 //! nichts an und versucht es mit dem nächsten Block wieder. Position, Tempo und Laufen des Transports stehen als einzelne Wörter im Kopf.
 //!
+//! Neben dem Haupt Eingang gibt es einen Eingang für den Sidechain, den der Client mit `side`
+//! ankündigt, und neben dem Haupt Ausgang [`EXTRA_OUTPUTS`] weitere, die der Host mit jedem Block
+//! schreibt, soweit das Plugin sie hat.
+//!
 //! Die Größe des `memfd` ist versiegelt (`F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_SEAL`): ein
 //! Plugin Prozess, der die Datei verkleinert, würde sonst beim nächsten Zugriff der DAW ein
 //! `SIGBUS` auslösen.
@@ -39,9 +43,11 @@ use rustix::mm::{MapFlags, ProtFlags};
 /// Kennung am Anfang des Blocks, `RDPH` als Little Endian.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RDPH");
 /// Version des Aufbaus. Eine Änderung am Kopf erhöht sie.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// Höchstens so viele Kanäle je Richtung. Stufe 2 kennt nur Stereo.
 pub const MAX_CHANNELS: u32 = 2;
+/// So viele Ausgänge eines Plugins neben dem Haupt Ausgang werden bedient.
+pub const EXTRA_OUTPUTS: u32 = 15;
 /// Höchste Blockgröße in Frames.
 pub const MAX_FRAMES: u32 = 8192;
 /// Ausrichtung der Puffer, eine Cache Zeile.
@@ -221,6 +227,10 @@ pub struct Header {
     pub input_offset: AtomicU32,
     /// Abstand des ersten Ausgangs Puffers vom Anfang in Bytes.
     pub output_offset: AtomicU32,
+    /// Abstand des Sidechain Eingangs vom Anfang in Bytes.
+    pub side_offset: AtomicU32,
+    /// Abstand der weiteren Ausgänge vom Anfang in Bytes.
+    pub extra_offset: AtomicU32,
     /// Gesamtgröße in Bytes.
     pub total_size: AtomicU32,
     /// Nummer des zuletzt angeforderten Blocks. Schreibt nur der Client, Futex für den Host.
@@ -229,6 +239,8 @@ pub struct Header {
     pub done: AtomicU32,
     /// Frames im angeforderten Block.
     pub frames: AtomicU32,
+    /// Ob der angeforderte Block einen Sidechain hat (nicht 0), sonst ist der Eingang still.
+    pub side: AtomicU32,
     /// Ergebnis des zuletzt fertigen Blocks, `RESULT_*`.
     pub result: AtomicU32,
     /// So viele Noten hat der Client bisher in den Ring gelegt.
@@ -274,6 +286,10 @@ pub struct Layout {
     pub input_offset: usize,
     /// Abstand des ersten Ausgangs Puffers in Bytes.
     pub output_offset: usize,
+    /// Abstand des Sidechain Eingangs in Bytes.
+    pub side_offset: usize,
+    /// Abstand der weiteren Ausgänge in Bytes, lückenlos hintereinander.
+    pub extra_offset: usize,
     /// Gesamtgröße in Bytes.
     pub total_size: usize,
 }
@@ -294,6 +310,9 @@ impl Layout {
         let params_offset = notes_offset + align_up(NOTE_RING * size_of::<u64>());
         let input_offset = params_offset + align_up(PARAM_RING * size_of::<u64>());
         let output_offset = input_offset + buffers;
+        let side_offset = output_offset + buffers;
+        let extra_offset = side_offset + buffers;
+        let extra = EXTRA_OUTPUTS as usize * channels as usize * max_frames as usize * 4;
         Some(Self {
             channels,
             max_frames,
@@ -301,7 +320,9 @@ impl Layout {
             params_offset,
             input_offset,
             output_offset,
-            total_size: output_offset + buffers,
+            side_offset,
+            extra_offset,
+            total_size: extra_offset + align_up(extra),
         })
     }
 
@@ -325,6 +346,8 @@ impl Layout {
             && get(&header.params_offset) as usize == layout.params_offset
             && get(&header.input_offset) as usize == layout.input_offset
             && get(&header.output_offset) as usize == layout.output_offset
+            && get(&header.side_offset) as usize == layout.side_offset
+            && get(&header.extra_offset) as usize == layout.extra_offset
             && get(&header.total_size) as usize == layout.total_size
             && layout.total_size <= file_size;
         if matches {
@@ -375,6 +398,8 @@ impl SharedBlock {
         set(&h.params_offset, layout.params_offset);
         set(&h.input_offset, layout.input_offset);
         set(&h.output_offset, layout.output_offset);
+        set(&h.side_offset, layout.side_offset);
+        set(&h.extra_offset, layout.extra_offset);
         set(&h.total_size, layout.total_size);
         h.version.store(VERSION, Ordering::Relaxed);
         h.magic.store(MAGIC, Ordering::Release);
@@ -396,6 +421,8 @@ impl SharedBlock {
             params_offset: 0,
             input_offset: 0,
             output_offset: 0,
+            side_offset: 0,
+            extra_offset: 0,
             total_size: file_size,
         };
         let mut block = Self::map(&fd, file_size, probe)?;
@@ -469,6 +496,21 @@ impl SharedBlock {
     /// Kanal nicht gibt.
     pub fn output(&self, channel: u32) -> &[AtomicU32] {
         self.buffer(self.layout.output_offset, channel)
+    }
+
+    /// Puffer des Sidechain Eingangs von Kanal `channel`, wie [`SharedBlock::input`].
+    pub fn side(&self, channel: u32) -> &[AtomicU32] {
+        self.buffer(self.layout.side_offset, channel)
+    }
+
+    /// Puffer des weiteren Ausgangs `output` (ab 0) von Kanal `channel`. Leer, wenn es ihn nicht
+    /// gibt.
+    pub fn extra(&self, output: u32, channel: u32) -> &[AtomicU32] {
+        if output >= EXTRA_OUTPUTS {
+            return &[];
+        }
+        let size = self.layout.channels as usize * self.layout.max_frames as usize * 4;
+        self.buffer(self.layout.extra_offset + output as usize * size, channel)
     }
 
     fn buffer(&self, base: usize, channel: u32) -> &[AtomicU32] {

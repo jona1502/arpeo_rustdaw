@@ -9,6 +9,7 @@
 //! Zahlen müssen endlich sein und in ihren Grenzen liegen, sonst ist die Zeile ein
 //! Protokollfehler.
 
+use crate::shm::EXTRA_OUTPUTS;
 use std::io::{self, BufRead};
 
 use crate::record::{escape, unescape};
@@ -62,6 +63,10 @@ pub struct Caps {
     pub notes: bool,
     /// Kann seinen Zustand sichern.
     pub state: bool,
+    /// Hat einen Eingang für den Sidechain.
+    pub sidechain: bool,
+    /// Ausgänge neben dem Haupt Ausgang, höchstens [`crate::shm::EXTRA_OUTPUTS`].
+    pub outputs: u8,
 }
 
 /// Laufender Stand einer Instanz.
@@ -105,6 +110,14 @@ pub enum Request {
     Presets,
     /// Lädt das Preset an dieser Stelle der Liste, Antwort [`Reply::Ok`] oder [`Reply::Error`].
     LoadPreset(usize),
+    /// Schaltet Sidechain Eingang und weitere Ausgänge ein oder aus. Antwort [`Reply::Ok`] oder
+    /// [`Reply::Error`].
+    Connect {
+        /// Der Sidechain Eingang.
+        side: bool,
+        /// Alle weiteren Ausgänge.
+        outputs: bool,
+    },
     /// Beendet den Host, Antwort [`Reply::Bye`].
     Shutdown,
 }
@@ -123,6 +136,9 @@ impl Request {
             Self::CloseGui => "close".into(),
             Self::Presets => "presets".into(),
             Self::LoadPreset(index) => format!("preset {index}"),
+            Self::Connect { side, outputs } => {
+                format!("connect {} {}", u8::from(*side), u8::from(*outputs))
+            }
             Self::Shutdown => "shutdown".into(),
         }
     }
@@ -146,6 +162,10 @@ impl Request {
             "close" => Self::CloseGui,
             "presets" => Self::Presets,
             "preset" => Self::LoadPreset(parts.next()?.parse().ok()?),
+            "connect" => Self::Connect {
+                side: flag(parts.next()?)?,
+                outputs: flag(parts.next()?)?,
+            },
             "shutdown" => Self::Shutdown,
             _ => return None,
         };
@@ -196,10 +216,12 @@ impl Reply {
                 latency,
                 caps,
             } => format!(
-                "ready {channels} {latency} {} {} {}",
+                "ready {channels} {latency} {} {} {} {} {}",
                 u8::from(caps.gui),
                 u8::from(caps.notes),
-                u8::from(caps.state)
+                u8::from(caps.state),
+                u8::from(caps.sidechain),
+                caps.outputs
             ),
             Self::Unsupported(text) => format!("unsupported {}", escape(text)),
             Self::Error(text) => format!("error {}", escape(text)),
@@ -236,7 +258,7 @@ impl Reply {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let reply = match word {
             "ready" => {
-                let [channels, latency, gui, notes, state] = fields(rest)?;
+                let [channels, latency, gui, notes, state, sidechain, outputs] = fields(rest)?;
                 Self::Ready {
                     channels: channels.parse().ok()?,
                     latency: latency_value(latency)?,
@@ -244,6 +266,11 @@ impl Reply {
                         gui: flag(gui)?,
                         notes: flag(notes)?,
                         state: flag(state)?,
+                        sidechain: flag(sidechain)?,
+                        outputs: outputs
+                            .parse()
+                            .ok()
+                            .filter(|&n| u32::from(n) <= EXTRA_OUTPUTS)?,
                     },
                 }
             }
@@ -377,6 +404,13 @@ mod tests {
         }
         assert_eq!(Request::parse("set 1 NaN"), None);
         assert_eq!(Request::parse("set 1 0.5 x"), None);
+        let connect = Request::Connect {
+            side: true,
+            outputs: false,
+        };
+        assert_eq!(Request::parse(&connect.encode()), Some(connect));
+        assert_eq!(Request::parse("connect 1"), None);
+        assert_eq!(Reply::parse("ready 2 0 1 1 1 1 16"), None, "zu viele");
         assert_eq!(Request::parse("bogus"), None);
         assert_eq!(
             Request::parse(&format!("load {}", MAX_STATE + 1)),
@@ -395,6 +429,8 @@ mod tests {
                     gui: true,
                     notes: false,
                     state: true,
+                    sidechain: true,
+                    outputs: 15,
                 },
             },
             Reply::Status(Status {
