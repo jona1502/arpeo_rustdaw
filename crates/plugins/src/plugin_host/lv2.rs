@@ -243,6 +243,29 @@ fn designated(plugin: &livi::Plugin, world: &World, name: &str) -> Option<usize>
     Some(port.index())
 }
 
+/// Ob ein Audio Eingang für den Sidechain ist. Das sagt eine Eigenschaft, seine Gruppe (LSP) oder
+/// nur der Name (Calf).
+fn is_side(world: &World, plugin: &livi::lilv::plugin::Plugin, index: usize) -> bool {
+    if has_property(world, plugin, index, "isSideChain") {
+        return true;
+    }
+    let Some(port) = plugin.port_by_index(index) else {
+        return false;
+    };
+    let uri = |name: &str| world.raw().new_uri(&format!("{PORT_GROUPS}{name}"));
+    let group = port.get(&uri("group"));
+    let of_other =
+        group.is_some_and(|g| world.raw().ask(Some(&g), Some(&uri("sideChainOf")), None));
+    let name = port.name().and_then(|n| n.as_str().map(str::to_lowercase));
+    let named = |n: String| {
+        ["sidechain", "side-chain", "side chain"]
+            .iter()
+            .any(|s| n.contains(s))
+    };
+    of_other || name.is_some_and(named)
+}
+
+const PORT_GROUPS: &str = "http://lv2plug.in/ns/ext/port-groups#";
 const CORE: &str = "http://lv2plug.in/ns/lv2core#";
 
 fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
@@ -271,8 +294,14 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
     // Sidechain Eingänge bekommen einen eigenen Anschluss.
     let mut inputs = Vec::new();
     let mut channels = [0usize; 2];
-    for index in of(PortType::AudioInput) {
-        let port = usize::from(has_property(world, raw, index, "isSideChain"));
+    let audio = of(PortType::AudioInput);
+    let mut side: Vec<bool> = audio.iter().map(|&i| is_side(world, raw, i)).collect();
+    // Ein Haupt Eingang muss bleiben, etwa bei einem Plugin, das nur den Sidechain bearbeitet.
+    if side.iter().all(|s| *s) {
+        side.fill(false);
+    }
+    for (index, side) in audio.into_iter().zip(side) {
+        let port = usize::from(side);
         inputs.push((port, channels[port]));
         channels[port] += 1;
     }
