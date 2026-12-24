@@ -43,7 +43,7 @@ pub const FIELD_CELL_H: f32 = 47.0;
 pub const SWITCH_H: f32 = 26.0;
 /// Höhe der Absenkungsanzeige samt Karte.
 pub const REDUCTION_H: f32 = 76.0;
-/// Höhe der Kennlinien von Kompressor und Sättigung samt Karte.
+/// Höhe der Kennlinien von Kompressor, Sättigung und Clipper samt Karte.
 pub const CURVE_H: f32 = 152.0;
 /// Höhe der Live Anzeige von Tune.
 pub const TUNE_LIVE_H: f32 = 176.0;
@@ -121,6 +121,8 @@ pub enum Display {
     Compressor,
     /// Kennlinie der Sättigung.
     Saturation,
+    /// Kennlinie des weichen Clippers mit der Absenkung.
+    Clip,
     /// Note, Verlauf, Tonart und Klaviatur.
     Tune,
 }
@@ -264,6 +266,19 @@ const LOOKS: &[(&str, Look)] = &[
             choice: Some("Kennlinie"),
             display: Display::Saturation,
             main: &["Drive"],
+            ..PLAIN
+        },
+    ),
+    (
+        "Soft Clip",
+        Look {
+            width: Some(Width::Small),
+            display: Display::Clip,
+            main: &["Eingang", "Schwelle", "Ausgang"],
+            groups: &[
+                ("Clipper", &["Eingang", "Schwelle"]),
+                (OUTPUT, &["Ausgang"]),
+            ],
             ..PLAIN
         },
     ),
@@ -841,7 +856,7 @@ impl Plan {
         match self.display {
             Display::Auto if self.reduction => REDUCTION_H,
             Display::Auto => 0.0,
-            Display::Compressor | Display::Saturation => CURVE_H,
+            Display::Compressor | Display::Saturation | Display::Clip => CURVE_H,
             Display::Tune => TUNE_LIVE_H + GAP + TUNE_KEY_H,
         }
     }
@@ -1221,6 +1236,19 @@ mod tests {
                 vec![("Vorverstärker", 2), (OUTPUT, 1)],
             ]
         );
+    }
+
+    #[test]
+    fn the_clipper_has_three_large_knobs_and_its_curve() {
+        let plan = Plan::of(FxKind::from_name("Soft Clip").unwrap());
+        assert_eq!(titles("Soft Clip"), [vec![("Clipper", 1), (OUTPUT, 1)]]);
+        let order: Vec<_> = cards(&plan)
+            .flat_map(|c| c.lines.iter().flatten())
+            .collect();
+        assert_eq!(order.iter().map(|i| i.index).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(plan.display_height(), CURVE_H);
+        let mut items = cards(&plan).flat_map(|c| c.lines.iter().flatten());
+        assert!(items.all(|i| i.shape == Shape::Main));
     }
 
     #[test]

@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, ElementId, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, canvas, div, px,
+    Context, Div, ElementId, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
+    px,
 };
 
 use crate::assets::{Icon, icon};
@@ -32,6 +32,7 @@ use crate::piano_roll::view::PianoRollView;
 use crate::step_grid::StepGrid;
 use crate::theme::{Color, TRACK_PALETTE_LEN, Theme};
 use crate::timeline::toolstrip::ZoomDir;
+use crate::widgets::floating::Floating;
 
 /// Höhe des Sample Streifens unter den Step Pads.
 const SAMPLE_STRIP_H: f32 = 56.0;
@@ -50,7 +51,7 @@ pub fn row_color(theme: &Theme, row: usize) -> Color {
 }
 
 /// Hinweis beim Überfahren eines Platzhalters.
-struct Tip(&'static str, Theme);
+pub struct Tip(&'static str, Theme);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -68,12 +69,9 @@ impl Render for Tip {
     }
 }
 
-/// Baut den Hinweis eines Platzhalters für `.tooltip(...)`.
-pub fn placeholder_tip(
-    p: Placeholder,
-    theme: Theme,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| Tip(p.tip(), theme)).into()
+/// Baut den Hinweis eines Platzhalters für `.hint(...)`.
+pub fn placeholder_tip(p: Placeholder, theme: Theme) -> impl Fn() -> Tip + 'static {
+    move || Tip(p.tip(), theme)
 }
 
 /// Ein gedämpftes Feld ohne Wirkung mit Rahmen, Text und auf Wunsch einem Pfeil, wie ein
@@ -108,7 +106,7 @@ pub fn placeholder_field(
                     .text_color(Hsla::from(t.text_dim)),
             )
         })
-        .tooltip(placeholder_tip(p, t))
+        .hint(placeholder_tip(p, t))
 }
 
 /// Ein kleiner gedämpfter Knopf ohne Wirkung (M, S, Rec).
@@ -132,7 +130,7 @@ pub fn placeholder_button(
         .text_size(px(FONT_SMALL))
         .text_color(Hsla::from(t.text_dim))
         .child(label)
-        .tooltip(placeholder_tip(p, t))
+        .hint(placeholder_tip(p, t))
 }
 
 /// Senkrechter Trenner in einer Leiste.
@@ -317,7 +315,7 @@ impl BeatPage {
                     .text_color(Hsla::from(t.text_dim))
                     .child("Add to Song")
                     .child("\u{2192}")
-                    .tooltip(placeholder_tip(Placeholder::AddToSong, t)),
+                    .hint(placeholder_tip(Placeholder::AddToSong, t)),
             )
     }
 
@@ -406,7 +404,7 @@ impl BeatPage {
                                 .size(px(16.0))
                                 .text_color(Hsla::from(t.text_dim)),
                         )
-                        .tooltip(placeholder_tip(Placeholder::PatternAdd, t)),
+                        .hint(placeholder_tip(Placeholder::PatternAdd, t)),
                 ),
         )
         .child(
@@ -612,7 +610,7 @@ impl BeatPage {
                     _ => Placeholder::DevicesTab,
                 };
                 base.text_color(Hsla::from(t.text_dim))
-                    .tooltip(placeholder_tip(p, t))
+                    .hint(placeholder_tip(p, t))
             } else if active {
                 base.bg(Hsla::from(t.accent))
                     .text_color(Hsla::from(t.on_accent))
@@ -733,7 +731,7 @@ impl BeatPage {
                     .min_w_0()
                     .h(px(1.0))
                     .bg(Hsla::from(t.border))
-                    .tooltip(placeholder_tip(p, t)),
+                    .hint(placeholder_tip(p, t)),
             )
             .child(label("Start"))
             .child(placeholder_field("beat-sample-start", p, "\u{2013} s", false, &t).w(px(80.0)))

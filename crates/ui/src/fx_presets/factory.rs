@@ -55,6 +55,7 @@ pub fn factory(kind: FxKind) -> &'static [FactoryPreset] {
             Some("Pre 73") => &PRE_73,
             Some("Vintage") => &VINTAGE,
             Some("Tune") => &TUNE,
+            Some("Soft Clip") => &SOFT_CLIP,
             _ => &[],
         },
         _ => &[],
@@ -277,4 +278,12 @@ const TUNE: [FactoryPreset; 3] = [
     preset("Unauffällig", &[("Tempo", 90.0), ("Natürlich", 0.5)]),
     preset("Straff", &[("Tempo", 10.0), ("Natürlich", 0.1)]),
     preset("Harter Effekt", &[("Tempo", 0.0), ("Natürlich", 0.0)]),
+];
+
+// Lauter machen sie über den Eingang. Der Ausgang bleibt auf 0 dB, sonst gingen sie über 0 dBFS.
+const SOFT_CLIP: [FactoryPreset; 4] = [
+    preset("Beat Master", &[("Eingang", 2.5), ("Schwelle", -4.0)]),
+    preset("Drums", &[("Eingang", 3.5), ("Schwelle", -6.0)]),
+    preset("808", &[("Eingang", 2.0), ("Schwelle", -2.0)]),
+    preset("Sehr laut", &[("Eingang", 6.5), ("Schwelle", -6.0)]),
 ];

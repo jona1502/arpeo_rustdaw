@@ -25,7 +25,7 @@ pub(crate) fn params(index: u8) -> &'static [FxParam] {
 }
 
 /// Kurzname und Regler je Effekt.
-const RACK: [(&str, &[FxParam]); 34] = [
+const RACK: [(&str, &[FxParam]); 35] = [
     (
         "Pre 73",
         &[
@@ -1276,6 +1276,23 @@ const RACK: [(&str, &[FxParam]); 34] = [
                 KnobSpec::new(0.0, 1.0, 0.5, Mapping::Linear, Unit::Percent),
             ),
             toggle("Nur Atem", false),
+        ],
+    ),
+    (
+        "Soft Clip",
+        &[
+            knob(
+                "Eingang",
+                KnobSpec::new(0.0, 18.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Schwelle",
+                KnobSpec::new(-24.0, 0.0, -4.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Ausgang",
+                KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
         ],
     ),
 ];

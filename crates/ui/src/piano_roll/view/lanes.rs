@@ -3,14 +3,15 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Render, SharedString, Styled, Window, div, px,
 };
 
 use super::super::lanes::LaneTab;
 use super::PianoRollView;
 use crate::design::FONT_SMALL;
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
 /// Höhe der Kopfleiste, die Reiterzeile liegt um so viel tiefer als das Raster der Fläche.
 const HEADER_H: f32 = 26.0;
@@ -91,9 +92,7 @@ impl PianoRollView {
                         }),
                     )
                 })
-                .when_some(tab.tooltip(), |d, tip| {
-                    d.tooltip(move |_, cx| cx.new(|_| LaneTip(tip, t)).into())
-                });
+                .when_some(tab.tooltip(), |d, tip| d.hint(move || LaneTip(tip, t)));
             row = row.child(item);
         }
         Some(row)

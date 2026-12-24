@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::field_bg;
-use crate::assets::{FONT_FAMILY, Icon, icon};
+use crate::assets::{Icon, icon};
 use crate::design::{DROPDOWN_H, DROPDOWN_W, FIELD_RADIUS, FONT_LABEL};
 use crate::layer::{self, ROOT};
 use crate::theme::{Color, Theme};
@@ -274,8 +274,6 @@ impl Render for Dropdown {
                 .border_color(Hsla::from(t.border_strong))
                 .bg(Hsla::from(t.panel))
                 .shadow_lg()
-                // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
-                .font_family(FONT_FAMILY)
                 .text_size(px(FONT_LABEL))
                 .text_color(Hsla::from(t.text));
             for (ix, item) in self.state.items().iter().enumerate() {
