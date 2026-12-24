@@ -117,3 +117,20 @@ fn no_effect_needs_more_than_four_milliseconds() {
         }
     }
 }
+
+#[test]
+fn no_unusual_rate_exceeds_the_limit() {
+    let mut late = Vec::new();
+    for sr in [
+        8_000.0, 11_025.0, 16_000.0, 22_050.0, 24_000.0, 32_000.0, 37_800.0, 50_000.0, 64_000.0,
+        128_000.0, 176_400.0, 352_800.0, 384_000.0,
+    ] {
+        for (name, told, _) in all(sr) {
+            let ms = told as f32 * 1_000.0 / sr;
+            if name != "Tune" && ms > LIMIT_MS {
+                late.push(format!("{name} bei {sr}: {ms:.2} ms"));
+            }
+        }
+    }
+    assert!(late.is_empty(), "{}", late.join("\n"));
+}
