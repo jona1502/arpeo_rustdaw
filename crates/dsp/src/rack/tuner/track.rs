@@ -71,9 +71,9 @@ const LEAD_STEP: f64 = 0.003;
 const LEAD_FREE: f64 = 0.4;
 /// So viele Auswertungen bestimmen, wohin die Periode laeuft, und so viel davon gilt.
 const RECENT: usize = 8;
+const TREND: f32 = 0.5;
 /// So schnell lernt die Erkennung ungleicher Perioden je Marke.
 const UNEVEN: f64 = 0.15;
-const TREND: f32 = 0.5;
 
 /// Platz fuer Summen der Leistung.
 const POWERS: usize = 1_024;
@@ -133,36 +133,56 @@ impl Line {
     }
 }
 
-/// Tabelle eines gefensterten Sinc fuer gebrochenes Lesen.
+/// Stufen je Oktave fuer schnelleres Lesen.
+const SPEEDS: usize = 6;
+
+/// Tabellen eines gefensterten Sinc fuer gebrochenes Lesen. Jede weitere ist fuer eine hoehere
+/// Lesegeschwindigkeit und laesst nur durch, was danach noch unter die halbe Abtastrate passt.
 pub struct Sinc(Vec<[f32; TAPS]>);
 
 impl Sinc {
     pub fn new() -> Self {
         let half = TAPS as f64 / 2.0;
-        let table = (0..=PHASES)
+        let table = (0..(SPEEDS + 1) * (PHASES + 1))
             .map(|p| {
-                let frac = p as f64 / PHASES as f64;
-                std::array::from_fn(|i| {
+                let speed = (-((p / (PHASES + 1)) as f64) / SPEEDS as f64).exp2();
+                let frac = (p % (PHASES + 1)) as f64 / PHASES as f64;
+                let row: [f64; TAPS] = std::array::from_fn(|i| {
                     let x = i as f64 - (half - 1.0) - frac;
                     let sinc = if x.abs() < 1e-9 {
-                        1.0
+                        speed
                     } else {
-                        (PI * x).sin() / (PI * x)
+                        (PI * speed * x).sin() / (PI * x)
                     };
                     // Blackman Fenster.
                     let w = 0.42 + 0.5 * (PI * x / half).cos() + 0.08 * (TAU * x / half).cos();
-                    (sinc * w.max(0.0)) as f32
-                })
+                    sinc * w.max(0.0)
+                });
+                // Ohne Schwankung der Lautstaerke von Stelle zu Stelle.
+                let sum: f64 = row.iter().sum();
+                row.map(|k| (k / sum) as f32)
             })
             .collect();
         Self(table)
     }
 
+    /// Tabelle fuer eine Lesegeschwindigkeit bis 2, bis 1 ist es immer die erste.
+    pub fn table(speed: f64) -> usize {
+        let step = (speed.max(1.0).log2() * SPEEDS as f64 - 0.01).ceil();
+        (step.max(0.0) as usize).min(SPEEDS)
+    }
+
     /// Gewichte fuer den Anteil `frac` von 0 bis 1.
     pub fn kernel(&self, frac: f32) -> [f32; TAPS] {
+        self.kernel_from(0, frac)
+    }
+
+    /// Dasselbe aus der Tabelle `table`.
+    pub fn kernel_from(&self, table: usize, frac: f32) -> [f32; TAPS] {
         let at = frac.clamp(0.0, 1.0) * PHASES as f32;
         let i = (at as usize).min(PHASES - 1);
         let t = at - i as f32;
+        let i = i + table.min(SPEEDS) * (PHASES + 1);
         let (a, b) = (&self.0[i], &self.0[i + 1]);
         std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
     }

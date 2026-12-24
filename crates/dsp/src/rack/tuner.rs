@@ -240,8 +240,9 @@ struct Grain {
     /// Derselbe Abstand mit Bruchteil.
     lag: f64,
     kernel: [f32; TAPS],
-    /// Lesegeschwindigkeit, 1 laesst die Formanten stehen.
+    /// Lesegeschwindigkeit, 1 laesst die Formanten stehen, und die Tabelle dazu.
     speed: f64,
+    table: usize,
     gain: f32,
     on: bool,
 }
@@ -348,6 +349,7 @@ impl Tuner {
                 lag: 0.0,
                 kernel: [0.0; TAPS],
                 speed: 1.0,
+                table: 0,
                 gain: 0.0,
                 on: false,
             }; GRAINS],
@@ -554,6 +556,11 @@ impl Tuner {
                     mark += period;
                 }
                 let centre = mark + latency;
+                // Verschobene Formanten lesen auch hinter der Marke, bei "Live" fehlt das noch.
+                let speed = self.speed();
+                if self.is_live() && speed != 1.0 {
+                    mark -= (Self::span(speed, period) / period).ceil() * period;
+                }
                 self.launch(mark, centre, period, target);
                 self.dry = Dry::Out(centre, period.min(centre - now));
             }
@@ -599,17 +606,27 @@ impl Tuner {
         self.choice(LIVE) == 1
     }
 
+    /// Lesegeschwindigkeit der Stuecke, 1 laesst die Formanten stehen.
+    fn speed(&self) -> f64 {
+        f64::from((self.formant.get() / 12.0).exp2())
+    }
+
+    /// So weit liest ein Stueck mit dieser Geschwindigkeit naeher am Jetzt als an seiner Marke.
+    fn span(speed: f64, period: f64) -> f64 {
+        (1.0 - speed.min(1.0 / speed)) * period + TAPS as f64
+    }
+
     /// Juengste Marke, deren Stueck um `centre` nie in die Zukunft liest. Der Rueckstand liegt
     /// zwischen 0 und einer Periode, mit verschobenen Formanten bis zu einer halben mehr.
     fn past_mark(&mut self, centre: f64, period: f64) -> f64 {
-        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let speed = self.speed();
         let least = if speed == 1.0 {
             // Eine Stimme, die schon richtig ist, soll nicht um eine Periode kippen.
             let near = if self.mix.get() < 1.0 { NEAR.1 } else { NEAR.0 };
             let steady = 100.0 * self.effort < IN_TUNE.1;
             (if steady { -near } else { BEHIND }) * period
         } else {
-            (1.0 - speed.min(1.0 / speed)) * period + TAPS as f64
+            Self::span(speed, period)
         };
         let last = centre - least;
         let mark = self.tracker.mark_near(last);
@@ -637,7 +654,7 @@ impl Tuner {
         let whole = back.ceil();
         // Hoehere Formanten: schneller lesen und im selben Mass kuerzer, sonst laegen vier Perioden
         // im Stueck.
-        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let speed = self.speed();
         let reach = period / speed.max(1.0);
         let ratio = spacing / period;
         let left = period.min(centre - now).max(1.0).min(reach);
@@ -660,6 +677,7 @@ impl Tuner {
                 None => (centre, reach),
             },
             speed,
+            table: Sinc::table(speed),
             back: whole as u64,
             lag: back,
             kernel: self.sinc.kernel((whole - back) as f32),
@@ -725,7 +743,7 @@ impl Tuner {
             // Zeit der Marke plus Weg im Stueck, in Samples vor jetzt.
             let back = (g.lag + away * (1.0 - g.speed)).clamp(TAPS as f64, self.reach);
             let whole = back.ceil();
-            let kernel = self.sinc.kernel((whole - back) as f32);
+            let kernel = self.sinc.kernel_from(g.table, (whole - back) as f32);
             let at = self.now.wrapping_sub(whole as u64);
             for (out, line) in wet.iter_mut().zip(&self.lines) {
                 *out += w * line.read(at, &kernel);
