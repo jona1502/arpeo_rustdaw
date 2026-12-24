@@ -60,6 +60,8 @@ pub mod refresher;
 pub mod rider;
 /// Raumhall durch Faltung mit berechneten Raeumen.
 pub mod room;
+/// Spitzen weich abfangen, mit fester Decke bei 0 dBFS.
+pub mod soft_clip;
 /// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
 pub mod stereo_maker;
 /// Klang einer Bandmaschine.
