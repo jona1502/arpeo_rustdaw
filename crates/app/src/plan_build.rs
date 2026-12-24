@@ -245,12 +245,12 @@ fn plan_output(project: &Project, track: &Track) -> Option<usize> {
     project.tracks.iter().position(|t| t.id == target)
 }
 
-/// Die Kabel aller Plugins auf Spuren. Zeigt eines auf eine Spur, die es nicht gibt, fehlt es.
+/// Die Kabel aller Plugins auf Spuren, die wirken ([`Project::active_cables`]).
 pub fn plan_cables(project: &Project) -> (Vec<PlanKey>, Vec<PlanTap>) {
     let index = |id| project.tracks.iter().position(|t| t.id == id);
     let (mut keys, mut taps) = (Vec::new(), Vec::new());
     for (track, t) in project.tracks.iter().enumerate() {
-        for (slot, cables) in t.cables() {
+        for (slot, cables) in project.active_cables(t) {
             keys.extend(cables.sidechain.and_then(index).map(|source| PlanKey {
                 track,
                 slot,

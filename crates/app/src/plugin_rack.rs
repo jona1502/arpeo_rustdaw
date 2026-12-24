@@ -328,17 +328,16 @@ impl OfflinePlugin {
 
 /// Alle Plugins des Projekts mit den Anschlüssen, die es braucht.
 fn references(project: &Project) -> impl Iterator<Item = (&PluginRef, Connected)> {
-    let on_tracks = project.tracks.iter().flat_map(move |t| {
-        t.inserts.iter().filter_map(Slot::external).map(move |p| {
-            let mut targets = p.cables.targets();
-            let connected = Connected {
-                side: p
-                    .cables
-                    .sidechain
-                    .is_some_and(|s| project.check_sidechain(t.id, s).is_ok()),
-                outputs: targets.any(|(_, id)| project.track(id).is_some()),
-            };
-            (p, connected)
+    let on_tracks = project.tracks.iter().flat_map(|t| {
+        let active = project.active_cables(t);
+        let slots = t.inserts.iter().enumerate();
+        slots.filter_map(move |(slot, s)| {
+            let cables = active.iter().find(|(i, _)| *i == slot).map(|(_, c)| c);
+            let connected = cables.map_or_else(Connected::default, |c| Connected {
+                side: c.sidechain.is_some(),
+                outputs: c.targets().next().is_some(),
+            });
+            Some((s.external()?, connected))
         })
     });
     // Am Master wirken Kabel nicht.

@@ -78,8 +78,14 @@ impl Wiring {
         let slot = project.track(track)?.inserts.get(key.1)?;
         let reason = |r: Result<(), RouteError>| r.err().map(|e| e.to_string());
         let others = project.tracks.iter().filter(|t| t.id != track);
+        // Ein Kabel auf die eigene Spur, etwa nach dem Verschieben, zählt als frei.
+        let mut cables = slot.external()?.cables.clone();
+        cables.sidechain = cables.sidechain.filter(|s| *s != track);
+        for target in &mut cables.outputs {
+            *target = target.filter(|t| *t != track);
+        }
         Some(Self {
-            cables: slot.external()?.cables.clone(),
+            cables,
             others: others
                 .map(|t| Other {
                     id: t.id,
@@ -92,21 +98,32 @@ impl Wiring {
         })
     }
 
-    fn name(&self, track: Option<TrackId>) -> &str {
-        let other = self.others.iter().find(|o| Some(o.id) == track);
-        other.map_or("–", |o| o.name.as_str())
+    fn other(&self, track: Option<TrackId>) -> Option<&Other> {
+        self.others.iter().find(|o| Some(o.id) == track)
+    }
+
+    /// Name der Spur am Kabel, mit dem Grund, wenn es nicht wirkt.
+    fn name(&self, track: Option<TrackId>, blocked: impl Fn(&Other) -> &Option<String>) -> String {
+        match self.other(track) {
+            None => "–".to_owned(),
+            Some(o) => label(o, blocked(o)),
+        }
     }
 
     /// Die Schaltflächen: Kennung, Beschriftung, Liste dahinter.
     fn buttons(&self, view: &PluginView) -> Vec<(&'static str, String, PluginList)> {
         let mut out = Vec::new();
         if view.sidechain {
-            let label = format!("Sidechain: {}", self.name(self.cables.sidechain));
+            let label = format!(
+                "Sidechain: {}",
+                self.name(self.cables.sidechain, |o| &o.source)
+            );
             out.push(("sidechain", label, PluginList::Sidechain));
         }
         if view.outputs > 0 {
-            let wired =
-                |(i, t): (usize, _)| i < view.outputs && self.others.iter().any(|o| o.id == t);
+            let wired = |(i, t): (usize, _)| {
+                i < view.outputs && self.other(Some(t)).is_some_and(|o| o.target.is_none())
+            };
             let n = self.cables.targets().filter(|&c| wired(c)).count();
             let label = format!("Ausgänge: {n} von {}", view.outputs);
             out.push(("outputs", label, PluginList::Outputs));
@@ -122,7 +139,11 @@ impl Wiring {
             PluginList::Outputs if view.outputs > 0 => {
                 let row = |i| Row {
                     // Der Haupt Ausgang ist der erste.
-                    label: format!("Ausgang {}: {}", i + 2, self.name(self.cables.output(i))),
+                    label: format!(
+                        "Ausgang {}: {}",
+                        i + 2,
+                        self.name(self.cables.output(i), |o| &o.target)
+                    ),
                     marked: false,
                     act: Some(Act::Show(PluginList::Output(i))),
                 };
@@ -155,6 +176,13 @@ impl Wiring {
             }
         });
         Some(std::iter::once(none).chain(others).collect())
+    }
+}
+
+fn label(other: &Other, blocked: &Option<String>) -> String {
+    match blocked {
+        Some(why) => format!("{} ({why})", other.name),
+        None => other.name.clone(),
     }
 }
 

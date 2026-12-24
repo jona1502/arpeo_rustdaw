@@ -79,10 +79,15 @@ impl FrozenTracks {
         self.map.get(&track)
     }
 
-    /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt und dem Tempo `bpm` passt.
+    /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt und dem Tempo `bpm` passt. Mit
+    /// einem Kabel daran, das erst danach wirkt, passt sie nicht.
     pub fn is_frozen(&self, project: &Project, track: TrackId, bpm: f32) -> bool {
         self.map.get(&track).is_some_and(|f| {
-            f.bpm.to_bits() == bpm.to_bits() && track_hash(project, track) == Some(f.hash)
+            f.bpm.to_bits() == bpm.to_bits()
+                && track_hash(project, track) == Some(f.hash)
+                && project
+                    .track(track)
+                    .is_some_and(|t| cable_blocker(project, t).is_none())
         })
     }
 
@@ -160,6 +165,26 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Warum ein Kabel das Einfrieren verhindert: die Datei entsteht aus der Spur allein, danach liefe es
+/// ins Leere.
+fn cable_blocker(project: &Project, track: &Track) -> Option<&'static str> {
+    if let Some((_, cables)) = project.active_cables(track).first() {
+        return Some(if cables.sidechain.is_some() {
+            "Ein Sidechain der Spur hört auf eine andere"
+        } else {
+            "Weitere Ausgänge eines Plugins spielen auf anderen Spuren"
+        });
+    }
+    let feeds = |o: &Track| {
+        let cables = project.active_cables(o);
+        cables
+            .iter()
+            .any(|(_, c)| c.targets().any(|(_, id)| id == track.id))
+    };
+    let fed = project.tracks.iter().any(feeds);
+    fed.then_some("Der Ausgang eines Plugins spielt auf dieser Spur")
+}
+
 /// Grund, warum eine Spur sich nicht einfrieren lässt, `None` wenn es geht. `has_file` sagt, ob
 /// zu einer Datei Kennung ein Pfad bekannt ist.
 pub fn freeze_blocker(
@@ -183,22 +208,8 @@ pub fn freeze_blocker(
     {
         return Some("Andere Spuren geben in diese Spur aus".to_owned());
     }
-    // Die Datei entsteht aus der Spur allein, ein Kabel liefe danach ins Leere.
-    let exists = |id: TrackId| project.track(id).is_some();
-    for (_, cables) in t.cables() {
-        if cables.sidechain.is_some_and(exists) {
-            return Some("Ein Sidechain der Spur hört auf eine andere".to_owned());
-        }
-        if cables.targets().any(|(_, id)| exists(id)) {
-            return Some("Weitere Ausgänge eines Plugins spielen auf anderen Spuren".to_owned());
-        }
-    }
-    let feeds = |o: &Track| {
-        let mut targets = o.cables().flat_map(|(_, c)| c.targets());
-        o.id != track && targets.any(|(_, id)| id == track)
-    };
-    if project.tracks.iter().any(feeds) {
-        return Some("Der Ausgang eines Plugins spielt auf dieser Spur".to_owned());
+    if let Some(why) = cable_blocker(project, t) {
+        return Some(why.to_owned());
     }
     for c in &t.clips {
         if let ClipContent::Audio { asset, .. } = &c.content

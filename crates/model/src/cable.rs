@@ -3,7 +3,7 @@
 //!
 //! Beides steht am Plugin selbst ([`crate::PluginRef`]) und wandert mit ihm beim Verschieben. Bei
 //! den Inserts des Masters wirkt es nicht. Zeigt ein Kabel auf eine gelöschte Spur, tut es nichts,
-//! bis ein Undo sie zurückholt.
+//! bis ein Undo sie zurückholt. Was wirkt, sagt [`Project::active_cables`].
 
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +85,27 @@ impl Project {
             Some(TrackKind::Midi) => Err(RouteError::NoAudio),
             _ => Ok(()),
         }
+    }
+
+    /// Die Kabel der Spur, die wirken, je Platz mit mindestens einem. Es fehlen Kabel auf Spuren, die
+    /// es nicht gibt, auf die eigene (etwa nach dem Verschieben eines Plugins) und im Kreis (etwa
+    /// nach einem neuen Ausgang der Spur).
+    #[must_use]
+    pub fn active_cables(&self, track: &Track) -> Vec<(usize, PluginCables)> {
+        let active = track.cables().map(|(slot, cables)| {
+            let source = |s: &TrackId| self.check_sidechain(track.id, *s).is_ok();
+            let mut out = PluginCables {
+                sidechain: cables.sidechain.filter(source),
+                ..PluginCables::default()
+            };
+            for (i, target) in cables.targets() {
+                if self.check_plugin_output(track.id, target).is_ok() {
+                    out.set_output(i, Some(target));
+                }
+            }
+            (slot, out)
+        });
+        active.filter(|(_, c)| !c.is_empty()).collect()
     }
 
     /// Ob von `from` ein Kabel nach `to` gehen darf, ohne dass ein Kreis entsteht.

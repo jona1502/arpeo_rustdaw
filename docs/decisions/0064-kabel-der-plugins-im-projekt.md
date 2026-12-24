@@ -11,6 +11,7 @@ Engine und Host können Sidechain und weitere Ausgänge, es fehlt die Wahl von Q
 * `PluginRef` bekommt das Feld `cables` mit `sidechain` (eine Spur) und `outputs` (eine Zielspur je weiterem Ausgang). Die Kabel gehören damit zum Plugin und wandern beim Verschieben mit. Ohne Kabel fehlt das Feld in der Datei, ältere Dateien bleiben gültig.
 * `Project::check_sidechain` und `check_plugin_output` verhindern Kreise. Ziel eines Ausgangs ist eine Audio Spur oder ein Bus.
 * Zeigt ein Kabel auf eine gelöschte Spur, tut es nichts. Undo bringt es mit der Spur zurück.
+* Schließt ein später gelegter Ausgang oder Send einen Kreis, geht er vor. Das Kabel wirkt dann nicht, im Fenster steht der Grund daneben.
 * Gewählt wird im Effektfenster, jede Wahl ist ein Undo Schritt.
 * Der Host schaltet nur ein, was gelegt ist. Das gilt auch beim Export, und die Datei einer einzelnen Spur enthält den Sidechain.
 * Eine Spur, an der ein Kabel hängt, lässt sich nicht einfrieren. Als Quelle eines Sidechains geht es.
