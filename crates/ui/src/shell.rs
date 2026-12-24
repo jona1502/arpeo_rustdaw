@@ -723,6 +723,16 @@ impl ShellState {
         self.link.insert_reduction(key)
     }
 
+    /// Was die Tonhöhen Korrektur im Platz hört, siehe [`EngineLink::insert_pitch`].
+    pub fn insert_pitch(&self, key: Key) -> Option<crate::link::PitchFrame> {
+        self.link.insert_pitch(key)
+    }
+
+    /// Die Verzögerung des Effekts im Platz in ms, siehe [`EngineLink::insert_delay`].
+    pub fn insert_delay(&self, key: Key) -> Option<f32> {
+        self.link.insert_delay(key)
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -762,6 +772,7 @@ mod record;
 mod record_input_tests;
 #[cfg(test)]
 mod takes_tests;
+mod tune;
 
 pub use project::FileCommand;
 use project::ProjectFiles;
@@ -1275,6 +1286,7 @@ impl Shell {
         let state = &self.state;
         self.effects
             .tick_reduction(|key| state.insert_reduction(key), dt, cx);
+        self.sync_tune(now, dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);
@@ -1558,6 +1570,7 @@ impl Shell {
         self.song_page
             .update(cx, |page, cx| page.set_overview(overview, cx));
         self.state.set_audio_log(self.prefs.audio_log_minutes());
+        self.effects.set_advanced(self.prefs.advanced_effects(), cx);
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));

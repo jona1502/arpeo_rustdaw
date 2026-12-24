@@ -152,7 +152,7 @@ use rustdaw_dsp::flanger::Flanger;
 use rustdaw_dsp::gate::Gate;
 use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::phaser::Phaser;
-use rustdaw_dsp::rack::{RackEffect, RackKind};
+use rustdaw_dsp::rack::{PitchReading, RackEffect, RackKind};
 use rustdaw_dsp::reverb::Reverb;
 use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
@@ -431,6 +431,14 @@ impl InsertFx {
         }
     }
 
+    /// Was eine Tonhoehen Korrektur gerade hoert, `None` bei allen anderen Arten.
+    pub fn pitch_reading(&self) -> Option<PitchReading> {
+        match self {
+            Self::Rack(_, fx, _) => fx.pitch_reading(),
+            _ => None,
+        }
+    }
+
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
             Self::Limiter(_, dry) | Self::Denoise(_, dry) => Some(dry),
@@ -703,7 +711,7 @@ pub struct InsertChain {
     primed: bool,
     /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
     probe: Option<Box<Probe>>,
-    /// Meldet die Absenkung der Plaetze, `None` ausserhalb einer Engine (ADR 0067).
+    /// Meldet Absenkung und Tonhoehe der Plaetze, `None` ausserhalb einer Engine (ADR 0067, 0070).
     reduction: Option<ReductionWriter>,
 }
 
@@ -736,7 +744,7 @@ impl InsertChain {
         }
     }
 
-    /// Meldet ab jetzt die Absenkung der Plaetze an `writer`. Beim Bau der Engine.
+    /// Meldet ab jetzt Absenkung und Tonhoehe der Plaetze an `writer`. Beim Bau der Engine.
     pub(crate) fn report_reduction(&mut self, writer: Option<ReductionWriter>) {
         self.reduction = writer;
     }
@@ -1060,6 +1068,7 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        let ms_per_sample = 1000.0 / self.sample_rate.max(1.0);
         let Self {
             slots,
             dry_l,
@@ -1174,11 +1183,18 @@ impl InsertChain {
             if let Some(p) = probed {
                 p.write_post(left, right);
             }
+            if let Some(writer) = reduction {
+                writer.report_delay(index, fx.latency_samples() as f32 * ms_per_sample);
+            }
             if !s.bypass
                 && let Some(writer) = reduction
-                && let Some(db) = fx.reduction_db()
             {
-                writer.report(index, db);
+                if let Some(db) = fx.reduction_db() {
+                    writer.report(index, db);
+                }
+                if let Some(reading) = fx.pitch_reading() {
+                    writer.report_pitch(index, &reading);
+                }
             }
         }
         declick.process(left, right);

@@ -23,14 +23,15 @@ use gpui::{
     MouseUpEvent, ParentElement, Styled, Subscription, TextOverflow, Window, anchored, deferred,
     div, point, px,
 };
-use rustdaw_model::Project;
+use rustdaw_model::{KeyMode, Project};
 
-use crate::assets::{Icon, icon};
+use crate::assets::{FONT_FAMILY, Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
+use crate::fx_look;
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
 use crate::history::InsertState;
-use crate::link::SpectrumFrame;
+use crate::link::{PitchFrame, SpectrumFrame};
 use crate::mixer::full::insert_move::SlotOrder;
 use crate::plugin_instances::{PluginInstances, PluginView};
 use crate::popup::effect_fx::{KnobSet, fx_body};
@@ -38,7 +39,9 @@ use crate::popup::effect_logic::{
     EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, moved_keys, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
+use crate::popup::fx_layout::{footer, small, view_switch};
 use crate::popup::preset_panel::PresetPanel;
+use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
@@ -46,7 +49,7 @@ use crate::widgets::checkbox::checkbox;
 /// Durchmesser einer Regler Attrappe in Pixeln.
 const KNOB: f32 = 40.0;
 /// Innenabstand des Rumpfes in Pixeln.
-const BODY_PAD: f32 = 14.0;
+const BODY_PAD: f32 = fx_look::PAD;
 
 /// Ein laufendes Verschieben: das Fenster und wo in ihm gegriffen wurde.
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +75,8 @@ pub struct EffectLayer {
     values: FxValues,
     /// Die Regler der Fenster mit eingebautem Effekt.
     knobs: HashMap<Key, KnobSet>,
+    /// Alle Regler statt der einfachen Ansicht, für alle Fenster (ADR 0070).
+    advanced: bool,
     /// Die offene Liste "Presets", höchstens eine (ADR 0068).
     preset_panel: Option<(Key, Entity<PresetPanel>, Subscription)>,
 }
@@ -95,8 +100,8 @@ impl EffectLayer {
             panel.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         for (key, info) in infos {
-            self.windows.set_size(*key, window_size(&info.effect));
             let Some(kind) = FxKind::from_name(&info.effect) else {
+                self.windows.set_size(*key, window_size(&info.effect));
                 self.knobs.remove(key);
                 continue;
             };
@@ -104,11 +109,22 @@ impl EffectLayer {
                 Some(set) if set.kind == kind => set.set_theme(theme, cx),
                 _ => {
                     let values = self.values.values(*key, kind);
-                    let set = KnobSet::build(*key, kind, &values, theme, cx);
+                    let set = KnobSet::build(*key, kind, &values, theme, self.advanced, cx);
+                    self.windows.set_size(*key, set.size());
                     self.knobs.insert(*key, set);
                 }
             }
         }
+    }
+
+    /// Wechselt in allen Fenstern zwischen allen Reglern und der einfachen Ansicht.
+    pub fn set_advanced(&mut self, advanced: bool, cx: &mut Context<Shell>) {
+        self.advanced = advanced;
+        for (key, set) in &mut self.knobs {
+            set.set_advanced(advanced, cx);
+            self.windows.set_size(*key, set.size());
+        }
+        cx.notify();
     }
 
     /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
@@ -150,6 +166,43 @@ impl EffectLayer {
             if let Some(meter) = self.knobs.get(&key).and_then(|set| set.meter.as_ref()) {
                 meter.update(cx, |m, cx| m.tick(read(key), dt, cx));
             }
+        }
+    }
+
+    /// Ob ein Tune Fenster offen ist.
+    pub fn tune_open(&self) -> bool {
+        self.open_tunes().next().is_some()
+    }
+
+    /// Die offenen Tune Fenster.
+    fn open_tunes(&self) -> impl Iterator<Item = (Key, &Entity<TuneView>)> {
+        self.windows
+            .keys()
+            .iter()
+            .filter_map(|&key| Some((key, self.knobs.get(&key)?.tune.as_ref()?)))
+    }
+
+    /// Die Tune Ansicht des Platzes, auch bei geschlossenem Fenster.
+    #[cfg(test)]
+    pub(crate) fn tune_view(&self, key: Key) -> Option<&Entity<TuneView>> {
+        self.knobs.get(&key)?.tune.as_ref()
+    }
+
+    /// Gibt den offenen Tune Fenstern Messwert und Verzögerung, die `read` für ihren Platz
+    /// liefert, und die Tonart des Projekts (ADR 0070).
+    pub fn tick_tune(
+        &self,
+        read: impl Fn(Key) -> (Option<PitchFrame>, Option<f32>),
+        project_key: Option<(u8, KeyMode)>,
+        dt: f32,
+        cx: &mut Context<Shell>,
+    ) {
+        for (key, tune) in self.open_tunes() {
+            let (frame, delay) = read(key);
+            tune.update(cx, |t, cx| {
+                t.set_delay(delay, cx);
+                t.tick(frame, project_key, dt, cx);
+            });
         }
     }
 
@@ -348,6 +401,9 @@ impl EffectLayer {
         for key in closed {
             self.focus.remove(key);
             self.preset_panel.take_if(|(k, _, _)| k == key);
+            if let Some(tune) = self.knobs.get(key).and_then(|set| set.tune.as_ref()) {
+                tune.update(cx, |t, cx| t.clear(cx));
+            }
         }
         if self.drag.is_some_and(|d| closed.contains(&d.key)) {
             self.drag = None;
@@ -498,12 +554,21 @@ fn effect_window(
     };
     // Bypass und Zurücksetzen in der Titelleiste. Der Klick darauf soll das Fenster nicht
     // ziehen, deshalb hält die Hülle ihn zurück.
+    let shell = cx.entity();
+    let view = fx.filter(|(set, _)| set.has_simple()).map(|(set, values)| {
+        let noted = set.noted(&values.values(key, set.kind), cx);
+        let switch = move |on: bool, _: &mut Window, cx: &mut App| {
+            shell.update(cx, |shell, cx| shell.set_advanced_effects(on, cx));
+        };
+        view_switch(set.simple().is_none(), &noted, &t, switch)
+    });
     let mut header_actions = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(view)
         .child(checkbox(
             "effect-bypass",
             "Bypass",
@@ -566,15 +631,31 @@ fn effect_window(
             }),
         )
         .child(
+            // Der Name steht immer ganz da, gekürzt werden nur Spur und Platz.
             div()
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
+                .items_center()
+                .gap(px(8.0))
                 .whitespace_nowrap()
-                .text_overflow(TextOverflow::Truncate("…".into()))
                 .text_size(px(FONT_RULER))
-                .font_weight(FontWeight::MEDIUM)
-                .child(info.title.clone()),
+                .child(
+                    div()
+                        .debug_selector(|| "effect-name".into())
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .child(info.effect.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .text_color(muted)
+                        .child(info.place.clone()),
+                ),
         )
         .child(header_actions)
         .child(
@@ -616,7 +697,13 @@ fn effect_window(
         .child("Entfernen");
     let (content, hint) = match fx {
         // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
-        Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
+        Some((set, values)) => {
+            let note = set.note.clone().filter(|_| set.simple().is_some());
+            (
+                fx_body(key, set, values, &t, cx),
+                note.map(IntoElement::into_any_element),
+            )
+        }
         None if let Some(instance) = info.instance => (
             plugin_body(key, instance, &info.title, plugin, presets_open, &t, cx),
             None,
@@ -651,33 +738,23 @@ fn effect_window(
                     },
                 )
                 .into_any_element(),
-            Some("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
+            Some(
+                small(
+                    "Regler folgen, sobald die Engine den Effekt liefert (Spur A).",
+                    &t,
+                )
+                .into_any_element(),
+            ),
         ),
     };
     let body = div()
         .flex()
         .flex_col()
         .flex_1()
-        .gap(px(12.0))
+        .gap(px(fx_look::GAP))
         .p(px(BODY_PAD))
         .child(content)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(muted)
-                        .children(hint),
-                )
-                .child(remove),
-        );
+        .child(footer(hint, remove));
     // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
     let presets = panel.map(|panel| {
         div()
@@ -694,6 +771,8 @@ fn effect_window(
         .flex()
         .flex_col()
         .w(px(width))
+        // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
+        .font_family(FONT_FAMILY)
         .rounded(px(POPUP_RADIUS))
         .border_1()
         .border_color(Hsla::from(t.border_strong))

@@ -347,12 +347,20 @@ mod tests {
     #[test]
     fn a_factory_preset_keeps_the_key_of_the_song() {
         let kind = FxKind::from_name("Tune").unwrap();
-        let mut current = defaults(kind);
-        (current[0], current[1], current[2], current[5]) = (9.0, 2.0, 333.0, 2.0);
+        let name = |i: usize| kind.param(i).unwrap().name;
+        let current: Vec<f32> = (0..kind.param_count())
+            .map(|i| kind.param(i).unwrap().value_at(0.7))
+            .collect();
         for p in factory(kind) {
             let got = p.resolve(kind, &current);
-            assert_eq!((got[0], got[1], got[5]), (9.0, 2.0, 2.0), "{}", p.name);
-            assert_ne!(got[2], 333.0, "{}", p.name);
+            for i in 0..got.len() {
+                let kept = factory::OF_THE_SONG.contains(&name(i));
+                assert!(!kept || got[i] == current[i], "{} {}", p.name, name(i));
+            }
+            assert_ne!(got, current, "{}", p.name);
+        }
+        for name in ["Tonart", "Grundton", "Tonleiter", "Live"] {
+            assert!(factory::OF_THE_SONG.contains(&name), "{name}");
         }
     }
 
