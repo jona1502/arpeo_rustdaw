@@ -1084,9 +1084,9 @@ impl InsertChain {
                     s.wet_wait = latency;
                 } else {
                     s.wet.set_target(1.0);
-                    // Ein Effekt mit Verzoegerung gaebe einen harten Anfang seines Eingangs erst
+                    // Ein Effekt mit Leitungen darin gaebe einen harten Anfang seines Eingangs erst
                     // nach seiner Zeit wieder, wenn die Blende laengst vorbei ist.
-                    s.fresh = primed && fx.has_buffers();
+                    s.fresh = primed;
                 }
             } else if s.wet_wait == 0 {
                 s.wet.set_target(1.0);
