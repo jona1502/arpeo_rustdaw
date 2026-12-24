@@ -148,11 +148,11 @@ impl KnobSpec {
             Unit::Ms if v >= 100.0 => format!("{} ms", decimal(v, 0, false)),
             Unit::Ms => format!("{} ms", decimal(v, 1, true)),
             Unit::Percent => format!("{} %", decimal(v * 100.0, 0, false)),
-            Unit::Cent => decimal(v, 2, false),
+            Unit::Cent => format!("{} ct", decimal(v.round() + 0.0, 0, false)),
             Unit::Semitones => {
                 // Ohne Vorzeichen vor der Null.
                 let r = (v * 10.0).round() / 10.0 + 0.0;
-                decimal(r, 2, false)
+                format!("{} HT", decimal(r, 1, true))
             }
             Unit::None if v.abs() >= 10.0 => decimal(v, 1, false),
             Unit::None => decimal(v, 2, false),
