@@ -448,6 +448,7 @@ impl<const N: usize> Synth<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::max_step as step;
 
     const SR: f32 = 48_000.0;
 
@@ -723,5 +724,198 @@ mod tests {
         assert_eq!(s.active_voices(), 0, "Note haengt");
         let (l, _) = block(&mut s, 256);
         assert_eq!(energy(&l), 0.0);
+    }
+
+    fn held(p: SynthParams) -> Synth<4> {
+        let mut s = synth(p);
+        s.note_on(45, 1.0, 0);
+        s.note_on(52, 1.0, 0);
+        block(&mut s, 4_800);
+        s
+    }
+
+    /// Weicher Klang ohne Spruenge in der Welle, so faellt jedes Knacken auf.
+    fn soft() -> SynthParams {
+        SynthParams {
+            osc1_wave: Waveform::Sine,
+            osc2_wave: Waveform::Sine,
+            osc2_detune_cents: 0.0,
+            stereo_spread: 0.0,
+            ..quick()
+        }
+    }
+
+    #[test]
+    fn turning_values_does_not_click() {
+        let calm = {
+            let mut s = held(soft());
+            step(&block(&mut s, 9_600).0)
+        };
+        type Turn = fn(&mut SynthParams);
+        let turns: [(&str, Turn, f32); 9] = [
+            ("gain", |p| p.gain = 0.0, 1.5),
+            ("mix", |p| p.osc_mix = 1.0, 1.5),
+            ("cutoff", |p| p.cutoff_hz = 60.0, 1.5),
+            ("resonance", |p| p.resonance = 1.0, 1.5),
+            ("width", |p| p.width = 1.0, 2.5),
+            ("drive", |p| p.drive = 1.0, 8.0),
+            ("wave", |p| p.osc1_wave = Waveform::Triangle, 2.0),
+            ("filter", |p| p.filter_mode = FilterMode::HighPass, 3.0),
+            ("mode", |p| p.voice_mode = VoiceMode::Mono, 3.0),
+        ];
+        for (name, turn, allowed) in turns {
+            let mut s = held(soft());
+            let mut p = soft();
+            turn(&mut p);
+            let before = block(&mut s, 100).0;
+            s.change_params(&p);
+            let after = block(&mut s, 4_800).0;
+            let joined = [&before[..], &after[..]].concat();
+            let worst = step(&joined);
+            assert!(worst < calm * allowed, "{name}: {worst} statt {calm}");
+        }
+    }
+
+    #[test]
+    fn a_change_reaches_exactly_its_target() {
+        let mut p = quick();
+        p.gain = 0.1;
+        p.cutoff_hz = 777.0;
+        p.width = 0.4;
+        let mut s = held(quick());
+        s.change_params(&p);
+        block(&mut s, 2_000);
+        assert_eq!(s.params, p);
+        assert!(!s.changing());
+        // Auch ein Wechsel, der ausblendet, und ein weiterer mitten darin.
+        p.osc1_wave = Waveform::Saw;
+        s.change_params(&p);
+        block(&mut s, 50);
+        p.gain = 0.2;
+        s.change_params(&p);
+        block(&mut s, 2_000);
+        assert_eq!(s.params, p);
+        assert!(!s.changing());
+        assert_eq!(s.active_voices(), 2, "die Noten klingen weiter");
+    }
+
+    #[test]
+    fn a_change_without_voices_is_immediate() {
+        let mut p = quick();
+        p.osc1_wave = Waveform::Saw;
+        let mut a = synth(p);
+        let mut b = synth(quick());
+        b.change_params(&p);
+        a.note_on(50, 1.0, 0);
+        b.note_on(50, 1.0, 0);
+        assert_eq!(block(&mut a, 512), block(&mut b, 512));
+    }
+
+    #[test]
+    fn turning_keeps_held_keys_of_a_mono_line() {
+        let mono = SynthParams {
+            voice_mode: VoiceMode::Mono,
+            ..soft()
+        };
+        let mut s = synth(mono);
+        s.note_on(40, 1.0, 0);
+        s.note_on(47, 1.0, 10);
+        block(&mut s, 512);
+        s.change_params(&SynthParams { gain: 0.1, ..mono });
+        block(&mut s, 2_048);
+        s.note_off(47, 0);
+        block(&mut s, 512);
+        assert_eq!(s.active_voices(), 1, "die erste Taste ist noch gehalten");
+        s.note_off(40, 0);
+        block(&mut s, 9_600);
+        assert_eq!(s.active_voices(), 0);
+    }
+
+    #[test]
+    fn a_new_voice_mode_leaves_no_hanging_note() {
+        for mode in [VoiceMode::Mono, VoiceMode::Legato] {
+            let mut s = held(soft());
+            s.change_params(&SynthParams {
+                voice_mode: mode,
+                ..soft()
+            });
+            block(&mut s, 1_024);
+            s.note_off(45, 0);
+            s.note_off(52, 0);
+            block(&mut s, 9_600);
+            assert_eq!(s.active_voices(), 0, "{mode:?}");
+        }
+    }
+
+    /// Frequenz aus den Nulldurchgaengen.
+    fn hz(x: &[f32]) -> f32 {
+        let up: Vec<usize> = (1..x.len())
+            .filter(|&i| x[i - 1] < 0.0 && x[i] >= 0.0)
+            .collect();
+        (up.len() - 1) as f32 * SR / (up[up.len() - 1] - up[0]) as f32
+    }
+
+    #[test]
+    fn overlapping_notes_glide_and_separate_ones_do_not() {
+        let p = SynthParams {
+            voice_mode: VoiceMode::Legato,
+            glide_seconds: 0.2,
+            osc_mix: 0.0,
+            ..soft()
+        };
+        let mut s = synth(p);
+        s.note_on(45, 1.0, 0); // 110 Hz
+        block(&mut s, 4_800);
+        s.note_on(57, 1.0, 0); // 220 Hz
+        let (x, _) = block(&mut s, 9_600);
+        let middle = hz(&x[3_800..5_800]);
+        assert!((140.0..172.0).contains(&middle), "unterwegs: {middle}");
+        let (x, _) = block(&mut s, 9_600);
+        assert!((hz(&x) - 220.0).abs() < 0.5, "angekommen: {}", hz(&x));
+        s.note_off(45, 0);
+        s.note_off(57, 0);
+        block(&mut s, 480);
+        s.note_on(45, 1.0, 0);
+        let (x, _) = block(&mut s, 4_800);
+        assert!((hz(&x) - 110.0).abs() < 2.0, "ohne Gleiten: {}", hz(&x));
+    }
+
+    #[test]
+    fn punch_starts_high_and_falls_to_the_note() {
+        let p = SynthParams {
+            punch_semitones: 24.0,
+            punch_seconds: 0.1,
+            osc_mix: 0.0,
+            ..soft()
+        };
+        let mut s = synth(p);
+        s.note_on(45, 1.0, 0);
+        let (x, _) = block(&mut s, 24_000);
+        assert!(hz(&x[..960]) > 220.0, "{}", hz(&x[..960]));
+        assert!((hz(&x[14_400..]) - 110.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn width_leaves_the_mono_sum_alone() {
+        let run = |width: f32| {
+            let mut s = synth(SynthParams { width, ..soft() });
+            s.note_on(50, 1.0, 0);
+            block(&mut s, 4_800)
+        };
+        let (l, r) = run(1.0);
+        let (ml, mr) = run(0.0);
+        assert!(l.iter().zip(&r).any(|(a, b)| (a - b).abs() > 0.05), "breit");
+        for i in 0..l.len() {
+            assert!(((l[i] + r[i]) - (ml[i] + mr[i])).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn drive_adds_harmonics_but_keeps_the_peak() {
+        assert_eq!(shape(0.5, 0.0), 0.5);
+        for drive in [0.001, 0.3, 1.0] {
+            assert!((shape(1.0, drive) - 1.0).abs() < 1e-5);
+            assert!(shape(0.3, drive) >= 0.3 - 1e-5);
+        }
     }
 }
