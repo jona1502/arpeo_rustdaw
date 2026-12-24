@@ -71,17 +71,18 @@ impl TapDelays {
             let Some((id, goal)) = wanted(k) else {
                 continue;
             };
-            if !placed && let Some(free) = self.ids.iter().position(Option::is_none) {
-                if let (Some(line), Some(tap), Some(slot), Some(at)) = (
+            if !placed
+                && let Some(free) = self.ids.iter().position(Option::is_none)
+                && let (Some(line), Some(tap), Some(slot), Some(at)) = (
                     self.lines.get_mut(free),
                     self.taps.get_mut(free),
                     self.ids.get_mut(free),
                     self.line_of.get_mut(k),
-                ) {
-                    line.clear();
-                    tap.snap(goal);
-                    (*slot, *at) = (Some(id), free);
-                }
+                )
+            {
+                line.clear();
+                tap.snap(goal);
+                (*slot, *at) = (Some(id), free);
             }
             if let Some(&at) = self.line_of.get(k)
                 && let Some(kept) = self.goals.get_mut(at)
