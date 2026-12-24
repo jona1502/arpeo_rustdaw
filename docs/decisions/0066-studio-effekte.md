@@ -23,4 +23,4 @@ Zu den 13 eingebauten Effekten kommen 28 weitere, damit ein Song ohne gekaufte P
 * `X Klick` rechnet eine Reparatur auf einmal. Bei 192 kHz braucht der teuerste Block von 64 Samples rund 215 von 333 µs, mehrere Instanzen können dort zu knapp werden. Bei 48 kHz sind es 81 von 1333 µs.
 * `Maxi` hält jedes Sample unter der Obergrenze. Spitzen zwischen den Samples liegen bei weißem Rauschen bis 0,2 dB darüber.
 * Geprüft ist der Klang mit Messungen an künstlichen Signalen. Ein Hörtest mit echten Aufnahmen steht aus, die Vorgaben können sich danach noch ändern.
-* Offen: Hall aus Raumaufnahmen, linearphasiger EQ, Anzeige der Absenkung, Zeiten im Takt, eigene Presets.
+* Offen: Hall aus Raumaufnahmen, linearphasiger EQ, Zeiten im Takt, eigene Presets. Die Anzeige der Absenkung kam mit ADR 0067.

@@ -66,6 +66,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0062 | LV2 Fenster aus GTK | [0062-lv2-fenster-aus-gtk.md](0062-lv2-fenster-aus-gtk.md) |
 | 0063 | Sidechain und weitere Ausgänge der Plugins | [0063-sidechain-und-ausgaenge.md](0063-sidechain-und-ausgaenge.md) |
 | 0066 | Studio Effekte mit gemeinsamer Reglertabelle | [0066-studio-effekte.md](0066-studio-effekte.md) |
+| 0067 | Anzeige der Absenkung je Insert Platz | [0067-anzeige-der-absenkung.md](0067-anzeige-der-absenkung.md) |
 
 ## Vorlage
 
