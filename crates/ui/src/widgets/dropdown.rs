@@ -2,11 +2,12 @@
 
 use gpui::{
     Context, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Window, deferred, div, prelude::FluentBuilder, px,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 
 use super::field_bg;
-use crate::assets::{Icon, icon};
+use crate::assets::{FONT_FAMILY, Icon, icon};
 use crate::design::{DROPDOWN_H, DROPDOWN_W, FIELD_RADIUS, FONT_LABEL};
 use crate::layer::{self, ROOT};
 use crate::theme::Theme;
@@ -93,6 +94,20 @@ impl DropdownState {
 
 /// Höhe einer Zeile in der aufgeklappten Liste.
 const ROW_H: f32 = 26.0;
+/// So viele Zeilen zeigt die Liste höchstens, der Rest lässt sich rollen.
+const MAX_ROWS: usize = 12;
+/// Abstand der Liste vom Rand des Hauptfensters. Passt sie nach unten nicht, rückt sie hinauf.
+const EDGE: f32 = 8.0;
+
+/// Größte Höhe der Liste. Eine halbe Zeile am Ende verrät, dass es weitergeht.
+fn list_height(items: usize) -> f32 {
+    let rows = if items > MAX_ROWS * 1000 {
+        MAX_ROWS as f32 + 0.5
+    } else {
+        items as f32
+    };
+    rows * ROW_H + 10.0
+}
 
 /// Ereignis eines [`Dropdown`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,16 +213,17 @@ impl Render for Dropdown {
             let mut list = div()
                 .id("dropdown-list")
                 .occlude()
-                .absolute()
-                .top(px(DROPDOWN_H + 4.0))
-                .left_0()
                 .w(px(self.width))
+                .max_h(px(list_height(self.state.items().len())))
+                .overflow_y_scroll()
                 .py(px(4.0))
                 .rounded(px(FIELD_RADIUS))
                 .border_1()
                 .border_color(Hsla::from(t.border_strong))
                 .bg(Hsla::from(t.panel))
                 .shadow_lg()
+                // Aufgeschobene Elemente erben die Schrift der Oberfläche nicht.
+                .font_family(FONT_FAMILY)
                 .text_size(px(FONT_LABEL))
                 .text_color(Hsla::from(t.text));
             for (ix, item) in self.state.items().iter().enumerate() {
@@ -218,6 +234,7 @@ impl Render for Dropdown {
                         .id(("dropdown-item", ix))
                         .flex()
                         .items_center()
+                        .flex_none()
                         .h(px(ROW_H))
                         .px(px(8.0))
                         .cursor_pointer()
@@ -238,7 +255,12 @@ impl Render for Dropdown {
                         .child(item.clone()),
                 );
             }
-            deferred(list).with_priority(layer::dropdown_layer(self.host))
+            let list = anchored().snap_to_window_with_margin(px(EDGE)).child(list);
+            div()
+                .absolute()
+                .top(px(DROPDOWN_H + 4.0))
+                .left_0()
+                .child(deferred(list).with_priority(layer::dropdown_layer(self.host)))
         });
         div()
             .relative()
@@ -261,6 +283,14 @@ mod tests {
 
     fn items() -> Vec<String> {
         ["Room Reverb", "Plate", "Delay"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_long_list_is_cut_within_a_row_and_scrolls() {
+        assert_eq!(list_height(3), 88.0, "kurze Listen ganz");
+        assert_eq!(list_height(12), 322.0);
+        assert_eq!(list_height(13), 335.0);
+        assert_eq!(list_height(22), list_height(13));
     }
 
     #[test]
