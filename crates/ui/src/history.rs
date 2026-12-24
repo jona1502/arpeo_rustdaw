@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use rustdaw_model::{AssetId, Project, Rgb, Track, TrackId, TrackKind};
 use rustdaw_protocol::Command;
 
+use crate::fx_params::FxKind;
 use crate::history_size as size;
+use crate::popup::effect_logic::Key;
 use crate::transport::bpm_label;
 
 /// Die Befehle, die ein Undo oder Redo erzeugt, in der Reihenfolge, in der sie gelten.
@@ -105,6 +107,17 @@ impl HistoryListCache {
     }
 }
 
+/// Alle Reglerwerte eines Insert Platzes (siehe [`Edit::insert_values`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InsertState {
+    /// Der Platz.
+    pub key: Key,
+    /// Art des Effekts. Liegt dort inzwischen eine andere, gelten die Werte nicht.
+    pub kind: FxKind,
+    /// Werte in der Reihenfolge der Engine.
+    pub values: Vec<f32>,
+}
+
 /// Eine rückgängig zu machende Änderung des Nutzers.
 pub trait Edit: fmt::Debug {
     /// Hängt die Befehle an `out`, die die Änderung (erneut) anwenden.
@@ -119,6 +132,12 @@ pub trait Edit: fmt::Debug {
 
     /// Nimmt die Änderung am Projekt zurück. Standard: ändert nichts.
     fn revert_project(&self, _project: &mut Project) {}
+
+    /// Reglerwerte eines Effekts, die nach dem Wiederholen (`redo`) oder Zurücknehmen gelten. Sie
+    /// liegen außerhalb des Projekts (ADR 0017), die Shell setzt sie. Standard: keine.
+    fn insert_values(&self, _redo: bool) -> Option<InsertState> {
+        None
+    }
 
     /// Trägt die Audio Dateien ein, auf die der Edit beim Undo oder Redo zugreift: Clips, die er
     /// entfernt, anlegt oder ersetzt, samt Spuren und ganzen Projekten. Die `AssetTable` räumt
@@ -609,6 +628,16 @@ impl History {
         self.revision += 1;
         self.last_push = None;
         Some(out)
+    }
+
+    /// Die Reglerwerte, die das nächste Undo setzt (siehe [`Edit::insert_values`]).
+    pub fn undo_insert_values(&self) -> Option<InsertState> {
+        self.undo.back()?.edit.insert_values(false)
+    }
+
+    /// Die Reglerwerte, die das nächste Redo setzt.
+    pub fn redo_insert_values(&self) -> Option<InsertState> {
+        self.redo.last()?.edit.insert_values(true)
     }
 
     /// Ob es etwas rückgängig zu machen gibt.

@@ -22,6 +22,7 @@ pub mod eq_view;
 pub mod export_dialog;
 pub mod focus_guard;
 pub mod fx_params;
+pub mod fx_presets;
 pub mod fx_values;
 pub mod fxdrop;
 pub mod history;
