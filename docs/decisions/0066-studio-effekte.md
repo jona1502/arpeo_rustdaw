@@ -10,16 +10,16 @@ Zu den 13 eingebauten Effekten kommen 34 weitere, damit ein Song ohne gekaufte P
 * **Reglertabelle.** Sie steht in `dsp`. `app` leitet daraus die Automation ab. Die Oberfläche darf `dsp` nicht kennen (TECHSTACK) und hält eine Kopie in `rack_fx.rs`, ein Test in `app` vergleicht Name, Bereich, Vorgabe, Kennlinie und Einheit jedes Reglers.
 * **Kurzname und Index.** Das Projekt speichert den Kurznamen und den Index des Reglers. Beide ändern sich nie, neue Regler kommen hinten an.
 * **Namen und Klang.** Alles ist eine eigene Umsetzung aus allgemein bekannter Signalverarbeitung. Die Namen erinnern an eine Gattung von Geräten, Marken stehen weder im Programm noch im Code.
-* **Latenz.** Kein Effekt verzögert bei irgendeiner Abtastrate mehr als 4 ms, ein Test misst jede Art. Ausgenommen sind `Tune` (dort zählt der Live Modus) und vorerst `Pitch`. Bei 48 kHz: `Atem` 3,5 ms, `X Klick` 3,9 ms, `Lin EQ` 3,7 ms, `Maxi` 0,8 ms, `Band` 0,3 ms, `Pre 73`, `P1 EQ`, `Vintage`, `Konsole`, `Amp` und `Pedal` je 0,2 ms, alle anderen 0.
+* **Latenz.** Kein Effekt verzögert bei irgendeiner Abtastrate mehr als 4 ms, ein Test misst jede Art. Ausgenommen ist nur `Tune` im normalen Betrieb, dort zählt der Live Modus. Bei 48 kHz: `Atem` und `Pitch` 3,5 ms, `X Klick` 3,9 ms, `Lin EQ` 3,7 ms, `Maxi` 0,8 ms, `Band` 0,3 ms, `Pre 73`, `P1 EQ`, `Vintage`, `Konsole`, `Amp` und `Pedal` je 0,2 ms, alle anderen 0.
 * **Kein Knacksen.** `crates/engine/tests/clicks.rs` dreht jeden Regler jeder Art, schaltet den Bypass und setzt Effekte mitten im Ton ein. Wahlwerte, die springen müssten, blenden den Effekt dafür kurz aus. Gewollt bleiben die Stufen des Bitcrushers und das schnelle Zugreifen von Gate, Kompressor und De Esser bei Zeiten unter etwa 1 ms.
 * **Prüfungen.** Jeder Effekt besteht `rack::checks`: Regler an allen Grenzen, wilde Eingaben, vier Abtastraten, Stille nach `reset`, jeder Regler mitten im Ton in beide Richtungen ohne Knacken und ohne Pegelspitze. Die Engine prüft alle Arten auf Allokation, Latenz und Bypass.
 
 ## Folgen
 
 * Ein Projekt mit einem dieser Effekte zeigt in einem älteren Arpeo den Platz mit Namen, er klingt dort aber nicht.
-* Die Latenz gleicht die Engine aus (ADR 0055). Tonhöhe und Formanten (`Pitch`) braucht 78 ms. Eine Fassung mit 3,5 ms ist erprobt (Commit ecb416f): einzelne Stimmen und Bässe klangen gleich gut, dichte Akkorde deutlich rauer. Bei 192 kHz ist das mehr als `MAX_COMPENSATION_FRAMES`, die Spur liegt dort um den Rest zu spät.
-* Zum Mitsingen über den Monitor taugen `Pitch` (78 ms) und `Tune` (20 ms) nicht oder nur bedingt.
-* `Pitch` hält die Formanten nur bei einer erkannten Einzelstimme, alles andere wandert ohne diese Korrektur. Akkorde unterhalb von etwa H2 verlieren einzelne Töne, Anschläge werden weicher.
+* Die Latenz gleicht die Engine aus (ADR 0055).
+* Zum Mitsingen über den Monitor taugt `Tune` im normalen Betrieb (20 ms) nur bedingt.
+* `Pitch` hält die Formanten nur bei einer erkannten Einzelstimme, alles andere wandert ohne diese Korrektur. `Pitch` rechnete früher mit 78 ms Verzögerung, jetzt mit 3,5 ms. Der Preis: Dichte Akkorde klingen deutlich rauer. Ein Vierklang aus Sägezähnen weicht im Spektrum bis 6,5 dB vom Ideal ab (früher höchstens 1 dB), ein Klavierakkord bis 2,5 dB (früher 0,9), Trommeln mit Akkord bis 5 dB (früher 1,7), und einzelne Akkordtöne liegen bis 7 Cent daneben. Einzelne Bässe sind sauberer, Stimmen weichen bis 2,0 statt 1,2 dB ab, Anschläge bleiben hart.
 * `Tune` korrigiert nur eine einzelne Stimme und lässt Abweichungen bis 3 Cent stehen, damit `Mix` kein Kammfilter wird.
 * `Amp` braucht rund 2,3 % eines Kerns je Instanz, die anderen höchstens etwa 2 %.
 * `X Klick` ersetzt höchstens 2,8 ms am Stück, der Regler `Länge` wirkt darüber nicht weiter. Er rechnet eine Reparatur auf einmal. Bei 192 kHz braucht der teuerste Block von 64 Samples rund 215 von 333 µs, mehrere Instanzen können dort zu knapp werden. Bei 48 kHz sind es 81 von 1333 µs.
