@@ -23,7 +23,9 @@
 //! Thread den Audio Thread an, aktiviert die Instanz neu und startet ihn wieder. Blöcke der DAW
 //! aus dieser Zeit verpassen ihre Frist und bleiben trocken.
 
-use std::ffi::CString;
+mod clap;
+pub(crate) mod lv2;
+
 use std::io::{BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -35,29 +37,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfoBuffer, PluginAudioPorts};
-use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, PluginGui, Window};
-use clack_extensions::latency::PluginLatency;
-use clack_extensions::note_ports::{NoteDialect, NotePortInfoBuffer, PluginNotePorts};
-use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
-use clack_extensions::posix_fd::{FdFlags, PluginPosixFd};
-use clack_extensions::render::{PluginRender, RenderMode};
-use clack_extensions::state::PluginState;
-use clack_extensions::timer::PluginTimer;
-use clack_host::events::event_types::{
-    MidiEvent, NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent,
-    TransportFlags,
-};
-use clack_host::events::{EventFlags, EventHeader, Match};
-use clack_host::prelude::*;
-use clack_host::utils::{BeatTime, SecondsTime};
+use clack_extensions::gui::GuiSize;
+use clack_extensions::posix_fd::FdFlags;
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::FdFlags as DescriptorFlags;
 use rustix::process::{Resource, Rlimit, setrlimit};
 use rustix::thread::futex;
 
 use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
-use crate::host_callbacks::{Host, HostAudio, HostMain, HostShared, Signals, Watches};
+use crate::host_callbacks::{Signals, Watches};
+use crate::info::PluginFormat;
 use crate::shm::{
     NOTE_RING, PARAM_RING, PackedNote, RESULT_BAD_BLOCK, RESULT_OK, RESULT_PLUGIN_ERROR,
     SharedBlock, now_ns, unpack_param,
@@ -68,7 +57,7 @@ use crate::x11::{HostWindow, WindowEvent};
 pub const CHANNELS: u32 = 2;
 /// So viele Anschlüsse je Richtung und Kanäle je Anschluss werden bedient.
 const MAX_PORTS: u32 = 64;
-const MAX_PORT_CHANNELS: u32 = 64;
+pub(crate) const MAX_PORT_CHANNELS: u32 = 64;
 /// Höchstens so viele Parameter Änderungen gehen in einen Block, der Rest in den nächsten.
 const EVENTS_PER_BLOCK: usize = 64;
 /// So lange schläft der Audio Thread höchstens am Stück, bevor er nach dem Ende fragt.
@@ -154,7 +143,7 @@ unsafe fn adopt(fd: RawFd) -> Option<OwnedFd> {
 
 /// Parameter Änderungen vom Steuerkanal an den Audio Thread. Der Audio Thread nimmt sie nur mit
 /// `try_lock`, wartet also nie, schlimmstenfalls kommt eine Änderung einen Block später.
-type Mailbox = Mutex<Vec<(u32, f64)>>;
+pub(crate) type Mailbox = Mutex<Vec<(u32, f64)>>;
 
 /// Läuft den Host bis zum Ende. Antwortet beim Start mit `ready`, `unsupported` oder `error`.
 ///
@@ -206,17 +195,26 @@ pub unsafe fn run(args: HostArgs) -> ExitCode {
     };
     let _ = setrlimit(Resource::Rttime, limit);
 
+    let max_frames = shm.layout().max_frames;
     // SAFETY: Vertrag von `run`: eigener Host Prozess.
-    let started = unsafe { start(&args, shm.layout().max_frames) };
-    let mut plugin = match started {
+    let started = unsafe {
+        match PluginFormat::of(&args.plugin) {
+            PluginFormat::Clap => clap::start(&args, max_frames),
+            PluginFormat::Lv2 => lv2::start(&args, max_frames),
+        }
+    };
+    let mut plugin: Box<dyn Instance> = match started {
         Ok(plugin) => plugin,
         Err(reply) => {
             send(&reply);
             return ExitCode::from(2);
         }
     };
-    let mailbox: Arc<Mailbox> = Arc::new(Mutex::new(Vec::with_capacity(1024)));
-    if let Err(e) = plugin.start_audio(&shm, &mailbox) {
+    let link = Link {
+        shm,
+        mailbox: Arc::new(Mutex::new(Vec::with_capacity(1024))),
+    };
+    if let Err(e) = plugin.start_audio(&link) {
         send(&Reply::Error(e));
         return ExitCode::from(2);
     }
@@ -232,9 +230,9 @@ pub unsafe fn run(args: HostArgs) -> ExitCode {
     }
 
     let mut reader = BufReader::new(control);
-    let clean = main_loop(&mut plugin, &mut reader, &mut send, &shm, &mailbox);
+    let clean = main_loop(plugin.as_mut(), &mut reader, &mut send, &link);
     plugin.close_gui();
-    plugin.stop_audio(&shm);
+    plugin.stop_audio(&link);
     if clean {
         send(&Reply::Bye);
     }
@@ -245,20 +243,23 @@ pub unsafe fn run(args: HostArgs) -> ExitCode {
 
 /// Die Schleife des Haupt Threads. `true` nach `shutdown`, `false` wenn der Kanal zu ist.
 fn main_loop(
-    plugin: &mut Loaded,
+    plugin: &mut dyn Instance,
     reader: &mut BufReader<UnixStream>,
     send: &mut impl FnMut(&Reply) -> bool,
-    shm: &Arc<SharedBlock>,
-    mailbox: &Arc<Mailbox>,
+    link: &Link,
 ) -> bool {
     loop {
         // Was der letzte Durchlauf im Puffer ließ, meldet `poll` nicht mehr.
         let buffered = !reader.buffer().is_empty()
-            || plugin.window.as_ref().is_some_and(HostWindow::has_buffered);
-        let ready = wait(plugin, reader.get_ref(), buffered);
-        plugin.signals.drain();
-        plugin.serve_callbacks(shm, mailbox);
-        plugin.serve_window(ready.window);
+            || plugin
+                .core()
+                .window
+                .as_ref()
+                .is_some_and(HostWindow::has_buffered);
+        let ready = wait(plugin.core(), reader.get_ref(), buffered);
+        plugin.core().signals.drain();
+        plugin.serve(link);
+        serve_window(plugin, ready.window);
         plugin.serve_watches(&ready.fds);
         if !(ready.control || !reader.buffer().is_empty()) {
             continue;
@@ -269,7 +270,7 @@ fn main_loop(
         };
         let ok = match Request::parse(&line) {
             Some(Request::Shutdown) => return true,
-            Some(request) => answer(plugin, request, reader, send, mailbox),
+            Some(request) => answer(plugin, request, reader, send, &link.mailbox),
             None => send(&Reply::Error(format!("unbekannte Anfrage {line:?}"))),
         };
         if !ok {
@@ -287,7 +288,7 @@ struct Ready {
 }
 
 /// Wartet, bis es etwas zu tun gibt, höchstens bis zum nächsten Zeitgeber des Plugins.
-fn wait(plugin: &Loaded, control: &UnixStream, buffered: bool) -> Ready {
+fn wait(plugin: &Core, control: &UnixStream, buffered: bool) -> Ready {
     let timeout = if buffered {
         Some(Duration::ZERO)
     } else {
@@ -344,9 +345,19 @@ fn wait(plugin: &Loaded, control: &UnixStream, buffered: bool) -> Ready {
     ready
 }
 
+/// Legt einen Parameter in den Briefkasten. Nur der letzte Wert je Parameter zählt, so bleibt die
+/// Schlange kurz.
+pub(crate) fn set(mailbox: &Mailbox, id: u32, value: f64) {
+    let mut queue = mailbox.lock().unwrap_or_else(|e| e.into_inner());
+    match queue.iter_mut().find(|(i, _)| *i == id) {
+        Some(entry) => entry.1 = value,
+        None => queue.push((id, value)),
+    }
+}
+
 /// Beantwortet eine Anfrage. `false`, wenn der Kanal nicht mehr geht.
 fn answer(
-    plugin: &mut Loaded,
+    plugin: &mut dyn Instance,
     request: Request,
     reader: &mut BufReader<UnixStream>,
     send: &mut impl FnMut(&Reply) -> bool,
@@ -358,29 +369,23 @@ fn answer(
             plugin.params().into_iter().all(|p| send(&Reply::Param(p))) && send(&Reply::End)
         }
         Request::Set { id, value } => {
-            if !plugin.param_ids.contains(&id) {
+            if !plugin.core().param_ids.contains(&id) {
                 return send(&Reply::Error(format!("unbekannter Parameter {id}")));
             }
-            let mut queue = mailbox.lock().unwrap_or_else(|e| e.into_inner());
-            // Nur der letzte Wert je Parameter zählt, so bleibt die Schlange kurz.
-            match queue.iter_mut().find(|(i, _)| *i == id) {
-                Some(entry) => entry.1 = value,
-                None => queue.push((id, value)),
-            }
-            drop(queue);
+            set(mailbox, id, value);
             send(&Reply::Ok)
         }
         Request::Latency => send(&Reply::Latency(plugin.latency())),
         Request::Status => {
             let status = Status {
                 latency: plugin.latency(),
-                gui_open: plugin.gui.is_some(),
-                changed: plugin.signals.changed.swap(false, Ordering::AcqRel),
+                gui_open: plugin.gui_open(),
+                changed: plugin.core().signals.changed.swap(false, Ordering::AcqRel),
             };
             send(&Reply::Status(status))
         }
         Request::SaveState => {
-            settle_params(plugin, mailbox);
+            settle_params(plugin.core(), mailbox);
             match plugin.save_state() {
                 Ok(data) => {
                     send(&Reply::State(data.len())) && reader.get_mut().write_all(&data).is_ok()
@@ -395,7 +400,10 @@ fn answer(
             let _ = reader.get_ref().set_read_timeout(None);
             read.is_ok() && send(&result(plugin.load_state(&data)))
         }
-        Request::OpenGui(title) => send(&result(plugin.open_gui(&title))),
+        Request::OpenGui(title) => {
+            crate::x11_errors::survive();
+            send(&result(plugin.open_gui(&title)))
+        }
         Request::CloseGui => {
             plugin.close_gui();
             send(&Reply::Ok)
@@ -404,10 +412,245 @@ fn answer(
     }
 }
 
+/// Was Haupt Thread und Audio Thread mit der DAW verbindet.
+struct Link {
+    shm: Arc<SharedBlock>,
+    mailbox: Arc<Mailbox>,
+}
+
+/// Was jede Instanz im Haupt Thread hat, gleich welches Format.
+struct Core {
+    signals: Arc<Signals>,
+    watches: Rc<Watches>,
+    window: Option<HostWindow>,
+    param_ids: Vec<u32>,
+}
+
+impl Core {
+    fn new(signals: Arc<Signals>, watches: Rc<Watches>) -> Self {
+        Self {
+            signals,
+            watches,
+            window: None,
+            param_ids: Vec::new(),
+        }
+    }
+}
+
+/// Eine geladene, aktivierte Instanz im Haupt Thread. Je Format gibt es eine Umsetzung.
+trait Instance {
+    fn core(&self) -> &Core;
+    fn core_mut(&mut self) -> &mut Core;
+    fn caps(&mut self) -> Caps;
+    fn latency(&mut self) -> u32;
+    fn params(&mut self) -> Vec<ParamInfo>;
+    fn save_state(&mut self) -> Result<Vec<u8>, String>;
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+
+    /// Startet den Audio Thread.
+    fn start_audio(&mut self, link: &Link) -> Result<(), String>;
+
+    /// Hält den Audio Thread an und deaktiviert die Instanz.
+    fn stop_audio(&mut self, link: &Link);
+
+    /// Bedient, was das Plugin über [`Signals`] verlangt hat, außer Wünschen an das Fenster.
+    fn serve(&mut self, link: &Link);
+
+    /// Zeitgeber und Deskriptoren des Plugins.
+    fn serve_watches(&mut self, ready: &[(RawFd, FdFlags)]);
+
+    /// Öffnet die Oberfläche. Ist sie schon offen, kommt das Fenster nach vorn.
+    fn open_gui(&mut self, title: &str) -> Result<(), String>;
+
+    /// Schließt die Oberfläche. Das Plugin gibt sie frei, bevor das Fenster verschwindet.
+    fn close_gui(&mut self);
+
+    fn gui_open(&self) -> bool;
+
+    /// Ob der Nutzer das Fenster ziehen darf.
+    fn resizable(&self) -> bool;
+
+    /// Der Nutzer hat das Fenster gezogen.
+    fn resized(&mut self, size: GuiSize);
+}
+
+/// Ein Plugin im Audio Thread. Ereignisse sammeln sich über [`Processor::param`],
+/// [`Processor::note`] und [`Processor::panic`], bis ein Block oder [`Processor::flush`] sie
+/// übergibt. Nach [`Processor::begin`] darf nichts davon Speicher holen, soweit es am Host liegt.
+trait Processor: Send + 'static {
+    /// Beginnt die Verarbeitung, im Audio Thread. `false`, wenn das Plugin ablehnt.
+    fn begin(&mut self) -> bool;
+
+    /// Beendet sie, im Audio Thread.
+    fn end(&mut self);
+
+    /// Der Anfang eines Blocks, vor allen Ereignissen.
+    fn prepare(&mut self, _frames: usize, _at: &Position) {}
+
+    /// Ein Parameter in der Einheit des Plugins, ab dem Anfang des Blocks.
+    fn param(&mut self, id: u32, value: f64);
+
+    /// Eine Note auf dem Frame `time` des Blocks. Die Zeiten fallen nie.
+    fn note(&mut self, note: PackedNote, time: u32);
+
+    /// Alle Noten loslassen.
+    fn panic(&mut self);
+
+    /// Rechnet einen Block. Die Puffer haben mindestens `frames` Frames.
+    fn process(
+        &mut self,
+        inputs: &mut PortBuffers,
+        outputs: &mut PortBuffers,
+        frames: usize,
+        at: &Position,
+    ) -> Outcome;
+
+    /// Übergibt Parameter ohne Block. `asked`, wenn das Plugin es verlangt hat. Ob das Plugin
+    /// dabei eigene Änderungen meldet.
+    fn flush(&mut self, asked: bool) -> bool;
+}
+
+/// Was ein Block ergab.
+struct Outcome {
+    /// Der Ausgang gilt.
+    ok: bool,
+    /// Das Plugin hat selbst Parameter geändert.
+    changed: bool,
+}
+
+/// Stand der Wiedergabe am Anfang des Blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Position {
+    /// Schläge je Minute, 0 ohne Tempo.
+    tempo: f64,
+    beats: f64,
+    seconds: f64,
+    playing: bool,
+}
+
+impl Position {
+    /// Aus dem Kopf des geteilten Speichers.
+    fn read(shm: &SharedBlock) -> Self {
+        let header = shm.header();
+        let get = |w: &AtomicU64| {
+            let v = f64::from_bits(w.load(Ordering::Relaxed));
+            if v.is_finite() { v } else { 0.0 }
+        };
+        Self {
+            tempo: get(&header.tempo),
+            beats: get(&header.beats),
+            seconds: get(&header.seconds),
+            playing: header.playing.load(Ordering::Relaxed) != 0,
+        }
+    }
+}
+
 /// Der Audio Thread und sein Ende.
-struct AudioThread {
+struct AudioThread<P> {
     stop: Arc<AtomicBool>,
-    handle: JoinHandle<StoppedPluginAudioProcessor<Host>>,
+    handle: JoinHandle<P>,
+}
+
+impl<P> AudioThread<P> {
+    /// Hält ihn an und gibt den Prozessor zurück.
+    fn stop(self, shm: &SharedBlock) -> Option<P> {
+        self.stop.store(true, Ordering::Release);
+        let _ = futex::wake(&shm.header().request, futex::Flags::empty(), 1);
+        self.handle.join().ok()
+    }
+}
+
+/// Startet den Audio Thread mit einem Prozessor.
+fn spawn_audio<P: Processor>(
+    link: &Link,
+    core: &Core,
+    ports: Ports,
+    ranges: Vec<Range>,
+    processor: P,
+) -> Result<AudioThread<P>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let audio = AudioLoop {
+        shm: link.shm.clone(),
+        mailbox: link.mailbox.clone(),
+        stop: stop.clone(),
+        signals: core.signals.clone(),
+        ports,
+        ranges,
+    };
+    let handle = std::thread::Builder::new()
+        .name("plugin-audio".into())
+        .spawn(move || {
+            let caught =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audio.run(processor)));
+            // Ein Absturz des Audio Threads darf keinen Prozess hinterlassen, der nie mehr
+            // antwortet. Die DAW sieht das Ende als Absturz und läuft trocken weiter.
+            caught.unwrap_or_else(|_| std::process::abort())
+        })
+        .map_err(|e| format!("Audio Thread nicht startbar: {e}"))?;
+    Ok(AudioThread { stop, handle })
+}
+
+/// Beendet den Prozess, wenn sich das Plugin nach einem verlangten Neustart nicht aktivieren
+/// lässt. Die DAW sieht das als Absturz.
+fn exit_unless_restarted(restarted: Result<(), String>) {
+    if let Err(e) = restarted {
+        eprintln!("Plugin nach Neustart nicht aktivierbar: {e}");
+        std::process::exit(3);
+    }
+}
+
+/// Ereignisse des Fensters und Wünsche des Plugins an es: schließen oder die Größe ändern.
+fn serve_window(plugin: &mut dyn Instance, readable: bool) {
+    if plugin
+        .core()
+        .signals
+        .gui_closed
+        .swap(false, Ordering::AcqRel)
+    {
+        plugin.close_gui();
+    }
+    let resizable = plugin.resizable();
+    if let Some(size) = plugin.core().signals.take_gui_size()
+        && let Some(window) = &mut plugin.core_mut().window
+        && window.resize((size.width, size.height), resizable).is_err()
+    {
+        plugin.close_gui();
+    }
+    let Some(window) = &mut plugin.core_mut().window else {
+        return;
+    };
+    if !(readable || window.has_buffered()) {
+        return;
+    }
+    let events = window
+        .pump(readable)
+        .unwrap_or_else(|_| vec![WindowEvent::Close]);
+    for event in events {
+        match event {
+            WindowEvent::Close => return plugin.close_gui(),
+            WindowEvent::Resized(width, height) if resizable => {
+                plugin.resized(GuiSize { width, height });
+            }
+            WindowEvent::Resized(..) => {}
+        }
+    }
+}
+
+/// Die Bereiche für die Automation. Sie dürfen sich nur ändern, solange das Plugin nicht aktiv
+/// ist, der Audio Thread liest sie deshalb einmal beim Start.
+fn ranges(params: &[ParamInfo]) -> Vec<Range> {
+    let mut out: Vec<Range> = params
+        .iter()
+        .filter(|p| p.automatable)
+        .map(|p| Range {
+            id: p.id,
+            min: p.min,
+            max: p.max,
+            stepped: p.stepped,
+        })
+        .collect();
+    out.sort_by_key(|r| r.id);
+    out
 }
 
 /// Ein Anschluss des Plugins.
@@ -422,355 +665,6 @@ struct Port {
 struct Ports {
     inputs: Vec<Port>,
     outputs: Vec<Port>,
-}
-
-/// Wie das Plugin Noten versteht.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Notes {
-    Clap,
-    Midi,
-}
-
-/// Das offene Fenster des Plugins.
-struct Gui {
-    ext: PluginGui,
-    resizable: bool,
-}
-
-/// Eine geladene, aktivierte Instanz.
-struct Loaded {
-    instance: PluginInstance<Host>,
-    config: PluginAudioConfiguration,
-    processor: Option<StoppedPluginAudioProcessor<Host>>,
-    audio: Option<AudioThread>,
-    ports: Ports,
-    notes: Option<Notes>,
-    signals: Arc<Signals>,
-    watches: Rc<Watches>,
-    params_ext: Option<PluginParams>,
-    latency_ext: Option<PluginLatency>,
-    state_ext: Option<PluginState>,
-    gui_ext: Option<PluginGui>,
-    timer_ext: Option<PluginTimer>,
-    fd_ext: Option<PluginPosixFd>,
-    param_ids: Vec<u32>,
-    gui: Option<Gui>,
-    window: Option<HostWindow>,
-}
-
-impl Loaded {
-    fn caps(&mut self) -> Caps {
-        let handle = self.instance.plugin_handle();
-        let gui = self
-            .gui_ext
-            .is_some_and(|ext| gui_configs().any(|c| ext.is_api_supported(&handle, c)));
-        Caps {
-            gui,
-            notes: self.notes.is_some(),
-            state: self.state_ext.is_some(),
-        }
-    }
-
-    fn latency(&mut self) -> u32 {
-        // `clap.latency` darf nur im aktiven Zustand gefragt werden.
-        if !self.instance.is_active() {
-            return 0;
-        }
-        let Some(ext) = self.latency_ext else {
-            return 0;
-        };
-        ext.get(&self.instance.plugin_handle())
-            .min(crate::control::MAX_LATENCY)
-    }
-
-    fn params(&mut self) -> Vec<ParamInfo> {
-        let Some(ext) = self.params_ext else {
-            return Vec::new();
-        };
-        let handle = self.instance.plugin_handle();
-        let count = ext.count(&handle).min(MAX_PARAMS as u32);
-        let mut out = Vec::new();
-        let mut buffer = ParamInfoBuffer::new();
-        let mut text = [0u8; 256];
-        for index in 0..count {
-            let Some(info) = ext.get_info(&handle, index, &mut buffer) else {
-                continue;
-            };
-            let finite = [info.min_value, info.max_value, info.default_value]
-                .iter()
-                .all(|v| v.is_finite());
-            if !finite || info.min_value > info.max_value {
-                continue;
-            }
-            let value = ext
-                .get_value(&handle, info.id)
-                .filter(|v| v.is_finite())
-                .unwrap_or(info.default_value);
-            let shown = ext
-                .value_to_text(&handle, info.id, value, &mut text)
-                .map(|t| String::from_utf8_lossy(t).into_owned())
-                .unwrap_or_default();
-            out.push(ParamInfo {
-                id: info.id.get(),
-                name: String::from_utf8_lossy(info.name).into_owned(),
-                min: info.min_value,
-                max: info.max_value,
-                default: info.default_value,
-                value,
-                stepped: info.flags.contains(ParamInfoFlags::IS_STEPPED),
-                hidden: info
-                    .flags
-                    .intersects(ParamInfoFlags::IS_HIDDEN | ParamInfoFlags::IS_READONLY),
-                automatable: info.flags.contains(ParamInfoFlags::IS_AUTOMATABLE),
-                text: shown,
-            });
-        }
-        out
-    }
-
-    /// Die Bereiche für die Automation. Sie dürfen sich nur ändern, solange das Plugin nicht aktiv
-    /// ist, der Audio Thread liest sie deshalb einmal beim Start.
-    fn ranges(&mut self) -> Vec<Range> {
-        let mut out: Vec<Range> = self
-            .params()
-            .into_iter()
-            .filter(|p| p.automatable)
-            .map(|p| Range {
-                id: p.id,
-                min: p.min,
-                max: p.max,
-                stepped: p.stepped,
-            })
-            .collect();
-        out.sort_by_key(|r| r.id);
-        out
-    }
-
-    fn save_state(&mut self) -> Result<Vec<u8>, String> {
-        let ext = self.state_ext.ok_or("Plugin sichert keinen Zustand")?;
-        let mut out = Capped(Vec::new());
-        ext.save(&self.instance.plugin_handle(), &mut out)
-            .map_err(|e| e.to_string())?;
-        Ok(out.0)
-    }
-
-    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        let ext = self.state_ext.ok_or("Plugin lädt keinen Zustand")?;
-        ext.load(&self.instance.plugin_handle(), &mut &data[..])
-            .map_err(|e| e.to_string())
-    }
-
-    /// Startet den Audio Thread mit dem aktivierten Prozessor.
-    fn start_audio(
-        &mut self,
-        shm: &Arc<SharedBlock>,
-        mailbox: &Arc<Mailbox>,
-    ) -> Result<(), String> {
-        let processor = self.processor.take().ok_or("Plugin ist nicht aktiv")?;
-        let ranges = self.ranges();
-        let stop = Arc::new(AtomicBool::new(false));
-        let audio = AudioLoop {
-            shm: shm.clone(),
-            mailbox: mailbox.clone(),
-            stop: stop.clone(),
-            signals: self.signals.clone(),
-            ports: self.ports.clone(),
-            notes: self.notes,
-            params_ext: self.params_ext,
-            ranges,
-        };
-        let handle = std::thread::Builder::new()
-            .name("plugin-audio".into())
-            .spawn(move || {
-                let caught =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audio.run(processor)));
-                // Ein Absturz des Audio Threads darf keinen Prozess hinterlassen, der nie mehr
-                // antwortet. Die DAW sieht das Ende als Absturz und läuft trocken weiter.
-                caught.unwrap_or_else(|_| std::process::abort())
-            })
-            .map_err(|e| format!("Audio Thread nicht startbar: {e}"))?;
-        self.audio = Some(AudioThread { stop, handle });
-        Ok(())
-    }
-
-    /// Hält den Audio Thread an und deaktiviert die Instanz.
-    fn stop_audio(&mut self, shm: &SharedBlock) {
-        let Some(audio) = self.audio.take() else {
-            return;
-        };
-        audio.stop.store(true, Ordering::Release);
-        let _ = futex::wake(&shm.header().request, futex::Flags::empty(), 1);
-        if let Ok(stopped) = audio.handle.join() {
-            self.instance.deactivate(stopped);
-        }
-    }
-
-    /// Bedient, was das Plugin über [`Signals`] verlangt hat.
-    fn serve_callbacks(&mut self, shm: &Arc<SharedBlock>, mailbox: &Arc<Mailbox>) {
-        if self.signals.callback.swap(false, Ordering::AcqRel) {
-            self.instance.call_on_main_thread_callback();
-        }
-        if self.signals.restart.swap(false, Ordering::AcqRel) {
-            self.stop_audio(shm);
-            let restarted = self
-                .instance
-                .activate(|_, _| HostAudio, self.config)
-                .map_err(|e| e.to_string())
-                .and_then(|p| {
-                    self.processor = Some(p);
-                    self.start_audio(shm, mailbox)
-                });
-            if let Err(e) = restarted {
-                eprintln!("Plugin nach Neustart nicht aktivierbar: {e}");
-                std::process::exit(3);
-            }
-        }
-        if self.signals.gui_closed.swap(false, Ordering::AcqRel) {
-            self.close_gui();
-        }
-        if let Some(size) = self.signals.take_gui_size()
-            && let (Some(gui), Some(window)) = (&self.gui, &mut self.window)
-            && window
-                .resize((size.width, size.height), gui.resizable)
-                .is_err()
-        {
-            self.close_gui();
-        }
-    }
-
-    /// Ereignisse des Fensters: schließen, oder die neue Größe ans Plugin geben.
-    fn serve_window(&mut self, readable: bool) {
-        let Some(window) = &mut self.window else {
-            return;
-        };
-        if !(readable || window.has_buffered()) {
-            return;
-        }
-        let events = window
-            .pump(readable)
-            .unwrap_or_else(|_| vec![WindowEvent::Close]);
-        for event in events {
-            match event {
-                WindowEvent::Close => return self.close_gui(),
-                WindowEvent::Resized(width, height) => {
-                    let Some(gui) = self.gui.as_ref().filter(|g| g.resizable) else {
-                        continue;
-                    };
-                    let handle = self.instance.plugin_handle();
-                    let wanted = GuiSize { width, height };
-                    let size = gui.ext.adjust_size(&handle, wanted).unwrap_or(wanted);
-                    let _ = gui.ext.set_size(&handle, size);
-                }
-            }
-        }
-    }
-
-    /// Zeitgeber und Deskriptoren des Plugins.
-    fn serve_watches(&mut self, ready: &[(RawFd, FdFlags)]) {
-        if let Some(ext) = self.fd_ext {
-            for &(fd, flags) in ready {
-                if self.watches.has_fd(fd) {
-                    ext.on_fd(&self.instance.plugin_handle(), fd, flags);
-                }
-            }
-        }
-        if let Some(ext) = self.timer_ext {
-            for id in self.watches.due(Instant::now()) {
-                if self.watches.has_timer(id) {
-                    ext.on_timer(&self.instance.plugin_handle(), id);
-                }
-            }
-        }
-    }
-
-    /// Öffnet die Oberfläche: eingebettet in ein eigenes X11 Fenster, sonst als freies Fenster
-    /// des Plugins. Ist sie schon offen, kommt das Fenster nach vorn.
-    fn open_gui(&mut self, title: &str) -> Result<(), String> {
-        let ext = self.gui_ext.ok_or("Plugin hat kein Fenster")?;
-        if self.gui.is_some() {
-            if let Some(window) = &mut self.window {
-                window.show().map_err(|e| e.to_string())?;
-            } else {
-                let _ = ext.show(&self.instance.plugin_handle());
-            }
-            return Ok(());
-        }
-        let handle = self.instance.plugin_handle();
-        let config = gui_configs()
-            .find(|c| ext.is_api_supported(&handle, *c))
-            .ok_or("Plugin Fenster brauchen X11 oder XWayland")?;
-        ext.create(&handle, config).map_err(|e| e.to_string())?;
-        let opened = if config.is_floating {
-            if let Ok(title) = CString::new(title) {
-                ext.suggest_title(&handle, &title);
-            }
-            // Manche Plugins melden hier einen Fehler, obwohl ihr Fenster offen ist.
-            let _ = ext.show(&handle);
-            Ok((None, false))
-        } else {
-            embed(&ext, &handle, title).map(|(w, resizable)| (Some(w), resizable))
-        };
-        match opened {
-            Ok((window, resizable)) => {
-                self.window = window;
-                self.gui = Some(Gui { ext, resizable });
-                Ok(())
-            }
-            Err(e) => {
-                ext.destroy(&handle);
-                Err(e)
-            }
-        }
-    }
-
-    /// Schließt die Oberfläche. Das Plugin gibt sie frei, bevor das Fenster verschwindet.
-    fn close_gui(&mut self) {
-        if let Some(gui) = self.gui.take() {
-            let handle = self.instance.plugin_handle();
-            let _ = gui.ext.hide(&handle);
-            gui.ext.destroy(&handle);
-            // Wer das Fenster schließt, hat meist etwas verstellt. Nicht jedes Plugin meldet es.
-            self.signals.changed.store(true, Ordering::Release);
-        }
-        self.window = None;
-    }
-}
-
-/// Fenster Arten in der Reihenfolge, in der sie versucht werden.
-fn gui_configs() -> impl Iterator<Item = GuiConfiguration<'static>> {
-    let x11 = HostWindow::available();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    [
-        (x11, GuiApiType::X11, false),
-        (x11, GuiApiType::X11, true),
-        (wayland, GuiApiType::WAYLAND, true),
-    ]
-    .into_iter()
-    .filter(|(available, ..)| *available)
-    .map(|(_, api_type, is_floating)| GuiConfiguration {
-        api_type,
-        is_floating,
-    })
-}
-
-/// Legt ein Fenster in der Größe des Plugins an und bettet die Oberfläche ein.
-fn embed(
-    ext: &PluginGui,
-    handle: &PluginMainThreadHandle,
-    title: &str,
-) -> Result<(HostWindow, bool), String> {
-    let size = ext.get_size(handle).unwrap_or(DEFAULT_GUI);
-    let resizable = ext.can_resize(handle);
-    let mut window = HostWindow::create(title, (size.width, size.height), resizable)
-        .map_err(|e| format!("Fenster nicht anlegbar: {e}"))?;
-    window.show().map_err(|e| e.to_string())?;
-    let parent = Window::from_x11_handle(window.id().into());
-    // SAFETY: Das Fenster lebt, bis `close_gui` die Oberfläche zerstört hat, erst danach schließt
-    // der Drop von `HostWindow` die Verbindung. Im Fehlerfall zerstört `open_gui` die Oberfläche
-    // gleich, das Plugin bekommt die Kennung dann nicht mehr zu sehen.
-    unsafe { ext.set_parent(handle, parent) }.map_err(|e| e.to_string())?;
-    let _ = ext.show(handle);
-    Ok((window, resizable))
 }
 
 /// Puffer mit der Grenze [`MAX_STATE`].
@@ -789,227 +683,9 @@ impl Write for Capped {
     }
 }
 
-/// Lädt die Datei, legt die Instanz an, prüft die Anschlüsse und aktiviert sie.
-///
-/// # Safety
-///
-/// Wie [`run`]: fremder Code, nur im eigenen Host Prozess.
-unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Loaded, Reply> {
-    let error = |text: String| Reply::Error(text);
-    // SAFETY: Vertrag von `start`. Der Eintrag wird nie freigegeben (der Prozess endet mit
-    // `exit`), er lebt also länger als die Instanz.
-    let entry = unsafe { PluginEntry::load(&args.plugin) }.map_err(|e| {
-        error(format!(
-            "{} ist kein ladbares CLAP: {e}",
-            args.plugin.display()
-        ))
-    })?;
-    let id = CString::new(args.id.as_str()).map_err(|_| error("ID mit NUL".into()))?;
-    let factory = entry
-        .get_plugin_factory()
-        .ok_or_else(|| error("keine Plugin Fabrik".into()))?;
-    let known = factory
-        .plugin_descriptors()
-        .any(|d| d.id() == Some(id.as_c_str()));
-    if !known {
-        return Err(error(format!("Plugin {} nicht in der Datei", args.id)));
-    }
-    let host_info = HostInfo::new(
-        "Arpeo",
-        "Arpeo",
-        "https://github.com/jona1502/rustdaw",
-        "0.1.0",
-    )
-    .map_err(|e| error(e.to_string()))?;
-    let signals = Signals::new().map_err(error)?;
-    let watches: Rc<Watches> = Rc::default();
-    let main = HostMain {
-        signals: signals.clone(),
-        watches: watches.clone(),
-    };
-    let shared = HostShared(signals.clone());
-    let mut instance =
-        PluginInstance::<Host>::new(|_| shared, |_| main, &entry, id.as_c_str(), &host_info)
-            .map_err(|e| error(format!("Instanz nicht anlegbar: {e}")))?;
-    std::mem::forget(entry);
-
-    let handle = instance.plugin_handle();
-    let ports = read_ports(&handle)?;
-    let notes = read_notes(&handle);
-    if args.offline
-        && let Some(render) = handle.get_extension::<PluginRender>()
-    {
-        let _ = render.set(&handle, RenderMode::Offline);
-    }
-    let params_ext = handle.get_extension();
-    let latency_ext = handle.get_extension();
-    let state_ext = handle.get_extension();
-    let gui_ext = handle.get_extension();
-    let timer_ext = handle.get_extension();
-    let fd_ext = handle.get_extension();
-    let config = PluginAudioConfiguration {
-        sample_rate: args.sample_rate,
-        min_frames_count: 1,
-        max_frames_count: max_frames,
-    };
-    let processor = instance
-        .activate(|_, _| HostAudio, config)
-        .map_err(|e| error(format!("Aktivieren fehlgeschlagen: {e}")))?;
-    let mut loaded = Loaded {
-        instance,
-        config,
-        processor: Some(processor),
-        audio: None,
-        ports,
-        notes,
-        signals,
-        watches,
-        params_ext,
-        latency_ext,
-        state_ext,
-        gui_ext,
-        timer_ext,
-        fd_ext,
-        param_ids: Vec::new(),
-        gui: None,
-        window: None,
-    };
-    loaded.param_ids = loaded.params().iter().map(|p| p.id).collect();
-    Ok(loaded)
-}
-
-/// Liest die Audio Anschlüsse. Ohne einen Ausgang ist das Plugin hier nicht zu gebrauchen.
-fn read_ports(handle: &PluginMainThreadHandle) -> Result<Ports, Reply> {
-    let unsupported = |text: String| Reply::Unsupported(text);
-    let ext = handle
-        .get_extension::<PluginAudioPorts>()
-        .ok_or_else(|| unsupported("keine Audio Anschlüsse".into()))?;
-    let mut buffer = AudioPortInfoBuffer::new();
-    let mut read = |is_input: bool| -> Result<Vec<Port>, Reply> {
-        let count = ext.count(handle, is_input);
-        if count > MAX_PORTS {
-            return Err(unsupported(format!("{count} Audio Anschlüsse")));
-        }
-        let mut ports = Vec::new();
-        for index in 0..count {
-            let info = ext
-                .get(handle, index, is_input, &mut buffer)
-                .ok_or_else(|| unsupported("Audio Anschluss nicht lesbar".into()))?;
-            if info.channel_count > MAX_PORT_CHANNELS {
-                return Err(unsupported(format!("{} Kanäle", info.channel_count)));
-            }
-            ports.push(Port {
-                channels: info.channel_count as usize,
-                main: info.flags.contains(AudioPortFlags::IS_MAIN),
-            });
-        }
-        // Genau ein Haupt Anschluss: der erste so markierte, sonst der erste.
-        let main = ports.iter().position(|p| p.main).unwrap_or(0);
-        for (i, port) in ports.iter_mut().enumerate() {
-            port.main = i == main;
-        }
-        Ok(ports)
-    };
-    let ports = Ports {
-        inputs: read(true)?,
-        outputs: read(false)?,
-    };
-    if !ports.outputs.iter().any(|p| p.main && p.channels > 0) {
-        return Err(unsupported("kein Audio Ausgang".into()));
-    }
-    Ok(ports)
-}
-
-/// Ob und wie das Plugin Noten annimmt.
-fn read_notes(handle: &PluginMainThreadHandle) -> Option<Notes> {
-    let ext = handle.get_extension::<PluginNotePorts>()?;
-    if ext.count(handle, true) == 0 {
-        return None;
-    }
-    let mut buffer = NotePortInfoBuffer::new();
-    let info = ext.get(handle, 0, true, &mut buffer)?;
-    if info.supported_dialects.supports(NoteDialect::Clap) {
-        Some(Notes::Clap)
-    } else if info.supported_dialects.supports(NoteDialect::Midi) {
-        Some(Notes::Midi)
-    } else {
-        None
-    }
-}
-
-/// Legt eine Note als Ereignis in der Sprache des Plugins ab.
-fn push_note(events: &mut EventBuffer, notes: Notes, note: PackedNote, time: u32) {
-    let pckn = Pckn::new(0u16, 0u16, u16::from(note.key), Match::All);
-    let velocity = f64::from(note.velocity);
-    match (notes, note.on) {
-        (Notes::Clap, true) => events.push(&NoteOnEvent::new(time, pckn, velocity)),
-        (Notes::Clap, false) => events.push(&NoteOffEvent::new(time, pckn, 0.0)),
-        (Notes::Midi, on) => {
-            // Anschlag 0 hieße in MIDI Loslassen.
-            let value = ((velocity * 127.0).round() as u8).clamp(1, 127);
-            let data = if on {
-                [0x90, note.key, value]
-            } else {
-                [0x80, note.key, 0]
-            };
-            events.push(&MidiEvent::new(time, 0, data));
-        }
-    }
-}
-
-/// Lässt alle Noten los.
-fn push_panic(events: &mut EventBuffer, notes: Notes) {
-    match notes {
-        Notes::Clap => events.push(&NoteChokeEvent::new(0, Pckn::match_all())),
-        Notes::Midi => {
-            // Alle Noten aus, alle Klänge aus.
-            for controller in [123, 120] {
-                events.push(&MidiEvent::new(0, 0, [0xb0, controller, 0]));
-            }
-        }
-    }
-}
-
-/// Der Transport aus dem Kopf des geteilten Speichers.
-fn transport(shm: &SharedBlock) -> TransportEvent {
-    let header = shm.header();
-    let get = |w: &AtomicU64| {
-        let v = f64::from_bits(w.load(Ordering::Relaxed));
-        if v.is_finite() { v } else { 0.0 }
-    };
-    let tempo = get(&header.tempo);
-    let mut flags = TransportFlags::HAS_SECONDS_TIMELINE;
-    flags.set(
-        TransportFlags::HAS_TEMPO | TransportFlags::HAS_BEATS_TIMELINE,
-        tempo > 0.0,
-    );
-    flags.set(
-        TransportFlags::IS_PLAYING,
-        header.playing.load(Ordering::Relaxed) != 0,
-    );
-    let beats = get(&header.beats);
-    let bar = (beats / 4.0).floor();
-    TransportEvent {
-        header: EventHeader::new_core(0, EventFlags::empty()),
-        flags: flags | TransportFlags::HAS_TIME_SIGNATURE,
-        song_pos_beats: BeatTime::from_float(beats),
-        song_pos_seconds: SecondsTime::from_float(get(&header.seconds)),
-        tempo,
-        tempo_inc: 0.0,
-        loop_start_beats: BeatTime::from_int(0),
-        loop_end_beats: BeatTime::from_int(0),
-        loop_start_seconds: SecondsTime::from_int(0),
-        loop_end_seconds: SecondsTime::from_int(0),
-        bar_start: BeatTime::from_float(bar * 4.0),
-        bar_number: bar as i32,
-        time_signature_numerator: 4,
-        time_signature_denominator: 4,
-    }
-}
-
 /// Wartet, bis der Audio Thread alle gesetzten Parameter übergeben hat, sonst fehlten sie im
 /// gesicherten Zustand. Begrenzt, falls er hängt.
-fn settle_params(plugin: &Loaded, mailbox: &Mailbox) {
+fn settle_params(plugin: &Core, mailbox: &Mailbox) {
     let end = Instant::now() + SETTLE;
     loop {
         let empty = mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
@@ -1045,8 +721,6 @@ struct AudioLoop {
     stop: Arc<AtomicBool>,
     signals: Arc<Signals>,
     ports: Ports,
-    notes: Option<Notes>,
-    params_ext: Option<PluginParams>,
     /// Nach Kennung sortiert.
     ranges: Vec<Range>,
 }
@@ -1062,12 +736,9 @@ fn buffers(ports: &[Port], frames: usize) -> PortBuffers {
 }
 
 impl AudioLoop {
-    /// Wartet auf Blöcke, verarbeitet sie und meldet sie fertig. Allokiert nur vor der Schleife,
-    /// abgesehen von einem Plugin, das mehr Ereignisse meldet, als der Puffer vorsieht.
-    fn run(
-        self,
-        processor: StoppedPluginAudioProcessor<Host>,
-    ) -> StoppedPluginAudioProcessor<Host> {
+    /// Wartet auf Blöcke, verarbeitet sie und meldet sie fertig. Holt nur vor der Schleife
+    /// Speicher, abgesehen von einem Plugin, das mehr Ereignisse meldet als vorgesehen.
+    fn run<P: Processor>(self, mut processor: P) -> P {
         crate::host_callbacks::mark_audio_thread();
         let header = self.shm.header();
         let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
@@ -1075,26 +746,17 @@ impl AudioLoop {
         let max = self.shm.layout().max_frames as usize;
         let mut inputs = buffers(&self.ports.inputs, max);
         let mut outputs = buffers(&self.ports.outputs, max);
-        let channels = |b: &PortBuffers| b.iter().map(Vec::len).sum::<usize>();
-        let mut in_ports = AudioPorts::with_capacity(channels(&inputs), inputs.len());
-        let mut out_ports = AudioPorts::with_capacity(channels(&outputs), outputs.len());
-        let mut events = EventBuffer::with_capacity(NOTE_RING + PARAM_RING + EVENTS_PER_BLOCK);
-        let mut reported = EventBuffer::with_capacity(1024);
         let idle = futex::Timespec {
             tv_sec: 0,
             tv_nsec: IDLE_WAIT_NS,
         };
-        let mut steady: u64 = 0;
         // Nicht der aktuelle Stand: ein Loslassen von vor dem Start dieses Threads gilt auch hier.
         let mut panic = 0;
 
-        let mut processor = match processor.start_processing() {
-            Ok(started) => started,
-            Err(_) => {
-                eprintln!("Plugin startet die Verarbeitung nicht");
-                std::process::exit(3);
-            }
-        };
+        if !processor.begin() {
+            eprintln!("Plugin startet die Verarbeitung nicht");
+            std::process::exit(3);
+        }
         // Nicht `request` lesen: die DAW darf den ersten Block schon nach `ready` anfordern, bevor
         // dieser Thread hier ankommt. `done` schreibt nur der Host, das ist der letzte fertige
         // Block.
@@ -1104,7 +766,10 @@ impl AudioLoop {
             if request == seen {
                 let waited = futex::wait(&header.request, futex::Flags::empty(), seen, Some(&idle));
                 if waited == Err(rustix::io::Errno::TIMEDOUT) {
-                    self.flush_params(&mut processor, &mut events, &mut reported);
+                    self.take_values(&mut processor);
+                    let asked = self.signals.flush.swap(false, Ordering::AcqRel);
+                    let changed = processor.flush(asked);
+                    self.passed_on(changed);
                 }
                 continue;
             }
@@ -1114,38 +779,13 @@ impl AudioLoop {
                 RESULT_BAD_BLOCK
             } else {
                 self.read_input(&mut inputs, frames);
-                events.clear();
-                self.take_values(&mut events);
-                self.take_notes(&mut events, &mut panic, frames as u32);
-                let input_audio = in_ports.with_input_buffers(inputs.iter_mut().map(|port| {
-                    AudioPortBuffer {
-                        latency: 0,
-                        channels: AudioPortBufferType::f32_input_only(
-                            port.iter_mut()
-                                .map(|b| InputChannel::variable(&mut b[..frames])),
-                        ),
-                    }
-                }));
-                let mut output_audio =
-                    out_ports.with_output_buffers(outputs.iter_mut().map(|port| AudioPortBuffer {
-                        latency: 0,
-                        channels: AudioPortBufferType::f32_output_only(
-                            port.iter_mut().map(|b| &mut b[..frames]),
-                        ),
-                    }));
-                reported.clear();
-                let status = processor.process(
-                    &input_audio,
-                    &mut output_audio,
-                    &events.as_input(),
-                    &mut reported.as_output(),
-                    Some(steady),
-                    Some(&transport(&self.shm)),
-                );
-                self.signals.applying.store(false, Ordering::Release);
-                steady = steady.wrapping_add(frames as u64);
-                self.note_changes(&reported);
-                if status.is_ok() {
+                let at = Position::read(&self.shm);
+                processor.prepare(frames, &at);
+                self.take_values(&mut processor);
+                self.take_notes(&mut processor, &mut panic, frames as u32);
+                let outcome = processor.process(&mut inputs, &mut outputs, frames, &at);
+                self.passed_on(outcome.changed);
+                if outcome.ok {
                     self.write_output(&outputs, frames);
                     RESULT_OK
                 } else {
@@ -1157,7 +797,16 @@ impl AudioLoop {
             let _ = futex::wake(&header.done, futex::Flags::empty(), 1);
             seen = request;
         }
-        processor.stop_processing()
+        processor.end();
+        processor
+    }
+
+    /// Die Parameter sind beim Plugin. `changed`, wenn es selbst welche geändert hat.
+    fn passed_on(&self, changed: bool) {
+        self.signals.applying.store(false, Ordering::Release);
+        if changed {
+            self.signals.changed.store(true, Ordering::Release);
+        }
     }
 
     /// Kopiert den Eingang in den Haupt Anschluss, alle anderen bleiben still.
@@ -1203,30 +852,25 @@ impl AudioLoop {
 
     /// Alle Parameter Werte. Die Automation kommt zuerst: liegt sie noch aus der Zeit vor einer
     /// Pause im Ring, gewinnt der Wert, den der Nutzer danach gesetzt hat.
-    fn take_values(&self, events: &mut EventBuffer) {
-        self.take_automation(events);
-        self.take_params(events);
+    fn take_values(&self, processor: &mut impl Processor) {
+        self.take_automation(processor);
+        self.take_params(processor);
     }
 
-    fn take_params(&self, events: &mut EventBuffer) {
+    fn take_params(&self, processor: &mut impl Processor) {
         if let Ok(mut queue) = self.mailbox.try_lock() {
             let n = queue.len().min(EVENTS_PER_BLOCK);
             // Noch unter der Sperre, sonst sähe das Sichern eine leere Schlange zu früh.
             self.signals.applying.store(n > 0, Ordering::Release);
             for (id, value) in queue.drain(..n) {
-                events.push(&ParamValueEvent::new(
-                    0,
-                    ClapId::new(id),
-                    Pckn::match_all(),
-                    value,
-                ));
+                processor.param(id, value);
             }
         }
     }
 
     /// Holt die Werte der Automation aus dem Ring, sie gelten ab dem Anfang des Blocks. Kommen
     /// nach einem Ausfall mehrere für denselben Parameter, gilt der letzte.
-    fn take_automation(&self, events: &mut EventBuffer) {
+    fn take_automation(&self, processor: &mut impl Processor) {
         let header = self.shm.header();
         let write = header.param_write.load(Ordering::Acquire);
         let read = header.param_read.load(Ordering::Relaxed);
@@ -1242,18 +886,13 @@ impl AudioLoop {
             else {
                 continue;
             };
-            events.push(&ParamValueEvent::new(
-                0,
-                ClapId::new(id),
-                Pckn::match_all(),
-                range.value(part),
-            ));
+            processor.param(id, range.value(part));
         }
         header.param_read.store(write, Ordering::Release);
     }
 
     /// Holt die Noten aus dem Ring. Ihre Zeiten dürfen nicht fallen, das verlangt CLAP.
-    fn take_notes(&self, events: &mut EventBuffer, panic: &mut u32, frames: u32) {
+    fn take_notes(&self, processor: &mut impl Processor, panic: &mut u32, frames: u32) {
         let header = self.shm.header();
         let wanted = header.note_panic.load(Ordering::Acquire);
         let write = header.note_write.load(Ordering::Acquire);
@@ -1268,9 +907,7 @@ impl AudioLoop {
             if skip <= write.wrapping_sub(read) {
                 read = read.wrapping_add(skip);
             }
-            if let Some(notes) = self.notes {
-                push_panic(events, notes);
-            }
+            processor.panic();
         }
         let count = write.wrapping_sub(read).min(NOTE_RING as u32);
         let mut time = 0;
@@ -1278,51 +915,9 @@ impl AudioLoop {
             let word = self.shm.note(read.wrapping_add(i)).load(Ordering::Relaxed);
             let note = PackedNote::unpack(word);
             time = note.offset.min(frames - 1).max(time);
-            if let Some(notes) = self.notes {
-                push_note(events, notes, note, time);
-            }
+            processor.note(note, time);
         }
         header.note_read.store(write, Ordering::Release);
-    }
-
-    /// Meldet das Plugin geänderte Parameter (jemand dreht in seinem Fenster), hat sich der
-    /// Zustand geändert.
-    fn note_changes(&self, reported: &EventBuffer) {
-        if reported.is_empty() {
-            return;
-        }
-        let changed = reported
-            .iter()
-            .any(|e| e.as_event::<ParamValueEvent>().is_some());
-        if changed {
-            self.signals.changed.store(true, Ordering::Release);
-        }
-    }
-
-    /// Parameter ohne Block übergeben, etwa wenn die Wiedergabe der DAW steht.
-    fn flush_params(
-        &self,
-        processor: &mut StartedPluginAudioProcessor<Host>,
-        events: &mut EventBuffer,
-        reported: &mut EventBuffer,
-    ) {
-        let Some(ext) = self.params_ext else {
-            return;
-        };
-        events.clear();
-        self.take_values(events);
-        let asked = self.signals.flush.swap(false, Ordering::AcqRel);
-        if events.is_empty() && !asked {
-            return;
-        }
-        reported.clear();
-        ext.flush_active(
-            &mut processor.plugin_handle(),
-            &events.as_input(),
-            &mut reported.as_output(),
-        );
-        self.signals.applying.store(false, Ordering::Release);
-        self.note_changes(reported);
     }
 }
 

@@ -29,7 +29,7 @@ pub trait Preferences {
     /// Merkt die zuletzt benutzten Projektdateien, ersetzt die bisherigen.
     fn set_recent_projects(&self, projects: &[PathBuf]);
     /// Eigene Plugin Ordner in ihrer Reihenfolge, ohne Angabe keine. Sie werden nach den
-    /// Standardordnern nach CLAP Plugins durchsucht.
+    /// Standardordnern nach Plugins durchsucht.
     fn plugin_dirs(&self) -> Vec<PathBuf>;
     /// Merkt die eigenen Plugin Ordner, ersetzt die bisherigen.
     fn set_plugin_dirs(&self, dirs: &[PathBuf]);

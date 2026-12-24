@@ -1,83 +1,79 @@
-//! Suche nach CLAP Dateien nach der CLAP Spezifikation für Linux.
+//! Suche nach installierten Plugins, je Format nach seinen Regeln für Linux ([`FORMATS`]).
 //!
-//! Gesucht wird in jedem Eintrag von `$CLAP_PATH` (durch `:` getrennt), dann in `~/.clap`,
-//! `/usr/lib/clap` und `/usr/local/lib/clap`, dann in eigenen Ordnern des Nutzers
-//! ([`clap_search_paths_with`]), darin rekursiv nach Dateien mit der Endung `.clap`.
+//! Gesucht wird je Format in jedem Eintrag seiner Umgebungsvariable (durch `:` getrennt), dann in
+//! seinem Ordner unter `$HOME` und in seinen Systemordnern, zuletzt in eigenen Ordnern des
+//! Nutzers ([`search_paths`]). In jedem Ordner zählen alle Formate, rekursiv: Dateien mit der
+//! Endung `.clap` und Ordner mit der Endung `.lv2`.
 //! Symbolische Links werden verfolgt, Schleifen und doppelte Treffer über Links fallen weg.
 //! Läuft nie im Audio Thread.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-/// Systemordner nach der CLAP Spezifikation, in dieser Reihenfolge nach `~/.clap`.
-pub const CLAP_SYSTEM_DIRS: [&str; 2] = ["/usr/lib/clap", "/usr/local/lib/clap"];
+/// Wo ein Format seine Plugins ablegt.
+#[derive(Clone, Copy, Debug)]
+pub struct FormatDirs {
+    /// Umgebungsvariable mit Ordnern, durch `:` getrennt.
+    pub variable: &'static str,
+    /// Ordner unter `$HOME`.
+    pub home: &'static str,
+    /// Systemordner in dieser Reihenfolge.
+    pub system: [&'static str; 2],
+}
+
+/// Die Ordner der Formate, in dieser Reihenfolge durchsucht.
+pub const FORMATS: [FormatDirs; 2] = [
+    FormatDirs {
+        variable: "CLAP_PATH",
+        home: ".clap",
+        system: ["/usr/lib/clap", "/usr/local/lib/clap"],
+    },
+    FormatDirs {
+        variable: "LV2_PATH",
+        home: ".lv2",
+        system: ["/usr/lib/lv2", "/usr/local/lib/lv2"],
+    },
+];
 
 /// Tiefste Ordner Ebene unter einem Suchordner. Schützt vor sehr tiefen Bäumen.
 const MAX_DEPTH: usize = 16;
 
-/// Die Suchordner aus `$CLAP_PATH` und `$HOME`. Leere und relative Einträge von `CLAP_PATH`
-/// gelten nicht, doppelte Ordner stehen nur einmal in der Liste, an ihrer ersten Stelle.
-pub fn clap_search_paths(clap_path: Option<&OsStr>, home: Option<&OsStr>) -> Vec<PathBuf> {
+/// Die Suchordner aller Formate, dann die eigenen des Nutzers. `var` liest die Umgebung. Leere und
+/// relative Einträge gelten nicht, doppelte Ordner stehen nur einmal in der Liste, an ihrer ersten
+/// Stelle.
+pub fn search_paths(var: impl Fn(&str) -> Option<OsString>, custom: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut push = |dir: PathBuf| {
-        if !dirs.contains(&dir) {
+        if dir.is_absolute() && !dirs.contains(&dir) {
             dirs.push(dir);
         }
     };
-    if let Some(list) = clap_path {
-        for entry in std::env::split_paths(list) {
-            if entry.is_absolute() {
-                push(entry);
-            }
+    let home = var("HOME").map(PathBuf::from);
+    for format in FORMATS {
+        if let Some(list) = var(format.variable) {
+            std::env::split_paths(&list).for_each(&mut push);
+        }
+        if let Some(home) = &home {
+            push(home.join(format.home));
+        }
+        for dir in format.system {
+            push(PathBuf::from(dir));
         }
     }
-    if let Some(home) = home.filter(|h| !h.is_empty()) {
-        let home = Path::new(home);
-        if home.is_absolute() {
-            push(home.join(".clap"));
-        }
-    }
-    for dir in CLAP_SYSTEM_DIRS {
-        push(PathBuf::from(dir));
-    }
+    custom.iter().cloned().for_each(push);
     dirs
 }
 
-/// [`clap_search_paths`] aus der Umgebung des Prozesses.
-pub fn default_clap_search_paths() -> Vec<PathBuf> {
-    default_clap_search_paths_with(&[])
+/// [`search_paths`] aus der Umgebung des Prozesses.
+pub fn default_search_paths() -> Vec<PathBuf> {
+    search_paths(|name| std::env::var_os(name), &[])
 }
 
-/// [`clap_search_paths`] mit eigenen Ordnern des Nutzers nach den Standardordnern. Relative
-/// Pfade gelten nicht, Ordner, die schon in der Liste stehen, fallen weg.
-pub fn clap_search_paths_with(
-    clap_path: Option<&OsStr>,
-    home: Option<&OsStr>,
-    custom: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut dirs = clap_search_paths(clap_path, home);
-    for dir in custom {
-        if dir.is_absolute() && !dirs.contains(dir) {
-            dirs.push(dir.clone());
-        }
-    }
-    dirs
-}
-
-/// [`clap_search_paths_with`] aus der Umgebung des Prozesses.
-pub fn default_clap_search_paths_with(custom: &[PathBuf]) -> Vec<PathBuf> {
-    clap_search_paths_with(
-        std::env::var_os("CLAP_PATH").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-        custom,
-    )
-}
-
-/// Alle `*.clap` Dateien unter `dirs`, rekursiv. Fehlende oder unlesbare Ordner werden
+/// Alle Plugins unter `dirs`, rekursiv: `*.clap` Dateien und `*.lv2` Bündel. Fehlende oder unlesbare Ordner werden
 /// übergangen. Dieselbe Datei über mehrere Wege (Links, doppelte Ordner) kommt nur einmal vor,
 /// unter dem zuerst gefundenen Pfad. Die Liste ist je Suchordner nach Pfad sortiert.
-pub fn find_clap_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+pub fn find_plugins(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut walk = Walk {
         seen_dirs: HashSet::new(),
         seen_files: HashSet::new(),
@@ -117,9 +113,12 @@ impl Walk {
             let Ok(meta) = std::fs::metadata(&path) else {
                 continue;
             };
-            if meta.is_dir() {
+            let ends = |ext: &str| path.extension() == Some(OsStr::new(ext));
+            // In ein Bündel geht die Suche nicht hinein. Ohne Verzeichnis ist es keines.
+            let bundle = meta.is_dir() && ends("lv2") && path.join("manifest.ttl").is_file();
+            if meta.is_dir() && !bundle {
                 self.dir(&path, depth + 1);
-            } else if meta.is_file() && path.extension() == Some(OsStr::new("clap")) {
+            } else if bundle || (meta.is_file() && ends("clap")) {
                 let real = path.canonicalize().unwrap_or_else(|_| path.clone());
                 if self.seen_files.insert(real) {
                     self.found.push(path);
@@ -151,72 +150,75 @@ pub(crate) mod tests {
         std::fs::write(path, b"x").unwrap();
     }
 
+    /// Eine Umgebung aus festen Werten.
+    fn env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        |name| {
+            vars.iter()
+                .find(|v| v.0 == name)
+                .map(|v| OsString::from(v.1))
+        }
+    }
+
+    fn paths<const N: usize>(list: [&str; N]) -> Vec<PathBuf> {
+        list.map(PathBuf::from).to_vec()
+    }
+
+    const SYSTEM: [&str; 4] = [
+        "/usr/lib/clap",
+        "/usr/local/lib/clap",
+        "/usr/lib/lv2",
+        "/usr/local/lib/lv2",
+    ];
+
     #[test]
-    fn search_paths_follow_the_clap_spec_order() {
-        let got = clap_search_paths(
-            Some(OsStr::new("/opt/a:relativ::/opt/b:/opt/a")),
-            Some(OsStr::new("/home/u")),
-        );
+    fn every_format_has_its_variable_then_home_then_the_system() {
+        let vars = [
+            ("CLAP_PATH", "/opt/a:relativ::/opt/b:/opt/a"),
+            ("LV2_PATH", "/opt/c"),
+            ("HOME", "/home/u"),
+        ];
         assert_eq!(
-            got,
-            [
+            search_paths(env(&vars), &[]),
+            paths([
                 "/opt/a",
                 "/opt/b",
                 "/home/u/.clap",
                 "/usr/lib/clap",
-                "/usr/local/lib/clap"
-            ]
-            .map(PathBuf::from)
+                "/usr/local/lib/clap",
+                "/opt/c",
+                "/home/u/.lv2",
+                "/usr/lib/lv2",
+                "/usr/local/lib/lv2",
+            ])
         );
-    }
-
-    #[test]
-    fn search_paths_without_env_are_the_system_dirs() {
-        assert_eq!(
-            clap_search_paths(None, Some(OsStr::new(""))),
-            CLAP_SYSTEM_DIRS.map(PathBuf::from)
-        );
-        assert_eq!(
-            clap_search_paths(None, None),
-            CLAP_SYSTEM_DIRS.map(PathBuf::from)
-        );
+        assert_eq!(search_paths(env(&[]), &[]), paths(SYSTEM));
+        assert_eq!(search_paths(env(&[("HOME", "")]), &[]), paths(SYSTEM));
     }
 
     #[test]
     fn custom_dirs_come_after_the_defaults_without_duplicates_or_relative_paths() {
-        let custom = [
+        let custom = paths([
             "/opt/mine",
             "relativ",
             "/usr/lib/clap",
             "/opt/mine",
             "/opt/other",
-        ]
-        .map(PathBuf::from);
-        let got = clap_search_paths_with(None, Some(OsStr::new("/home/u")), &custom);
-        assert_eq!(
-            got,
-            [
-                "/home/u/.clap",
-                "/usr/lib/clap",
-                "/usr/local/lib/clap",
-                "/opt/mine",
-                "/opt/other"
-            ]
-            .map(PathBuf::from)
-        );
-        assert_eq!(
-            clap_search_paths_with(None, None, &[]),
-            clap_search_paths(None, None)
-        );
+        ]);
+        let got = search_paths(env(&[]), &custom);
+        assert_eq!(got[..4], paths(SYSTEM));
+        assert_eq!(got[4..], paths(["/opt/mine", "/opt/other"]));
     }
 
     #[test]
-    fn custom_dirs_are_searched() {
+    fn custom_dirs_are_searched_for_every_format() {
         let root = temp_dir("custom");
-        let a = root.join("mine/a.clap");
+        let (a, b) = (root.join("mine/a.clap"), root.join("mine/b.lv2"));
         touch(&a);
-        let dirs = clap_search_paths_with(None, None, &[root.join("mine")]);
-        assert!(find_clap_files(&dirs).contains(&a));
+        touch(&b.join("manifest.ttl"));
+        // Kein eigenes Plugin, sondern Beiwerk des Bündels.
+        touch(&b.join("innen.clap"));
+        touch(&root.join("mine/leer.lv2/readme.txt"));
+        assert_eq!(find_plugins(&[root.join("mine")]), [a, b]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -232,22 +234,8 @@ pub(crate) mod tests {
         touch(&root.join("one/readme.txt"));
         touch(&root.join("one/x.clap.bak"));
         std::fs::create_dir_all(root.join("one/dir.clap")).unwrap();
-        let got = find_clap_files(&[root.join("one"), root.join("two"), root.join("fehlt")]);
+        let got = find_plugins(&[root.join("one"), root.join("two"), root.join("fehlt")]);
         assert_eq!(got, vec![a, b, c]);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn clap_path_dirs_from_the_env_value_are_searched() {
-        let root = temp_dir("env");
-        let a = root.join("x/a.clap");
-        let b = root.join("y/b.clap");
-        touch(&a);
-        touch(&b);
-        let env = std::env::join_paths([root.join("y"), root.join("x")]).unwrap();
-        let dirs = clap_search_paths(Some(&env), Some(OsStr::new("/nirgends")));
-        let got = find_clap_files(&dirs);
-        assert_eq!(&got[..2], &[b, a]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -259,7 +247,7 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(root.join("real"), root.join("real/loop")).unwrap();
         std::os::unix::fs::symlink(&a, root.join("real/alias.clap")).unwrap();
         std::os::unix::fs::symlink(root.join("fehlt.clap"), root.join("real/broken.clap")).unwrap();
-        let got = find_clap_files(&[root.join("real"), root.join("real")]);
+        let got = find_plugins(&[root.join("real"), root.join("real")]);
         assert_eq!(got, vec![a]);
         let _ = std::fs::remove_dir_all(&root);
     }

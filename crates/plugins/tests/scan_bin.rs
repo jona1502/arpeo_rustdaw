@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rustdaw_plugins::cache::ScanCache;
 use rustdaw_plugins::catalog::refresh;
-use rustdaw_plugins::discover::{default_clap_search_paths, find_clap_files};
+use rustdaw_plugins::discover::{default_search_paths, find_plugins};
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, ScanFailure, run_scan};
 
 fn scanner() -> ScanCommand {
@@ -61,7 +61,7 @@ fn wrong_usage_is_exit_code_64() {
 #[test]
 #[ignore = "hängt von installierten CLAP Plugins ab"]
 fn scans_the_installed_clap_plugins() {
-    let files = find_clap_files(&default_clap_search_paths());
+    let files = find_plugins(&default_search_paths());
     let mut cache = ScanCache::new();
     let report = refresh(&mut cache, &files, |p: &Path| {
         run_scan(&scanner(), p, DEFAULT_TIMEOUT)

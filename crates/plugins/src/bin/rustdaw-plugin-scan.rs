@@ -1,6 +1,7 @@
 //! Scanner Prozess: lädt genau eine Plugin Datei, schreibt ihre Plugins in eine Datei und endet.
 //!
-//! Aufruf `rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <datei.clap>`. Die Ausgabe ist
+//! Aufruf `rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <plugin>`, das Plugin ist eine
+//! `*.clap` Datei oder ein `*.lv2` Ordner. Die Ausgabe ist
 //! das Format aus `rustdaw_plugins::record` (Kopfzeile, Plugin Blöcke, `done`). Sie geht nie über
 //! stdout, weil ein Plugin dort selbst schreiben darf.
 //!
@@ -19,7 +20,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use rustdaw_plugins::PluginFormat;
 use rustdaw_plugins::clap_scan::scan_clap_file;
+use rustdaw_plugins::lv2::scan_bundle;
 use rustdaw_plugins::record::encode_scan;
 
 struct Args {
@@ -59,7 +62,7 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let Some(args) = parse_args(std::env::args_os().skip(1)) else {
-        eprintln!("Aufruf: rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <datei.clap>");
+        eprintln!("Aufruf: rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <plugin>");
         return ExitCode::from(64);
     };
     // Stirbt die DAW, soll kein Scanner übrig bleiben. Scheitert das, bleibt der Wachhund.
@@ -75,9 +78,13 @@ fn run() -> ExitCode {
             std::process::exit(124);
         });
     }
-    // SAFETY: Dieses Programm ist der eigene Scanner Prozess, den `scan_clap_file` verlangt: es
-    // lädt genau eine Datei, schreibt das Ergebnis und endet.
-    match unsafe { scan_clap_file(&args.plugin) } {
+    let scanned = match PluginFormat::of(&args.plugin) {
+        // SAFETY: Dieses Programm ist der eigene Scanner Prozess, den `scan_clap_file` verlangt:
+        // es lädt genau eine Datei, schreibt das Ergebnis und endet.
+        PluginFormat::Clap => unsafe { scan_clap_file(&args.plugin) },
+        PluginFormat::Lv2 => scan_bundle(&args.plugin),
+    };
+    match scanned {
         Ok(plugins) => {
             let written = std::fs::File::create(&args.out)
                 .and_then(|mut file| file.write_all(encode_scan(&plugins).as_bytes()));

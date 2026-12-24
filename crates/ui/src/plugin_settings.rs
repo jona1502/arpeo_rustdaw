@@ -9,11 +9,13 @@
 
 use std::path::{Path, PathBuf};
 
-/// Format einer Plugin Datei. Heute nur CLAP (ADR 0023).
+/// Format einer Plugin Datei.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryFormat {
     /// CLAP.
     Clap,
+    /// LV2.
+    Lv2,
 }
 
 impl EntryFormat {
@@ -21,6 +23,7 @@ impl EntryFormat {
     pub fn label(self) -> &'static str {
         match self {
             Self::Clap => "CLAP",
+            Self::Lv2 => "LV2",
         }
     }
 }
@@ -123,7 +126,8 @@ impl ScanReport {
 /// Die Liste der fremden Plugins für die Einstellungen. Die Methoden nehmen `&self`, die app
 /// hält ihren Zustand hinter einer Sperre. Alles außer dem Scan antwortet sofort.
 pub trait PluginPort {
-    /// Die Standardordner, die immer durchsucht werden (`$CLAP_PATH`, `~/.clap`, Systemordner).
+    /// Die Standardordner, die immer durchsucht werden (je Format Umgebungsvariable,
+    /// Ordner des Nutzers und Systemordner).
     fn default_dirs(&self) -> Vec<PathBuf>;
     /// Alle bekannten Plugins aus dem letzten Scan, nach Name sortiert. Scannt nicht.
     fn plugins(&self) -> Vec<PluginEntry>;

@@ -8,6 +8,10 @@ publish.workspace = true
 
 [dependencies]
 clack-host.workspace = true
+# LV2: livi über lilv, die Typen der Fenster aus lv2-sys, libloading für deren Bibliotheken
+livi.workspace = true
+lv2-sys.workspace = true
+libloading.workspace = true
 clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", "gui", "latency", "log", "note-ports", "params", "posix-fd", "render", "state", "tail", "thread-check", "timer"] }
 # fs und mm für den geteilten Speicher (memfd, mmap, Siegel), thread für futex und no_new_privs,
 # event für poll und eventfd im Haupt Thread des Plugin Prozesses, time für die Uhr, rand für unvorhersagbare Namen der privaten Scan Ordner
@@ -24,4 +28,9 @@ clack-extensions = { workspace = true, features = ["clack-plugin", "audio-ports"
 # `target/<profil>/examples/libtest_plugins.so`.
 [[example]]
 name = "test_plugins"
+crate-type = ["cdylib"]
+
+# Dasselbe für LV2, samt Oberfläche. Die Beschreibung schreiben die Tests daneben.
+[[example]]
+name = "test_lv2"
 crate-type = ["cdylib"]
