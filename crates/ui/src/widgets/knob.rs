@@ -39,8 +39,10 @@ pub enum Unit {
     Percent,
     /// Cent, angezeigt als "ct" ohne Nachkommastellen.
     Cent,
-    /// Halbtöne, angezeigt als "HT".
+    /// Halbtöne mit Vorzeichen, angezeigt als "HT".
     Semitones,
+    /// Ganze Stufen mit Vorzeichen ohne Einheit.
+    Steps,
 }
 
 /// Wegstrecke in Pixeln für den ganzen Bereich beim Ziehen.
@@ -129,6 +131,11 @@ impl KnobSpec {
         self.clamp(value)
     }
 
+    /// Anfang und Ende des farbigen Bogens als Anteile.
+    pub fn arc(&self, value: f32) -> (f32, f32) {
+        (0.0, self.to_frac(value))
+    }
+
     /// Text zum Wert mit Einheit, etwa "1,5 kHz", "-3,0 dB", "250 ms", "35 %".
     pub fn format(&self, value: f32) -> String {
         let v = self.clamp(value);
@@ -149,11 +156,13 @@ impl KnobSpec {
             Unit::Ms => format!("{} ms", decimal(v, 1, true)),
             Unit::Percent => format!("{} %", decimal(v * 100.0, 0, false)),
             Unit::Cent => format!("{} ct", decimal(v.round() + 0.0, 0, false)),
+            // STUB
             Unit::Semitones => {
                 // Ohne Vorzeichen vor der Null.
                 let r = (v * 10.0).round() / 10.0 + 0.0;
                 format!("{} HT", decimal(r, 1, true))
             }
+            Unit::Steps => decimal(v, 2, false),
             Unit::None if v.abs() >= 10.0 => decimal(v, 1, false),
             Unit::None => decimal(v, 2, false),
         }
@@ -583,8 +592,26 @@ mod tests {
         assert_eq!(ct.format(-0.3), "0 ct");
         let ht = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Semitones);
         assert_eq!(ht.format(-3.0), "-3 HT");
-        assert_eq!(ht.format(1.52), "1,5 HT");
+        assert_eq!(ht.format(1.52), "+1,5 HT");
         assert_eq!(ht.format(-0.01), "0 HT");
+        let steps = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Steps);
+        assert_eq!(
+            [2.0, 0.3, -0.3, -5.0].map(|v| steps.format(v)),
+            ["+2", "0", "0", "-5"]
+        );
+    }
+
+    #[test]
+    fn a_knob_around_zero_draws_from_the_middle() {
+        let arc = |unit, value| {
+            let spec = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, unit);
+            spec.arc(value)
+        };
+        assert_eq!(arc(Unit::Steps, 6.0), (0.5, 0.75));
+        assert_eq!(arc(Unit::Semitones, -6.0), (0.25, 0.5));
+        assert_eq!(arc(Unit::Steps, 0.0), (0.5, 0.5));
+        assert_eq!(arc(Unit::Db, 6.0), (0.0, 0.75));
+        assert_eq!(PCT.arc(0.4), (0.0, PCT.to_frac(0.4)));
     }
 
     #[test]

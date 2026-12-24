@@ -890,6 +890,10 @@ mod tests {
         assert!(simple.noted(&values).is_empty(), "nicht genannt, sichtbar");
         (values[0], values[6]) = (1.0, 1.0);
         assert_eq!(simple.noted(&values), ["Formant", "Mix"]);
+        let hart = look.idle.iter().find(|(mode, _)| *mode == "Hart").unwrap();
+        for (name, _) in look.simple.unwrap().knobs {
+            assert!(hart.1.contains(name), "{name} wirkt in Hart nicht");
+        }
         let (small, full) = (simple.size(), plan.size());
         assert!(small.0 < full.0 && small.1 < 300.0 && small.1 < full.1);
         assert!(Plan::new(look, &[], false).simple.is_none());
@@ -902,6 +906,9 @@ mod tests {
         let spec = KnobSpec::new(0.0, 50.0, 8.0, Mapping::Linear, Unit::None);
         assert_eq!(shown_spec("Toleranz", spec).unit, Unit::Cent);
         assert_eq!(shown_spec("Formant", spec).unit, Unit::Semitones);
+        assert_eq!(shown_spec("Vibrato", spec).unit, Unit::None);
+        let around_zero = KnobSpec { min: -12.0, ..spec };
+        assert_eq!(shown_spec("Vibrato", around_zero).unit, Unit::Steps);
         assert_eq!(shown_spec("Güte", spec).unit, Unit::None);
         let percent = KnobSpec::new(0.0, 1.0, 0.0, Mapping::Linear, Unit::Percent);
         assert_eq!(shown_spec("Formant", percent), percent);
