@@ -2023,7 +2023,7 @@ fn pitch_frame(reading: &PitchReading) -> rustdaw_ui::link::PitchFrame {
         pitch: reading.pitch,
         target: reading.target,
         cents: reading.cents,
-        key: reading.key.filter(|_| false).map(|key| {
+        key: reading.key.map(|key| {
             let mode = if key.minor {
                 KeyMode::Minor
             } else {
