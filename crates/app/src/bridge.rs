@@ -4018,6 +4018,66 @@ mod tests {
         }
     }
 
+    /// Dasselbe mit dem Regler, für den es die Sperre gibt: "Live" von Tune, in beide Richtungen.
+    #[test]
+    fn the_live_switch_of_tune_waits_for_the_end_of_every_take() {
+        let tune = InsertKind::Rack(rustdaw_dsp::rack::RackKind::Tuner);
+        let params = rustdaw_dsp::rack::RackKind::Tuner.params();
+        let live = params.iter().position(|p| p.name == "Live").unwrap() as u8;
+        for case in 0..8 {
+            let [on_master, master_take, goes_on] = [1, 2, 4].map(|bit| case & bit != 0);
+            let what = format!("Master Platz {on_master}, Aufnahme {master_take}, an {goes_on}");
+            let (mut core, mut engine) = BridgeCore::demo(SR);
+            let (out, inbox) = crate::plan_link::plan_channel();
+            core.connect_plans(inbox);
+            let mut inserts = limiter_on(4, 0);
+            inserts.slots[0] = Some((tune, false));
+            if on_master {
+                out.send_master(inserts.slots);
+            } else {
+                out.send_inserts(vec![inserts]);
+            }
+            out.send_plan(dc_plan(1), vec![TrackId(4)]);
+            let _ = events(&mut core);
+            core.send(Command::Play);
+            let turn = |core: &mut BridgeCore, on: bool| {
+                let value = f32::from(u8::from(on));
+                if on_master {
+                    core.set_master_insert_param(0, tune, live, value);
+                } else {
+                    core.set_insert_param(TrackId(4), 0, tune, live, value);
+                }
+            };
+            let track = (!on_master).then_some(TrackId(4));
+            let delay = |core: &mut BridgeCore, engine: &mut Engine| {
+                let _ = events(core);
+                let _ = last_left(engine, 9_600);
+                core.insert_delay(track, 0).expect("Tune läuft").round()
+            };
+            let [before, after] = if goes_on { [20.0, 0.0] } else { [0.0, 20.0] };
+            turn(&mut core, !goes_on);
+            assert_eq!(delay(&mut core, &mut engine), before, "{what}: vorher");
+
+            let dir =
+                std::env::temp_dir().join(format!("arpeo-tune-hold-{}-{case}", std::process::id()));
+            if master_take {
+                core.start_master_take_in(Some(dir.clone()));
+            } else {
+                core.set_input_take(true);
+            }
+            turn(&mut core, goes_on);
+            assert_eq!(delay(&mut core, &mut engine), before, "{what}: Aufnahme");
+            assert!(core.take_latency_hint().is_some(), "{what}");
+            if master_take {
+                core.stop_master_take();
+            } else {
+                core.set_input_take(false);
+            }
+            assert_eq!(delay(&mut core, &mut engine), after, "{what}: danach");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// Die Brücke sperrt genau die Regler, die ihr Effekt als solche ausweist.
     #[test]
     fn the_bridge_holds_the_params_that_switch_the_latency() {
