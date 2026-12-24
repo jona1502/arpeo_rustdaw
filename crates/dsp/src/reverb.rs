@@ -335,7 +335,7 @@ impl Effect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{max_step, run_with_change, sine};
+    use crate::testutil::{max_step, run_with_change, sine, turn_click};
 
     use crate::testutil::SR;
 
@@ -597,5 +597,23 @@ mod tests {
         let out = run_with_change(&mut r, &input, 4000, |r| r.set_mix(1.0));
         let wet = run_with_change(&mut wet_reverb(), &input, 0, |_| {});
         assert_eq!(out[20_000..], wet[20_000..]);
+    }
+
+    #[test]
+    fn turning_room_and_damping_quickly_does_not_click() {
+        for hz in [41.3, 223.7] {
+            for (what, set) in [
+                ("Raum", Reverb::set_room_size as fn(&mut Reverb, f32)),
+                ("Daempfung", Reverb::set_damping),
+            ] {
+                let make = || {
+                    let mut r = wet_reverb();
+                    r.set_room_size(0.9);
+                    r
+                };
+                let click = turn_click(make, set, hz);
+                assert!(click < 1.0, "{what}, {hz} Hz: {click}");
+            }
+        }
     }
 }
