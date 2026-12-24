@@ -58,8 +58,8 @@ const SCALES: &[&str] = &[
     "Chromatisch",
     "Dur",
     "Moll",
-    "Harmonisch Moll",
     "Dur Pentatonik",
+    "Harmonisch Moll",
     "Moll Pentatonik",
     "Blues",
     "Dorisch",
@@ -71,8 +71,8 @@ const SCALE_BITS: [u16; 9] = [
     0b1111_1111_1111,
     0b1010_1011_0101,
     0b0101_1010_1101,
-    0b1001_1010_1101,
     0b0010_1001_0101,
+    0b1001_1010_1101,
     0b0100_1010_1001,
     0b0100_1110_1001,
     0b0110_1010_1101,
@@ -80,33 +80,35 @@ const SCALE_BITS: [u16; 9] = [
 ];
 /// Tonhoehe je Stimmlage in Hz.
 const RANGES: [(f32, f32); 5] = [
-    (62.0, 1_100.0),
     (62.0, 400.0),
+    (62.0, 1_100.0),
+    (190.0, 1_100.0),
     (90.0, 600.0),
     (130.0, 800.0),
-    (190.0, 1_100.0),
 ];
 
-/// Regler des Effekts. Ab 16 stehen die zwoelf Noten der Tonleiter "Eigene", danach zwei Regler
-/// fuer den Ausdruck, der Schalter fuer 0 ms und die Wahl der Leitmelodie. "Quelle" ist die
-/// Kennung der Spur plus 1, 0 ist keine.
+/// Regler des Effekts. Projekte und Automation speichern die Nummer, neue kommen deshalb ans Ende
+/// und 0 bis 6 bleiben, wie sie zuerst waren. Dasselbe gilt fuer die Eintraege einer Wahl. Ab 16
+/// stehen die zwoelf Noten der Tonleiter "Eigene". "Quelle" ist die Kennung der Spur plus 1, 0 ist
+/// keine.
 pub const PARAMS: [Param; 34] = [
-    Param::choice("Modus", &["Natürlich", "Hart"], 0),
-    Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::choice("Grundton", NOTES, 0),
     Param::choice("Tonleiter", SCALES, 0),
     Param::linear("Tempo", (0.0, 400.0), 25.0, Unit::Ms),
+    Param::percent("Natürlich", 0.3),
+    // In Cent um 440 Hz.
+    Param::linear("Feinstimmung", (-100.0, 100.0), 0.0, Unit::None),
+    Param::choice("Stimmlage", &["Bass", "Auto", "Sopran", "Tenor", "Alt"], 1),
+    Param::percent("Mix", 1.0),
+    Param::choice("Modus", &["Natürlich", "Hart"], 0),
+    Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::linear("Übergang", (0.0, 400.0), 60.0, Unit::Ms),
     Param::linear("Toleranz", (0.0, 50.0), 0.0, Unit::None),
-    Param::percent("Natürlich", 0.3),
     Param::linear("Vib. Tiefe", (0.0, 100.0), 0.0, Unit::None),
     Param::linear("Vib. Rate", (3.0, 9.0), 5.5, Unit::Hz),
     Param::linear("Vib. Start", (0.0, 1_000.0), 300.0, Unit::Ms),
     Param::linear("Formant", (-12.0, 12.0), 0.0, Unit::None),
     Param::linear("Transponieren", (-12.0, 12.0), 0.0, Unit::None),
-    Param::linear("Stimmung", (415.0, 466.0), 440.0, Unit::Hz),
-    Param::choice("Stimmlage", &["Auto", "Bass", "Tenor", "Alt", "Sopran"], 0),
-    Param::percent("Mix", 1.0),
     Param::toggle("C", true),
     Param::toggle("C#", true),
     Param::toggle("D", true),
@@ -126,22 +128,23 @@ pub const PARAMS: [Param; 34] = [
     Param::choice("Oktave", &["Nächste", "Genau"], 0),
     Param::track("Quelle"),
 ];
-const MODE: usize = 0;
-const KEY: usize = 1;
-const ROOT: usize = 2;
-const SCALE: usize = 3;
-const TEMPO: usize = 4;
-const CHANGE: usize = 5;
-const TOLERANCE: usize = 6;
-const NATURAL: usize = 7;
-const DEPTH: usize = 8;
-const RATE: usize = 9;
-const DELAY: usize = 10;
-const FORMANT: usize = 11;
-const TRANSPOSE: usize = 12;
-const PITCH: usize = 13;
-const RANGE: usize = 14;
-const MIX: usize = 15;
+const ROOT: usize = 0;
+const SCALE: usize = 1;
+const TEMPO: usize = 2;
+const NATURAL: usize = 3;
+/// Feinstimmung in Cent.
+const FINE: usize = 4;
+const RANGE: usize = 5;
+const MIX: usize = 6;
+const MODE: usize = 7;
+const KEY: usize = 8;
+const CHANGE: usize = 9;
+const TOLERANCE: usize = 10;
+const DEPTH: usize = 11;
+const RATE: usize = 12;
+const DELAY: usize = 13;
+const FORMANT: usize = 14;
+const TRANSPOSE: usize = 15;
 const OWN: usize = 16;
 const FLEX: usize = 28;
 /// Gesungenes Vibrato, das erzeugte steht bei `DEPTH`.
@@ -874,10 +877,7 @@ impl RackEffect for Tuner {
         };
         self.values[index] = value;
         match index {
-            PITCH => {
-                let semis = 12.0 * (value / 440.0).log2();
-                self.pitch.set(semis, -2.0, 2.0, !self.primed);
-            }
+            FINE => self.pitch.set(value / 100.0, -1.0, 1.0, !self.primed),
             FORMANT => self.formant.set(value, -12.0, 12.0, !self.primed),
             DEPTH => self.depth.set(value, 0.0, 100.0, !self.primed),
             RANGE => self.apply_range(),
@@ -973,7 +973,7 @@ mod tests {
         for (range, notes) in ranges.iter().enumerate() {
             for &note in notes {
                 let mut fx = Tuner::new(sr);
-                for (i, v) in [(MODE, 1.0), (RANGE, [1.0, 2.0, 4.0][range])] {
+                for (i, v) in [(MODE, 1.0), (RANGE, [0.0, 3.0, 2.0][range])] {
                     fx.set_param(i, v);
                 }
                 let x = voice(sr, 0.5, |_| note_hz(f64::from(note) + wrong / 100.0));
@@ -1021,11 +1021,48 @@ mod tests {
         }
     }
 
+    /// Projekte speichern Nummern. Was es zuerst gab, behaelt seine Nummer und Bedeutung.
+    #[test]
+    fn the_first_seven_knobs_keep_their_numbers() {
+        use crate::rack::Map;
+        let names = PARAMS.map(|p| p.name);
+        let first = [
+            "Grundton",
+            "Tonleiter",
+            "Tempo",
+            "Natürlich",
+            "Feinstimmung",
+            "Stimmlage",
+            "Mix",
+        ];
+        assert_eq!(names[..7], first);
+        let ranges = [2, 3, 4, 6].map(|i| (PARAMS[i].min, PARAMS[i].max));
+        assert_eq!(
+            ranges,
+            [(0.0, 400.0), (0.0, 1.0), (-100.0, 100.0), (0.0, 1.0)]
+        );
+        // Chromatisch, Dur, Moll, Pentatonisch.
+        let old = [
+            0b1111_1111_1111,
+            0b1010_1011_0101,
+            0b0101_1010_1101,
+            0b0010_1001_0101,
+        ];
+        assert_eq!(SCALE_BITS[..4], old);
+        // Tief, Mittel, Hoch.
+        let Map::Choice(voices) = PARAMS[RANGE].map else {
+            panic!("keine Wahl");
+        };
+        assert_eq!(voices[..3], ["Bass", "Auto", "Sopran"]);
+        assert_eq!(PARAMS[RANGE].default, 1.0);
+        assert_eq!(names[31..], ["Ziel", "Oktave", "Quelle"]);
+    }
+
     #[test]
     fn tuning_follows_the_scale_and_fine_tune() {
         let mut fx = Tuner::new(SR);
         // C Dur, Cis gesungen mit Zug nach oben: es muss D werden, 20 Cent hoeher.
-        for (i, v) in [(MODE, 1.0), (SCALE, 1.0), (PITCH, 445.112)] {
+        for (i, v) in [(MODE, 1.0), (SCALE, 1.0), (FINE, 20.0)] {
             fx.set_param(i, v);
         }
         let x = voice(SR, 1.0, |_| note_hz(61.4));
@@ -1037,7 +1074,7 @@ mod tests {
     #[test]
     fn tuning_keeps_the_formants_and_the_level() {
         let mut fx = Tuner::new(SR);
-        for (i, v) in [(MODE, 1.0), (SCALE, 4.0)] {
+        for (i, v) in [(MODE, 1.0), (SCALE, 3.0)] {
             fx.set_param(i, v);
         }
         // Pentatonik in C kennt kein F, das zu hohe F geht 1.3 Halbtoene hinauf zu G.
@@ -1127,7 +1164,7 @@ mod tests {
         check_reset(|| {
             let mut fx = Tuner::new(SR);
             fx.set_param(SCALE, 1.0);
-            fx.set_param(PITCH, 445.0);
+            fx.set_param(FINE, 20.0);
             fx
         });
     }

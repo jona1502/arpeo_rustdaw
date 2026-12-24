@@ -224,7 +224,7 @@ fn live_table() {
         }
         let wide = || {
             let mut fx = hard();
-            fx.set_param(super::SCALE, 4.0);
+            fx.set_param(super::SCALE, 3.0);
             fx
         };
         println!(
