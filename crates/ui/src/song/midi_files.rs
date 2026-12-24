@@ -7,12 +7,21 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use rustdaw_model::{AssetId, Note, Project, Tick, TimeSig};
+use rustdaw_model::{
+    AssetId, Clip, ClipContent, DEFAULT_BPM, Note, Project, Rgb, TempoCurve, TempoMap, Tick,
+    TimeSig, Track, TrackKind,
+};
 
 use crate::history::{Commands, Edit};
-use crate::song::import::{DropTarget, ImportAudioEdit};
+use crate::song::colors::free_color_among;
+use crate::song::import::{DropTarget, ImportAudioEdit, ImportEntry, name_from_path};
 use crate::theme::Theme;
-use crate::timeline::tempolane::TempoEdit;
+use crate::timeline::tempolane::{TempoEdit, bpm_input_text};
+
+/// Letzter Takt, ab dem eine Projektdatei einen Wechsel der Taktart annimmt.
+const MAX_BAR: u64 = 1_000_000;
+/// So viele Spurnamen nennt die Meldung.
+const NAMES_SHOWN: usize = 3;
 
 /// Eine Spur mit Noten aus einer Datei.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +49,36 @@ pub struct MidiDropped {
     pub other: usize,
     /// Taktarten, die nicht auf einem Taktanfang wechseln.
     pub time_sigs: usize,
+}
+
+impl MidiDropped {
+    fn add(&mut self, more: &Self) {
+        self.controllers += more.controllers;
+        self.pitch_bends += more.pitch_bends;
+        self.pressure += more.pressure;
+        self.programs += more.programs;
+        self.sysex += more.sysex;
+        self.other += more.other;
+        self.time_sigs += more.time_sigs;
+    }
+
+    /// Etwa "weggelassen: 12 Controller, 3 Pitchbend", `None` wenn nichts fehlt.
+    fn message(&self) -> Option<String> {
+        let parts: Vec<String> = [
+            (self.controllers, "Controller"),
+            (self.pitch_bends, "Pitchbend"),
+            (self.pressure, "Aftertouch"),
+            (self.programs, "Programmwechsel"),
+            (self.sysex, "SysEx"),
+            (self.time_sigs, "Taktwechsel mitten im Takt"),
+            (self.other, "sonstige"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        (!parts.is_empty()).then(|| format!("weggelassen: {}", parts.join(", ")))
+    }
 }
 
 /// Der Inhalt einer MIDI Datei.
@@ -174,8 +213,105 @@ pub struct MidiImportPlan {
 
 /// Ob das Projekt noch keinen Inhalt hat, dessen Lage am Tempo hängt. Leere Spuren und ein anderes
 /// Tempo am Anfang zählen nicht als Inhalt.
-pub fn is_blank(_: &Project) -> bool {
-    false
+pub fn is_blank(project: &Project) -> bool {
+    let lanes = project.tracks.iter().flat_map(|t| &t.lanes);
+    project
+        .tracks
+        .iter()
+        .all(|t| t.clips.is_empty() && t.take_groups.is_empty())
+        && lanes
+            .chain(&project.master_lanes)
+            .all(|lane| lane.points.is_empty())
+        && project.sections.is_empty()
+        && project.chords.is_empty()
+        && project.keys.is_empty()
+        && project.markers.all().is_empty()
+        && project.pads.is_empty()
+        && project.tempo_map.tempo_points().len() <= 1
+        && project.tempo_map.time_sigs().len() <= 1
+}
+
+/// Die Tempo Karte `map` eines leeren Projekts mit Tempo und Taktart der Datei, die bei `at`
+/// beginnt. Davor gilt, was die Datei an ihrem Anfang hat. Dazu die Zahl der Taktarten, die nicht
+/// auf einem Taktanfang liegen und deshalb fehlen.
+fn adopted_map(map: &TempoMap, song: &MidiSong, at: Tick) -> (TempoMap, usize) {
+    let mut out = map.clone();
+    // Eine Datei ohne Angabe an ihrem Anfang meint laut Standard 120 BPM und 4/4.
+    if let Some(&(first, bpm)) = song.tempos.first() {
+        let start = if first == Tick::ZERO {
+            bpm
+        } else {
+            DEFAULT_BPM
+        };
+        out.set_curve(Tick::ZERO, TempoCurve::Step);
+        out.set_tempo(Tick::ZERO, start);
+        for &(tick, bpm) in song.tempos.iter().filter(|(tick, _)| *tick > Tick::ZERO) {
+            out.set_tempo(at.saturating_add(tick), bpm);
+        }
+    }
+    let mut missed = 0;
+    if let Some(&(first, sig)) = song.time_sigs.first() {
+        let mut sig = if first == Tick::ZERO {
+            sig
+        } else {
+            TimeSig::COMMON
+        };
+        out.set_time_sig(1, sig);
+        // Takt und Tick des letzten Wechsels, damit nicht jeder die Karte von vorn abläuft.
+        let (mut bar, mut start) = (1u64, 0u64);
+        for &(tick, next) in song.time_sigs.iter().filter(|(tick, _)| *tick > Tick::ZERO) {
+            let past = at.saturating_add(tick).0.saturating_sub(start);
+            let here = bar.saturating_add(past / sig.ticks_per_bar());
+            match u32::try_from(here) {
+                Ok(number) if past % sig.ticks_per_bar() == 0 && here <= MAX_BAR => {
+                    out.set_time_sig(number, next);
+                    (bar, start, sig) = (here, start.saturating_add(past), next);
+                }
+                _ => missed += 1,
+            }
+        }
+    }
+    (out, missed)
+}
+
+/// Hinweis auf Tempo und Taktart der Datei, die vom Projekt ab `at` abweichen und nicht gelten.
+fn tempo_hint(map: &TempoMap, song: &MidiSong, at: Tick) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some((_, bpm)) = song.tempos.first() {
+        let (file, project) = (bpm_input_text(*bpm), bpm_input_text(map.tempo_at(at)));
+        if song.tempos.len() > 1 {
+            parts.push(format!("{file} BPM mit {} Wechseln", song.tempos.len() - 1));
+        } else if file != project {
+            parts.push(format!("{file} BPM"));
+        }
+    }
+    if let Some((_, sig)) = song.time_sigs.first()
+        && (song.time_sigs.len() > 1 || map.time_sig_at_bar(map.tick_to_barbeat(at).bar) != *sig)
+    {
+        parts.push(format!("{}/{}", sig.num(), sig.den()));
+    }
+    (!parts.is_empty()).then(|| {
+        format!(
+            "Datei hat {}, das Projekt behält sein Tempo",
+            parts.join(" und ")
+        )
+    })
+}
+
+/// Das Ende des Clips ab `start` mit diesen Noten: der nächste Taktanfang hinter der letzten.
+fn clip_end(map: &TempoMap, start: Tick, notes: &[Note]) -> Tick {
+    let last = notes
+        .iter()
+        .map(|n| n.start.saturating_add(n.length))
+        .max()
+        .unwrap_or_default();
+    let end = start.saturating_add(last);
+    let bar = map.tick_to_barbeat(end).bar;
+    if map.bar_start_tick(bar) == end {
+        end
+    } else {
+        map.bar_start_tick(bar.saturating_add(1))
+    }
 }
 
 /// Plant den Import: vergibt Kennungen aus `project` und baut den Edit, der noch nicht angewendet
@@ -189,15 +325,132 @@ pub fn is_blank(_: &Project) -> bool {
 /// Tempo und Taktart kommen aus der ersten Datei mit Noten, wenn das Projekt leer ist
 /// ([`is_blank`]). Sonst nennt die Meldung sie nur.
 pub fn plan_midi_import(
-    _: &mut Project,
-    _: &Theme,
-    _: Vec<ReadMidi>,
-    _: DropTarget,
+    project: &mut Project,
+    theme: &Theme,
+    files: Vec<ReadMidi>,
+    target: DropTarget,
 ) -> MidiImportPlan {
-    MidiImportPlan {
-        edit: None,
-        message: String::new(),
+    let blank = is_blank(project);
+    let hovered = target.track.and_then(|id| project.track(id));
+    let mut anchor = hovered.filter(|t| t.kind != TrackKind::Bus).map(|t| t.id);
+    let mut existing = hovered
+        .filter(|t| t.kind == TrackKind::Midi)
+        .map(|t| (t.id, t.name.clone()));
+    let mut used: Vec<Rgb> = project.tracks.iter().map(|t| t.color).collect();
+    let mut entries = Vec::new();
+    let mut map = project.tempo_map.clone();
+    let mut tempo = None;
+    let mut dropped = MidiDropped::default();
+    let (mut errors, mut created, mut hints) = (Vec::new(), Vec::new(), Vec::new());
+    let mut on_existing = None;
+    let mut first_name = None;
+    for file in files {
+        let shown = file.path.file_name().map_or_else(
+            || file.path.display().to_string(),
+            |f| f.to_string_lossy().into_owned(),
+        );
+        let song = match file.result {
+            Ok(song) if song.parts.is_empty() => {
+                errors.push(format!("{shown}: keine Noten"));
+                continue;
+            }
+            Ok(song) => song,
+            Err(reason) => {
+                errors.push(format!("{shown}: {reason}"));
+                continue;
+            }
+        };
+        dropped.add(&song.dropped);
+        if blank && entries.is_empty() {
+            let (after, missed) = adopted_map(&map, &song, target.tick);
+            dropped.time_sigs += missed;
+            if after != map {
+                let sig = after.time_sig_at_bar(1);
+                hints.push(format!(
+                    "Tempo {} BPM und {}/{} übernommen",
+                    bpm_input_text(after.tempo_at(Tick::ZERO)),
+                    sig.num(),
+                    sig.den()
+                ));
+                tempo = Some(TempoEdit {
+                    before: std::mem::replace(&mut map, after.clone()),
+                    after,
+                });
+            }
+        } else {
+            hints.extend(tempo_hint(&map, &song, target.tick));
+        }
+        first_name.get_or_insert_with(|| name_from_path(&file.path));
+        for part in song.parts {
+            let mut insert_after = None;
+            let (track, new_track) = if let Some((id, name)) = existing.take() {
+                on_existing = Some(name);
+                (id, None)
+            } else {
+                let color = free_color_among(&used, &theme.track_palette);
+                used.push(color);
+                let id = project.next_track_id();
+                insert_after = anchor;
+                anchor = Some(id);
+                created.push(part.name.clone());
+                let track = Track::new(id, part.name.clone(), color, TrackKind::Midi);
+                (id, Some(track))
+            };
+            entries.push(ImportEntry {
+                new_track,
+                insert_after,
+                rename: None,
+                track,
+                clip: Clip {
+                    comp_of: None,
+                    id: project.next_clip_id(),
+                    start: target.tick,
+                    length: clip_end(&map, target.tick, &part.notes).saturating_sub(target.tick),
+                    offset: Tick::ZERO,
+                    name: part.name,
+                    color: None,
+                    content: ClipContent::Midi { notes: part.notes },
+                },
+            });
+        }
     }
+    let mut parts = errors;
+    if let Some(name) = on_existing {
+        parts.push(format!("MIDI Clip auf {name} angelegt"));
+    }
+    if !created.is_empty() {
+        parts.push(created_message(&created));
+    }
+    parts.extend(hints);
+    parts.extend(dropped.message());
+    let edit = first_name.map(|name| ImportMidiEdit {
+        clips: ImportAudioEdit { entries },
+        tempo,
+        name,
+    });
+    MidiImportPlan {
+        edit,
+        message: parts.join(", "),
+    }
+}
+
+/// Etwa "5 Instrumentenspuren angelegt: Bass, Klavier, Flöte und 2 weitere".
+fn created_message(names: &[String]) -> String {
+    let noun = if names.len() == 1 {
+        "Instrumentenspur"
+    } else {
+        "Instrumentenspuren"
+    };
+    let shown = &names[..names.len().min(NAMES_SHOWN)];
+    let rest = match names.len() - shown.len() {
+        0 => String::new(),
+        n => format!(" und {n} weitere"),
+    };
+    format!(
+        "{} {noun} angelegt: {}{rest}",
+        names.len(),
+        shown.join(", ")
+    )
 }
 
 /// Meldung nach dem Export.
@@ -215,7 +468,12 @@ pub fn written_message(path: &Path, written: MidiWritten) -> String {
 /// Der Pfad für die gewählte Datei und ob dabei eine Endung dazukam. Dann hat der Dialog des
 /// Systems nicht gefragt, ob eine vorhandene Datei ersetzt werden soll.
 pub fn export_path(chosen: PathBuf) -> (PathBuf, bool) {
-    (chosen, false)
+    if crate::dnd::is_midi_path(&chosen) {
+        return (chosen, false);
+    }
+    let mut path = chosen.into_os_string();
+    path.push(".mid");
+    (path.into(), true)
 }
 
 #[cfg(test)]
