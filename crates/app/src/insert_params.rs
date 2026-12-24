@@ -16,8 +16,8 @@
 //!   deckt `min + Verschiebung` bis `max + Verschiebung` ab, [`ParamScale`] zieht die Verschiebung
 //!   wieder ab.
 //! * **Nicht automatisierbar** sind: die Stufenzahl des Phasers (Wahl aus 4, 6, 8, 12, nicht
-//!   gleichmäßig verteilt), das 2x Oversampling der Sättigung (ändert den Rechenweg) und der
-//!   Hörmodus des De Essers (Abhörhilfe).
+//!   gleichmäßig verteilt), das 2x Oversampling der Sättigung (ändert den Rechenweg), der
+//!   Hörmodus des De Essers (Abhörhilfe) und jeder Regler, der die Latenz ändert (ADR 0074).
 
 use std::sync::Arc;
 
@@ -112,8 +112,19 @@ fn rack_spec(param: &Param) -> Spec {
     };
     Spec {
         map,
+        automatable: !param.latency,
         ..lin(param.min, param.max)
     }
+}
+
+/// Ob der Parameter `param` der Art ihre Latenz ändert (ADR 0074). Solche Werte warten während
+/// einer Aufnahme ([`crate::insert_sync::Hold`]).
+pub fn switches_latency(kind: InsertKind, param: u8) -> bool {
+    let InsertKind::Rack(kind) = kind else {
+        return false;
+    };
+    let params = kind.params().get(usize::from(param));
+    params.is_some_and(|p| p.latency)
 }
 
 /// Bereich und Kennlinie des Parameters `param` der Art, `None` jenseits der Tabelle.
@@ -325,6 +336,13 @@ mod tests {
     }
 
     #[test]
+    fn a_param_that_switches_the_latency_has_no_lane() {
+        let live = Param::choice("Live", &["Aus", "An"], 0);
+        assert!(rack_spec(&live).automatable);
+        assert!(!rack_spec(&live.with_latency()).automatable);
+    }
+
+    #[test]
     fn linear_log_and_stepped_parameters_denormalize_as_expected() {
         // Limiter Obergrenze linear -60 bis 0 dBFS.
         let ceiling = param_scale(InsertKind::Limiter, 0).unwrap();
@@ -414,6 +432,7 @@ mod tests {
                     let at = format!("{} {}", kind.name(), want.name);
                     assert_eq!(got.name, want.name, "{at}");
                     assert_eq!(got.default_value(), want.default, "{at}");
+                    assert_eq!(ui.automatable(i), !want.latency, "{at}: Automation");
                     match (want.map, got.control) {
                         (rack::Map::Toggle, Control::Toggle { .. }) => {}
                         (rack::Map::Choice(want), Control::Choice { labels, .. }) => {

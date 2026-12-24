@@ -62,6 +62,10 @@ struct Sent {
     params: Vec<Option<f32>>,
 }
 
+/// Sagt, welche Reglerwerte warten müssen. Eine frische Instanz bekommt ihre Werte trotzdem, sonst
+/// liefe sie mit den Startwerten.
+pub type Hold = fn(InsertKind, u8) -> bool;
+
 /// Abgleich der Inserts zwischen Modell, Oberfläche und Engine, siehe Moduldoku.
 #[derive(Debug)]
 pub struct InsertMirror {
@@ -81,6 +85,8 @@ pub struct InsertMirror {
     dirty: bool,
     /// Stand des Racks beim letzten Abgleich.
     rack_revision: u64,
+    /// Werte, die gerade nicht an die Engine dürfen.
+    hold: Option<Hold>,
 }
 
 impl Default for InsertMirror {
@@ -103,7 +109,14 @@ impl InsertMirror {
             engine_owner: vec![None; PLAN_MIX_TRACKS],
             dirty: false,
             rack_revision: 0,
+            hold: None,
         }
+    }
+
+    /// Hält die Werte zurück, die `hold` nennt, `None` gibt sie mit dem nächsten Abgleich frei.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.dirty |= hold.is_none() && self.hold.is_some();
+        self.hold = hold;
     }
 
     /// Übernimmt Art und Bypass aller Spuren aus dem Modell. Spuren, die fehlen, haben nur leere
@@ -291,6 +304,7 @@ impl InsertMirror {
                     slot,
                     want,
                     params,
+                    self.hold,
                     sent,
                 ) {
                     complete = false;
@@ -350,6 +364,7 @@ pub(crate) fn install(
 }
 
 /// Gleicht einen Platz ab. `false`, wenn ein Befehl nicht in den Ring passte.
+#[allow(clippy::too_many_arguments)]
 fn sync_slot(
     tx: &mut CommandSender,
     rack: Option<&PluginRack>,
@@ -357,10 +372,12 @@ fn sync_slot(
     slot: usize,
     want: SlotState,
     params: Option<&Knobs>,
+    hold: Option<Hold>,
     sent: &mut Sent,
 ) -> bool {
     let kind = want.and_then(|(k, _)| resolve(rack, k));
-    if sent.kind != kind {
+    let fresh = sent.kind != kind;
+    if fresh {
         if !install(tx, rack, target, slot, want.map(|(k, _)| k), kind) {
             return false;
         }
@@ -396,6 +413,9 @@ fn sync_slot(
         let Ok(param) = u8::try_from(param) else {
             continue;
         };
+        if !fresh && hold.is_some_and(|held| held(kind, param)) {
+            continue;
+        }
         if tx
             .send(Command::SetInsertParam {
                 target,

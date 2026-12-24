@@ -29,6 +29,7 @@ use rustdaw_protocol::{Command, Event, Level, MeterTarget};
 use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
 use crate::input_channels::InputChannels;
+use crate::insert_params::switches_latency;
 use crate::latency::frames_to_micros;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
@@ -836,6 +837,11 @@ pub struct BridgeCore {
     audio_log_minutes: u32,
     /// Ob eine Aufnahme des Masters läuft.
     master_take_active: bool,
+    /// Ob eine Aufnahme vom Eingang läuft.
+    input_take_active: bool,
+    /// Hinweis, dass eine Latenz erst nach der Aufnahme umschaltet: `None` noch nicht gegeben,
+    /// `Some(true)` wartet auf die Oberfläche.
+    latency_hint: Option<bool>,
     /// Startpositionen der Aufnahmen des Masters, deren Ergebnis noch aussteht, samt der
     /// Beobachtung, ab wann die Position lief (ADR 0027, Nachtrag Vorzähler).
     master_take_starts: VecDeque<StartMark>,
@@ -923,6 +929,8 @@ impl BridgeCore {
             analyzer: None,
             audio_log_minutes: 0,
             master_take_active: false,
+            input_take_active: false,
+            latency_hint: None,
             master_take_starts: VecDeque::new(),
             master_take_failed: Vec::new(),
             audio_log_pending: VecDeque::new(),
@@ -1128,6 +1136,42 @@ impl BridgeCore {
     /// Meldungen des MIDI Eingangs für die Statuszeile.
     pub fn take_midi_status(&mut self) -> Vec<String> {
         self.midi.take_status()
+    }
+
+    /// Hinweis für die Statuszeile, wenn eine Latenz auf das Ende der Aufnahme wartet.
+    pub fn take_latency_hint(&mut self) -> Option<String> {
+        self.latency_hint.as_mut().filter(|due| **due)?;
+        self.latency_hint = Some(false);
+        Some(
+            "Die Latenz schaltet erst nach der Aufnahme um, sonst läge die Aufnahme versetzt"
+                .to_owned(),
+        )
+    }
+
+    /// Meldet Beginn und Ende einer Aufnahme vom Eingang.
+    pub fn set_input_take(&mut self, active: bool) {
+        self.input_take_active = active;
+        self.sync_hold();
+    }
+
+    /// Während einer Aufnahme schaltet keine Latenz um (ADR 0074): die Aufnahme rechnet mit der
+    /// Latenz ihres Beginns.
+    fn sync_hold(&mut self) {
+        let recording = self.input_take_active || self.master_take_active;
+        if !recording {
+            self.latency_hint = None;
+        }
+        if let Some(plans) = &mut self.plans {
+            plans.set_hold(recording.then_some(switches_latency));
+        }
+    }
+
+    /// Merkt den Hinweis vor, wenn dieser Wert warten muss.
+    fn hint_latency(&mut self, kind: InsertKind, param: u8) {
+        let recording = self.input_take_active || self.master_take_active;
+        if recording && switches_latency(kind, param) {
+            self.latency_hint.get_or_insert(true);
+        }
     }
 
     /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
@@ -1469,6 +1513,8 @@ impl BridgeCore {
         param: u8,
         value: f32,
     ) {
+        self.sync_hold();
+        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
             plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
         }
@@ -1526,6 +1572,8 @@ impl BridgeCore {
         param: u8,
         value: f32,
     ) {
+        self.sync_hold();
+        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
             plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
         }
@@ -1586,6 +1634,7 @@ impl BridgeCore {
     /// Reicht einen angekommenen Plan an die Engine (danach den Sprung nach einem Neustart) und
     /// gibt zurückgekommene Pläne frei, außerhalb des Audio Threads.
     fn deliver_plans(&mut self) {
+        self.sync_hold();
         match &mut self.plans {
             Some(plans) => {
                 // Der Sprung folgt dem Plan im Ring, die Engine nimmt den Plan vor den Befehlen.
@@ -2027,6 +2076,8 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             (core.position_tick(), core.position_reader()),
             core.output_clock(),
         );
+        drop(core);
+        self.core.borrow_mut().set_input_take(true);
     }
 
     fn start_master_recording(&mut self) {
@@ -2037,6 +2088,7 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
         if let Some(host) = self.host.as_deref() {
             self.record.stop(host);
         }
+        self.core.borrow_mut().set_input_take(false);
         self.core.borrow_mut().stop_master_take();
         // Das Mithören läuft nach der Aufnahme weiter, wenn eine Spur überwacht wird.
         self.sync_monitor_stream();
@@ -3737,6 +3789,47 @@ mod tests {
         );
         let ceiling = 10f32.powf(-12.0 / 20.0);
         assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
+    }
+
+    /// Jeder Regler der Studio Effekte, der die Latenz ändert, wartet auf das Ende der Aufnahme.
+    #[test]
+    fn no_latency_switches_during_a_take() {
+        use rustdaw_engine::InsertTarget;
+        for &rack in rustdaw_dsp::rack::RackKind::ALL {
+            let kind = InsertKind::Rack(rack);
+            let switch = (0..kind.param_count()).find(|&p| switches_latency(kind, p));
+            let Some(param) = switch else {
+                continue;
+            };
+            let (mut core, mut engine) = BridgeCore::demo(SR);
+            let (out, inbox) = crate::plan_link::plan_channel();
+            core.connect_plans(inbox);
+            let mut slots = limiter_on(4, 0);
+            slots.slots[0] = Some((kind, false));
+            out.send_inserts(vec![slots]);
+            out.send_plan(dc_plan(1), vec![TrackId(4)]);
+            let _ = events(&mut core);
+            core.send(Command::Play);
+            let _ = last_left(&mut engine, 9_600);
+            let chain = core.insert_target(Some(TrackId(4))).expect("Kette");
+            assert!(matches!(chain, InsertTarget::Plan(_)));
+            let before = engine.latency_samples();
+            core.set_input_take(true);
+            core.set_insert_param(TrackId(4), 0, kind, param, 1.0);
+            let _ = events(&mut core);
+            let _ = last_left(&mut engine, 9_600);
+            assert_eq!(
+                engine.latency_samples(),
+                before,
+                "{kind:?} waehrend der Aufnahme"
+            );
+            assert!(core.take_latency_hint().is_some());
+            assert_eq!(core.take_latency_hint(), None, "nur einmal je Aufnahme");
+            core.set_input_take(false);
+            let _ = events(&mut core);
+            let _ = last_left(&mut engine, 9_600);
+            assert_ne!(engine.latency_samples(), before, "{kind:?} danach");
+        }
     }
 
     /// Positionen in den Ereignissen.

@@ -43,7 +43,7 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
-use crate::insert_sync::{InsertMirror, TrackInserts};
+use crate::insert_sync::{Hold, InsertMirror, TrackInserts};
 use crate::master_sync::{MasterMirror, MasterSlots};
 use crate::plugin_rack::PluginRack;
 use rustdaw_engine::InsertKind;
@@ -208,6 +208,12 @@ impl PlanInbox {
     /// Setzt die Plugins, die in die Insert Plätze der Engine kommen.
     pub fn use_rack(&mut self, rack: Arc<PluginRack>) {
         self.rack = Some(rack);
+    }
+
+    /// Hält Reglerwerte aller Ketten zurück, solange `hold` sie nennt.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.inserts.set_hold(hold);
+        self.master.set_hold(hold);
     }
 
     /// Setzt den Empfänger für die Rate einer neuen Engine (siehe [`PlanInbox::engine_changed`]).
@@ -836,6 +842,42 @@ mod tests {
                 .any(|c| matches!(c, Command::SetLaneOverride { lane: 5, on: true })),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn held_values_wait_on_every_chain_and_only_the_last_one_counts() {
+        let limiter = InsertKind::Limiter;
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        out.send_master(limiter_slot()[0].slots);
+        inbox.deliver(&mut tx);
+        drain(&mut rx);
+        inbox.set_hold(Some(|kind, param| {
+            (kind, param) == (InsertKind::Limiter, 0)
+        }));
+        for value in [-6.0, -3.0] {
+            inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, value);
+            inbox.set_master_insert_param(&mut tx, 0, limiter, 0, value - 1.0);
+        }
+        assert!(params(&drain(&mut rx)).is_empty(), "wartet");
+        // Andere Regler gehen weiter sofort durch.
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 1, 50.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 1, 60.0);
+        assert_eq!(params(&drain(&mut rx)), vec![(1, 50.0), (1, 60.0)]);
+        // Eine frische Instanz bekommt ihren Wert, sie hatte noch keinen anderen.
+        inbox.engine_changed(48_000);
+        out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let fresh = params(&drain(&mut rx));
+        assert!(
+            fresh.contains(&(0, -3.0)) && fresh.contains(&(0, -4.0)),
+            "{fresh:?}"
+        );
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, -9.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -10.0);
+        assert!(params(&drain(&mut rx)).is_empty(), "wartet wieder");
+        inbox.set_hold(None);
+        inbox.deliver(&mut tx);
+        assert_eq!(params(&drain(&mut rx)), vec![(0, -9.0), (0, -10.0)]);
     }
 
     #[test]
