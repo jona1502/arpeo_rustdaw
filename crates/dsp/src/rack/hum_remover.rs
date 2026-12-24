@@ -307,4 +307,28 @@ mod tests {
         assert!(max_step(&out) < 0.02, "{}", max_step(&out));
         assert!(to_db(rms(&out[43_200..])) < -40.0);
     }
+
+    #[test]
+    fn turning_knobs_on_top_of_hum_never_gets_louder_than_the_hum() {
+        // Brummen genau auf der Sperre, lange genug eingeschwungen.
+        for (freq, knob, from, to) in [
+            (50.0, 4, 60.0, 5.0),
+            (400.0, 4, 60.0, 5.0),
+            (50.0, 4, 5.0, 60.0),
+            (50.0, 0, 0.0, 1.0),
+            (60.0, 0, 1.0, 0.0),
+            (100.0, 1, 0.0, 3.0),
+            (100.0, 1, 0.0, -3.0),
+        ] {
+            let mut fx = build([if freq == 60.0 { 1.0 } else { 0.0 }, 0.0, 7.0, 40.0, 25.0]);
+            fx.set_param(knob, from);
+            let input: Vec<f32> = sine(freq, 60_000).iter().map(|v| v * 0.3).collect();
+            let out = run_with_change(&mut fx, &input, 48_000, |fx| fx.set_param(knob, to));
+            let peak = out[47_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(
+                peak < 0.36,
+                "{freq} Hz, Regler {knob} {from} auf {to}: {peak}"
+            );
+        }
+    }
 }
