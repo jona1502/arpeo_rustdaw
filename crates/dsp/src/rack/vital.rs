@@ -533,6 +533,44 @@ mod tests {
     }
 
     #[test]
+    fn harmonics_carry_no_copy_of_the_input_that_could_comb() {
+        let x = noise(48_000, 4);
+        let mut fx = vital(SR, 1.0);
+        let made: Vec<f32> = x
+            .iter()
+            .map(|v| {
+                if fx.steps.tick() {
+                    fx.step();
+                }
+                fx.harmonics([*v, *v])[0]
+            })
+            .collect();
+        // Uebertragung vom Eingang zu den Obertoenen aus der Kreuzkorrelation. Was hier uebrig
+        // ist, kommt verzoegert zum Eingang dazu und macht dessen Frequenzgang wellig.
+        let from = 9_600;
+        let power: f32 = x[from..].iter().map(|v| v * v).sum();
+        let taps: Vec<f32> = (0..96)
+            .map(|lag| {
+                let past = &x[from - lag..x.len() - lag];
+                let sum: f32 = made[from..].iter().zip(past).map(|(a, b)| a * b).sum();
+                sum / power
+            })
+            .collect();
+        let most = (1..200)
+            .map(|k| {
+                let w = TAU * k as f32 * 100.0 / SR;
+                let sum = taps.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, t)| {
+                    let (s, c) = (w * i as f32).sin_cos();
+                    (a + t * c, b + t * s)
+                });
+                f32::hypot(sum.0, sum.1)
+            })
+            .fold(0.0, f32::max);
+        println!("groesster linearer Anteil {most:.3}");
+        assert!(most < 0.06, "{most}");
+    }
+
+    #[test]
     fn harmonics_do_not_alias() {
         for hz in [7_300.0, 9_700.0, 13_300.0] {
             let out = render(&mut vital(SR, 1.0), &scaled(&sine(hz, 14_400), 0.25));
