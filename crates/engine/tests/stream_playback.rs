@@ -485,6 +485,44 @@ fn a_moved_region_plays_from_its_head_without_a_gap() {
     }
 }
 
+/// Waehrend der Ueberblendung klingt der alte Plan weiter, auch wenn sein Strom schon dem neuen
+/// gehoert: kein Loch und kein Knacks beim Tausch, auch nicht bei einem zweiten mitten darin.
+#[test]
+fn a_plan_swap_of_a_stream_has_no_step() {
+    for (start, gap) in [
+        (1_000u64, 5_000usize),
+        (1_000, 100),
+        (4_000, 5_000),
+        (4_000, 70),
+    ] {
+        let probe = Arc::new(Probe::default());
+        let len = 100_000;
+        let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+        let (mut b, mut tb) = setup(strm(0, 6, &probe, len, RegionFade::NONE), None);
+        for tx in [&mut ta, &mut tb] {
+            tx.send(Command::Play).unwrap();
+        }
+        let mut x = render(&mut a, 20_000, 128);
+        let mut y = render(&mut b, 20_000, 128);
+        let (l, r) = data();
+        for (id, frames) in [(2u32, gap), (3, 5_000), (4, 20_000)] {
+            // Jeder zweite Tausch bringt den Bereich zurueck.
+            let start = if id % 2 == 0 { start } else { 1_000 };
+            let src = x.len() / 2 - start as usize;
+            let (region, mut cells) = strm(0, 6, &probe, len, RegionFade::NONE);
+            let head = src..src + 9_000;
+            cells[0].set_head(src as u64, l[head.clone()].to_vec(), r[head].to_vec());
+            ta.set_plan(moved(id, mem(0, len, RegionFade::NONE), start))
+                .unwrap();
+            tb.set_plan(moved(id, (region, cells), start)).unwrap();
+            x.extend(render(&mut a, frames, 128));
+            y.extend(render(&mut b, frames, 128));
+        }
+        let bad = x.iter().zip(&y).position(|(a, b)| a != b);
+        assert_eq!(bad.map(|i| i / 2), None, "Beginn {start}, Abstand {gap}");
+    }
+}
+
 /// Liegt der verschobene Bereich vor dem Abspielkopf, steht sein Strom bereit, wenn er beginnt.
 #[test]
 fn a_region_moved_ahead_starts_on_time() {
