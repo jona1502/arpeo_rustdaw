@@ -36,7 +36,13 @@ pub(crate) fn mask_is_empty(mask: &MonitorMask) -> bool {
 
 /// Die Spuren in der Maske, aufsteigend.
 pub(crate) fn mask_tracks(mask: MonitorMask) -> impl Iterator<Item = usize> {
-    (0..PLAN_MIX_TRACKS).filter(move |&t| mask[t / WORD_BITS] & (1u64 << (t % WORD_BITS)) != 0)
+    (0..PLAN_MIX_TRACKS).filter(move |&t| mask_has(&mask, t))
+}
+
+/// Ob die Spur `track` in der Maske steht.
+pub(crate) fn mask_has(mask: &MonitorMask, track: usize) -> bool {
+    let word = mask.get(track / WORD_BITS);
+    word.is_some_and(|w| w & (1u64 << (track % WORD_BITS)) != 0)
 }
 
 /// Stereo Frames, die der Ring fasst.

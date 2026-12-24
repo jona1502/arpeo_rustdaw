@@ -830,6 +830,16 @@ impl InsertChain {
             })
     }
 
+    /// Ob ein Effekt gerade mit weniger als seiner groessten Latenz laeuft: jemand hat ihn zum
+    /// Mithoeren umgeschaltet.
+    pub(crate) fn is_live(&self) -> bool {
+        let fx = self.slots.iter().filter_map(|s| s.fx.as_deref());
+        fx.into_iter().any(|fx| match fx {
+            InsertFx::Rack(_, fx, _) => fx.latency_samples() < fx.max_latency_samples(),
+            _ => false,
+        })
+    }
+
     /// Verzoegerung der ganzen Kette in Frames, Plaetze im Bypass zaehlen mit.
     pub fn latency(&self) -> usize {
         self.slots.iter().map(InsertSlot::latency).sum()
