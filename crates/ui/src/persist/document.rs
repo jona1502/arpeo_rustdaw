@@ -121,6 +121,7 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
         inserts: insert_values(&project, parts.values),
         master_volume_db: parts.master_volume_db,
         assets,
+        beat: Vec::new(),
         plugins: plugin_states(&project, &parts.plugins),
         project,
     }
@@ -169,6 +170,7 @@ pub fn changed(saved: &ProjectDocument, now: &ProjectDocument) -> bool {
     if saved.assets != now.assets
         || saved.inserts != now.inserts
         || saved.plugins != now.plugins
+        || saved.beat != now.beat
         || saved.master_volume_db != now.master_volume_db
     {
         return true;

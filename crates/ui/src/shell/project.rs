@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AsyncWindowContext, PathPromptOptions, PromptButton, PromptLevel, WeakEntity};
-use rustdaw_model::ProjectDocument;
+use rustdaw_model::{BeatRow, ProjectDocument};
 
 use super::*;
 use crate::fx_values::defaults;
@@ -22,6 +22,7 @@ use crate::persist::recent::with_recent;
 use crate::persist::{NoStore, Opened, ProjectStore, Release, SaveRequest, Saved};
 use crate::song::demo::{demo_project, empty_project, loaded};
 use crate::song::import::{Probed, probe_files};
+use crate::step_grid::diff_steps;
 
 /// So lange nach einem Projektwechsel gehen die Reglerwerte noch einmal an die Engine: erst
 /// dann kennt die app die neuen Spuren sicher.
@@ -106,6 +107,7 @@ impl ProjectFiles {
                 project: Project::new(PLACEHOLDER_PROJECT_NAME),
                 assets: Vec::new(),
                 inserts: Vec::new(),
+                beat: Vec::new(),
                 plugins: Vec::new(),
                 master_volume_db: 0.0,
             },
@@ -122,6 +124,17 @@ impl ProjectFiles {
             restored: false,
         }
     }
+}
+
+/// Die Zeilen des Step Grids für die Projektdatei, nur solche mit einem Step.
+fn beat_rows(rows: &[TrackRow]) -> Vec<BeatRow> {
+    rows.iter()
+        .filter(|r| r.steps.contains(&true))
+        .map(|r| BeatRow {
+            row: r.id,
+            steps: r.steps.clone(),
+        })
+        .collect()
 }
 
 /// Der Name eines Projekts zu seiner Datei.
@@ -258,13 +271,36 @@ impl Shell {
 
     /// Der Stand der Oberfläche als Inhalt der Projektdatei.
     pub(super) fn current_document(&self, cx: &App) -> ProjectDocument {
-        self.song_page.read(cx).project_document(
-            self.effects.values(),
-            self.plugin_instances.states(),
-            self.chrome.master_db,
-            self.state.transport.bpm,
-            cx,
-        )
+        self.document_at(self.state.transport.bpm, cx)
+    }
+
+    /// Wie [`Shell::current_document`] mit dem Tempo `bpm`.
+    fn document_at(&self, bpm: f32, cx: &App) -> ProjectDocument {
+        let page = self.song_page.read(cx);
+        ProjectDocument {
+            beat: beat_rows(self.grid.read(cx).state().rows()),
+            ..page.project_document(
+                self.effects.values(),
+                self.plugin_instances.states(),
+                self.chrome.master_db,
+                bpm,
+                cx,
+            )
+        }
+    }
+
+    /// Stellt das Pattern der Beat Seite auf `beat`. Zeilen, die dort fehlen, werden leer. Kein
+    /// Edit, es gehört zum Wechsel des Projekts.
+    fn load_beat(&mut self, beat: &[BeatRow], cx: &mut Context<Self>) {
+        let mut cmds = Vec::new();
+        for row in self.grid.read(cx).state().rows() {
+            let stored = beat.iter().find(|b| b.row == row.id);
+            let mut steps = stored.map_or_else(Vec::new, |b| b.steps.clone());
+            steps.resize(row.steps.len(), false);
+            cmds.extend(diff_steps(row.id, &row.steps, &steps));
+        }
+        self.state.send_all(&cmds);
+        self.mirror(&cmds, cx);
     }
 
     fn dirty_key(&self, cx: &App) -> DirtyKey {
@@ -293,6 +329,7 @@ impl Shell {
             && self.state.history().revision() == self.files.history_base
             && saved.inserts == now.inserts
             && saved.plugins == now.plugins
+            && saved.beat == now.beat
             && saved.master_volume_db == now.master_volume_db
         {
             return false;
@@ -402,6 +439,7 @@ impl Shell {
         self.song_page
             .update(cx, |page, cx| page.replace_document(document, assets, cx));
         self.state.history.clear();
+        self.load_beat(&document.beat, cx);
         let values = fx_values(self.song_page.read(cx).project(), &document.inserts);
         self.effects.set_values(values);
         let bpm = self
@@ -441,13 +479,7 @@ impl Shell {
         self.files.autosaved = None;
         self.reset_saved_state(cx);
         // Die Engine bestätigt das Tempo erst später, gespeichert ist das verlangte.
-        self.files.saved = self.song_page.read(cx).project_document(
-            self.effects.values(),
-            self.plugin_instances.states(),
-            self.chrome.master_db,
-            bpm,
-            cx,
-        );
+        self.files.saved = self.document_at(bpm, cx);
         cx.notify();
     }
 
@@ -637,6 +669,7 @@ async fn replace_with(
         project,
         assets: Vec::new(),
         inserts: Vec::new(),
+        beat: Vec::new(),
         plugins: Vec::new(),
         master_volume_db: 0.0,
     };

@@ -173,6 +173,7 @@ mod tests {
             project: empty_project(),
             assets: Vec::new(),
             inserts: Vec::new(),
+            beat: Vec::new(),
             plugins: Vec::new(),
             master_volume_db: 0.0,
         }

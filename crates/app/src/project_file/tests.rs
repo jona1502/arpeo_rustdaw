@@ -292,6 +292,12 @@ fn random_document(seed: u64) -> ProjectDocument {
         }
     }
     ProjectDocument {
+        beat: (0..r.below(3))
+            .map(|row| rustdaw_model::BeatRow {
+                row: TrackId(row as u32),
+                steps: (0..16).map(|_| r.flag()).collect(),
+            })
+            .collect(),
         plugins: vec![rustdaw_model::PluginState {
             instance: 7,
             state: vec![1, 2, 3].into(),

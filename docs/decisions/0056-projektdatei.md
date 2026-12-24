@@ -35,7 +35,7 @@ Weil unbekannte Felder überlesen werden, verliert ein älteres Programm beim Sp
 
 ### Prüfen beim Laden
 
-* Fehler: doppelte Kennungen, Kreise über Ausgänge und Sends, nicht endliche Zahlen, Positionen über 2^48 Ticks, Kennungen über `u32::MAX / 2`, relative Pfade mit `..`, mehr als 10 Plätze, Dateien über 64 MiB.
+* Fehler: doppelte Kennungen, Kreise über Ausgänge und Sends, nicht endliche Zahlen, Positionen über 2^48 Ticks, Kennungen über `u32::MAX / 2`, relative Pfade mit `..`, mehr als 10 Plätze, Dateien über 512 MiB.
 * Aufgeräumt und gemeldet: Sends ohne Zielspur (die Oberfläche lässt sie nach dem Löschen einer Spur stehen, damit Undo sie wiederfindet), Ausgänge ohne Bus, Automation ohne Ziel, Reglerwerte ohne Platz, leere Schleife, Noten über 127.
 * Ein Clip ohne Eintrag in der Datei Tabelle ist erlaubt, er bleibt stumm.
 * Die Kennungs Zähler liegen nach dem Laden über der höchsten benutzten Kennung. Aufnahme Modi der Automation werden zu `Read` (ADR 0040).
@@ -53,6 +53,8 @@ Alle neuen Felder haben Standardwerte, die Version bleibt, außer bei den Akkord
 * `tracks[].take_groups` und `clips[].comp_of` (ADR 0038), `takes[].lead` mit Vorgabe 0.
 * `project.pads` und `active_pad` (ADR 0039). Pad Einträge ohne Abschnitt fallen beim Laden weg.
 * Audio Clips: `warp` (`source_bpm`, `follow`, `quality`, ADR 0041), Vorgabe `null`. `source_bpm` wird auf 20 bis 400 begrenzt.
+
+* `beat` neben `project`: die Steps der Beat Seite je Zeile, nur Zeilen mit einem Step. Das ist die eine Schleife der Engine und kein Pattern aus ADR 0016. Kommt `Project::patterns`, wird aus `beat` beim Lesen das erste Pattern.
 
 ## Folgen
 
