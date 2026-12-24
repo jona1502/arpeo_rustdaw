@@ -308,3 +308,42 @@ fn another_effect_in_the_slot_closes_the_list_and_ignores_the_undo(cx: &mut Test
     let windows = t.shell.read_with(t.cx, |s, _| s.effects.keys().len());
     assert_eq!(windows, 0, "der Fokus liegt wieder auf dem Fenster");
 }
+
+/// Öffnet ein zweites Fenster mit Limiter im nächsten Platz, es liegt vor dem ersten.
+fn open_second(t: &mut Setup) -> Key {
+    let second = (t.key.0, 1);
+    t.shell.update(t.cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |project| {
+                project.tracks[0].inserts[1] = Slot::Plugin {
+                    name: "Limiter".to_owned(),
+                    bypass: false,
+                    external: None,
+                };
+            });
+        });
+        s.effects.request(second);
+        cx.notify();
+    });
+    t.cx.run_until_parked();
+    second
+}
+
+#[gpui::test]
+fn opening_the_list_of_a_window_behind_brings_it_to_the_front(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    let first = t.key;
+    t.cx.run_until_parked();
+    let button = t.cx.debug_bounds("effect-presets").unwrap().center();
+    let second = open_second(&mut t);
+    let keys = |t: &mut Setup| t.shell.read_with(t.cx, |s, _| s.effects.keys().to_vec());
+    assert_eq!(keys(&mut t), [first, second]);
+    // Das vordere Fenster liegt versetzt, die Titelleiste des hinteren schaut heraus.
+    t.cx.simulate_click(button, Modifiers::default());
+    t.cx.run_until_parked();
+    assert!(t.is_open(), "die Liste des hinteren Fensters");
+    assert_eq!(keys(&mut t), [second, first]);
+    t.cx.simulate_input("Da");
+    t.keys("enter");
+    assert_eq!(t.names(), ["Da"], "das Feld hat den Fokus");
+}
