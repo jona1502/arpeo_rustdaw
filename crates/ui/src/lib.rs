@@ -12,6 +12,7 @@ pub mod capture;
 pub mod chords;
 pub mod chords_view;
 pub mod chrome;
+pub mod clip_curve;
 pub mod commands;
 pub mod comp_curve;
 pub mod design;

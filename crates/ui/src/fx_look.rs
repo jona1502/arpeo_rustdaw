@@ -1220,6 +1220,15 @@ mod tests {
     }
 
     #[test]
+    fn the_clipper_has_two_large_knobs_and_its_curve() {
+        let plan = Plan::of(FxKind::from_name("Soft Clip").unwrap());
+        assert_eq!(titles("Soft Clip"), [vec![(ALL, 1), (OUTPUT, 1)]]);
+        assert_eq!(plan.display_height(), CURVE_H);
+        let mut items = cards(&plan).flat_map(|c| c.lines.iter().flatten());
+        assert!(items.all(|i| i.shape == Shape::Main));
+    }
+
+    #[test]
     fn knobs_and_choices_side_by_side_have_the_same_height() {
         let plan = Plan::of(FxKind::from_name("Vintage").unwrap());
         let items = plan.rows[0].1.iter().flat_map(|c| &c.lines[0]);
