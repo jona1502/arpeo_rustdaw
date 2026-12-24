@@ -171,10 +171,6 @@ impl Halfband {
         }
     }
 
-    pub(crate) fn latency(&self) -> usize {
-        self.taps.len() - 1
-    }
-
     pub(crate) fn reset(&mut self) {
         self.up.reset();
         self.even.reset();
@@ -196,11 +192,6 @@ impl Halfband {
         let delayed = self.odd.ago(half - 1);
         self.odd.push(odd);
         0.5 * (dot(&self.taps, self.even.window()) + delayed)
-    }
-
-    /// Der Eingang von [`Halfband::up`], passend zum Ausgang von [`Halfband::down`] verzoegert.
-    pub(crate) fn dry(&self) -> f32 {
-        self.up.ago(self.taps.len() - 1)
     }
 }
 
