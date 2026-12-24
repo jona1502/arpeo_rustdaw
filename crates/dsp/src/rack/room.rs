@@ -1407,4 +1407,29 @@ mod tests {
             max_step(&l)
         );
     }
+
+    #[test]
+    fn a_longer_room_is_always_longer() {
+        for room in 0..SHAPES.len() {
+            for size in [0.5, 1.0, 1.5] {
+                let decay = |length| {
+                    let spec = Spec {
+                        room,
+                        size,
+                        length,
+                        damping: 0.4,
+                    };
+                    spec.decay()
+                };
+                let longest = MAX_SECS * (1.0 - SHAPES[room].bass);
+                for step in 3..15 {
+                    let (short, long) = (decay(step as f32 * 0.1), decay((step + 1) as f32 * 0.1));
+                    assert!(
+                        long > short * 1.001 && long < longest,
+                        "{room} {size} {step}"
+                    );
+                }
+            }
+        }
+    }
 }
