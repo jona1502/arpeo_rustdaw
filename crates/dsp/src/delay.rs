@@ -2,13 +2,14 @@
 //!
 //! Der Puffer wird im Konstruktor fuer die maximale Zeit bei der maximalen
 //! Abtastrate angelegt. Danach allokiert nichts mehr. Zeitaenderungen laufen
-//! ueber eine Glaettung mit interpolierter Lesestelle, damit es nicht knackt.
+//! ueber eine Glaettung mit interpolierter Lesestelle, damit es nicht knackt. Grosse Spruenge der
+//! Zeit blenden zu einer neuen Lesestelle, sonst raste sie durch den ganzen Puffer.
 //! Mischung, Rueckkopplung und Daempfung gleiten ebenfalls (Einpol, 5 ms), vor dem
 //! ersten Block springen alle Werte direkt.
 
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
-use crate::smooth::{Smoothed, coef};
+use crate::smooth::{Ramp, Smoothed, coef, ramp_len};
 use std::f32::consts::TAU;
 
 /// Notenwert fuer die Tempo Synchronisation.
@@ -49,6 +50,10 @@ impl NoteDivision {
 const SMOOTH_SECONDS: f32 = 0.03;
 /// Zeitkonstante der Glaettung von Mischung, Rueckkopplung und Daempfung in Sekunden.
 const PARAM_SMOOTH_SECONDS: f32 = 0.005;
+/// Ab dieser Aenderung der Zeit blendet die Lesestelle ueber, statt zu gleiten, in Sekunden.
+const GLIDE_SECONDS: f32 = 0.03;
+/// Dauer dieser Blende in Sekunden.
+const FADE_SECONDS: f32 = 0.03;
 /// Obergrenze der Rueckkopplung, bleibt unter 1 damit die Fahne abklingt.
 const MAX_FEEDBACK: f32 = 0.95;
 
@@ -70,11 +75,16 @@ pub struct Delay {
     current: f32,
     /// Ziel der Glaettung in Samples.
     target: f32,
+    /// Vorige Lesestelle, aus der `fade` gerade ausblendet.
+    leaving: f32,
+    /// Anteil der neuen Lesestelle.
+    fade: Ramp,
     /// Vor dem ersten Block springen Zeitaenderungen direkt.
     primed: bool,
     feedback: Smoothed,
     mix: Smoothed,
-    ping_pong: bool,
+    /// Anteil von Ping Pong, 0 oder 1, dazwischen nur beim Umschalten.
+    ping_pong: Smoothed,
     damping_hz: f32,
     damp_coef: Smoothed,
     smooth_coef: f32,
@@ -99,10 +109,12 @@ impl Delay {
             time_ms: 250.0f32.min(max_time_ms),
             current: 1.0,
             target: 1.0,
+            leaving: 1.0,
+            fade: Ramp::new(1.0, 1),
             primed: false,
             feedback: Smoothed::new(0.35),
             mix: Smoothed::new(0.3),
-            ping_pong: false,
+            ping_pong: Smoothed::new(0.0),
             damping_hz: 8_000.0,
             damp_coef: Smoothed::new(1.0),
             smooth_coef: 0.0,
@@ -138,7 +150,8 @@ impl Delay {
 
     /// Schaltet Ping Pong ein oder aus.
     pub fn set_ping_pong(&mut self, on: bool) {
-        self.ping_pong = on;
+        let target = if on { 1.0 } else { 0.0 };
+        self.ping_pong.set(target, 0.0, 1.0, !self.primed);
     }
 
     /// Grenzfrequenz der Daempfung im Rueckkopplungspfad.
@@ -162,6 +175,10 @@ impl Delay {
         self.damp_coef.set(damp, 0.0, 1.0, !self.primed);
         self.smooth_coef = 1.0 - (-1.0 / (SMOOTH_SECONDS * self.sample_rate)).exp();
         self.param_coef = coef(PARAM_SMOOTH_SECONDS, self.sample_rate);
+    }
+
+    fn settle_fade(&mut self) {
+        self.fade = Ramp::new(1.0, ramp_len(FADE_SECONDS, self.sample_rate));
     }
 
     /// Liest `delay` Samples zurueck mit linearer Interpolation.
@@ -193,6 +210,8 @@ impl Effect for Delay {
         self.feedback.snap();
         self.mix.snap();
         self.damp_coef.snap();
+        self.ping_pong.snap();
+        self.settle_fade();
     }
 
     fn set_sample_rate(&mut self, sr: f32) {
@@ -201,11 +220,13 @@ impl Effect for Delay {
         self.update_target();
         self.current = self.target;
         self.damp_coef.snap();
+        self.settle_fade();
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
         let len = self.buf_l.len();
+        let glide = GLIDE_SECONDS * self.sample_rate;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
             let in_r = sanitize(*r);
@@ -213,12 +234,26 @@ impl Effect for Delay {
             let diff = self.target - self.current;
             if diff.abs() < 0.01 {
                 self.current = self.target;
-            } else {
+            } else if diff.abs() < glide {
                 self.current += diff * self.smooth_coef;
+            } else if self.fade.is_settled() {
+                self.leaving = self.current;
+                self.current = self.target;
+                self.fade.set_target(0.0);
+                self.fade.snap();
+                self.fade.set_target(1.0);
             }
 
-            let wet_l = Self::read(&self.buf_l, self.write, self.current);
-            let wet_r = Self::read(&self.buf_r, self.write, self.current);
+            let mut wet_l = Self::read(&self.buf_l, self.write, self.current);
+            let mut wet_r = Self::read(&self.buf_r, self.write, self.current);
+            if !self.fade.is_settled() {
+                let g = self.fade.tick();
+                let g = g * g * (3.0 - 2.0 * g);
+                let old_l = Self::read(&self.buf_l, self.write, self.leaving);
+                let old_r = Self::read(&self.buf_r, self.write, self.leaving);
+                wet_l = old_l + (wet_l - old_l) * g;
+                wet_r = old_r + (wet_r - old_r) * g;
+            }
 
             let k = self.param_coef;
             let damp = self.damp_coef.next(k);
@@ -228,12 +263,22 @@ impl Effect for Delay {
             self.lp_l = sanitize(self.lp_l + (wet_l - self.lp_l) * damp);
             self.lp_r = sanitize(self.lp_r + (wet_r - self.lp_r) * damp);
 
-            let (feed_l, feed_r) = if self.ping_pong {
-                let mono = (in_l + in_r) * 0.5;
-                (mono + self.lp_r * feedback, self.lp_l * feedback)
-            } else {
-                (in_l + self.lp_l * feedback, in_r + self.lp_r * feedback)
+            let straight = (in_l + self.lp_l * feedback, in_r + self.lp_r * feedback);
+            let mono = (in_l + in_r) * 0.5;
+            let crossed = (mono + self.lp_r * feedback, self.lp_l * feedback);
+            let ping_pong = self.ping_pong.next(k);
+            // Die Enden liefern genau einen der beiden Wege.
+            let mix_in = |a: f32, b: f32| {
+                if ping_pong <= 0.0 {
+                    a
+                } else if ping_pong >= 1.0 {
+                    b
+                } else {
+                    a + (b - a) * ping_pong
+                }
             };
+            let feed_l = mix_in(straight.0, crossed.0);
+            let feed_r = mix_in(straight.1, crossed.1);
             if let Some(slot) = self.buf_l.get_mut(self.write) {
                 *slot = sanitize(feed_l);
             }
