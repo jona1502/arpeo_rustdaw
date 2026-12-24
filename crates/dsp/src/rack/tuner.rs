@@ -1505,13 +1505,12 @@ mod tests {
     }
 
     /// Anteil falscher Noten beim ersten Durchlauf und beim zweiten nach `reset`.
-    fn twice(name: &str, between: impl Fn(&mut Tuner)) -> [f64; 2] {
+    fn twice(name: &str) -> [f64; 2] {
         let style = bench::untrained().iter().find(|s| s.0 == name).unwrap().1;
         let take = bench::sing(&bench::tune(57.0), style, 4);
         let mut fx = build(&[HARD, (ROOT, 9.0), (SCALE, 1.0)]);
         let first = bench::judge(&mut fx, &take).0.wrong_note;
         fx.reset();
-        between(&mut fx);
         [first, bench::judge(&mut fx, &take).0.wrong_note]
     }
 
@@ -1519,19 +1518,65 @@ mod tests {
     #[test]
     fn a_second_pass_knows_how_far_off_the_voice_is() {
         for name in ["-50 Cent", "-80 Cent", "-120 Cent"] {
-            let [first, second] = twice(name, |_| ());
+            let [first, second] = twice(name);
             println!("{name}: falsche Note {first:.2} %, danach {second:.2} %");
             assert!(second < 1.0, "{name}: {second}");
         }
     }
 
-    #[test]
-    fn another_scale_forgets_how_far_off_the_voice_is() {
-        let [first, second] = twice("-80 Cent", |fx| {
-            fx.set_param(ROOT, 2.0);
-            fx.set_param(ROOT, 9.0);
+    /// Singt nacheinander Phrasen aus je `notes` Toenen, jede mit eigenem Versatz in Cent, und
+    /// liefert je Phrase den Anteil falscher Noten. Dazwischen schlaeft die Kette ein und die
+    /// Engine setzt zurueck.
+    fn phrases(notes: usize, offs: &[f64]) -> Vec<f64> {
+        let tune = bench::tune(57.0);
+        let mut fx = build(&[HARD, (ROOT, 9.0), (SCALE, 1.0)]);
+        let wrong = (offs.iter().enumerate()).map(|(n, &off)| {
+            let from = n * notes % (tune.len() - notes);
+            let plain = bench::untrained()[0].1;
+            let style = Style { off, ..plain };
+            let take = bench::sing(&tune[from..from + notes], style, n as u32 + 1);
+            let wrong = bench::judge(&mut fx, &take).0.wrong_note;
+            fx.reset();
+            wrong
         });
-        assert_eq!(first, second);
+        let wrong: Vec<f64> = wrong.collect();
+        println!("je {notes} Toene, {offs:?} Cent: falsch {wrong:.0?} %");
+        wrong
+    }
+
+    /// Kurze Phrasen mit Pausen sagen zusammen, wie weit die Stimme danebenliegt.
+    #[test]
+    fn short_phrases_add_up_to_how_far_off_the_voice_is() {
+        for (notes, off) in [(2, -80.0), (3, 80.0)] {
+            let wrong = phrases(notes, &[off; 5]);
+            assert!(wrong[1..].iter().all(|w| *w < 3.0), "{off}: {wrong:.0?}");
+        }
+        // Weit daneben, der Weg darf auch ueber viele Phrasen nicht weiterwandern.
+        let wrong = phrases(3, &[-120.0; 10]);
+        assert!(wrong[1..].iter().all(|w| *w < 3.0), "{wrong:.0?}");
+    }
+
+    /// Wer trifft, wird nach einer anderen Stimme spaetestens ab der zweiten Phrase in Ruhe
+    /// gelassen. Umgekehrt dauert es laenger, neun Toene: richtige Saenger gehen vor.
+    #[test]
+    fn another_voice_is_heard_afresh() {
+        for (notes, before) in [(2, -120.0), (3, -80.0), (4, 80.0)] {
+            let mut offs = vec![before; 3];
+            offs.extend([0.0; 3]);
+            let wrong = phrases(notes, &offs);
+            assert!(wrong[4..].iter().all(|w| *w < 3.0), "{before}: {wrong:.0?}");
+        }
+        let wrong = phrases(3, &[0.0, 0.0, 0.0, -80.0, -80.0, -80.0, -80.0]);
+        assert!(wrong[6..].iter().all(|w| *w < 3.0), "{wrong:.0?}");
+    }
+
+    /// Wer trifft, trifft auch in noch so kurzen Phrasen.
+    #[test]
+    fn a_voice_in_tune_is_never_moved() {
+        for notes in [1, 3] {
+            let wrong = phrases(notes, &[0.0; 6]);
+            assert!(wrong.iter().all(|w| *w < 3.0), "{notes}: {wrong:.0?}");
+        }
     }
 
     #[test]
