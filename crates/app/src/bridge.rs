@@ -1527,8 +1527,7 @@ impl BridgeCore {
     /// Verzögerung des Effekts im Platz `slot` der Spur (`None` ist der Master) in Millisekunden,
     /// `None`, solange er nicht rechnet (ADR 0070).
     pub fn insert_delay(&self, track: Option<TrackId>, slot: usize) -> Option<f32> {
-        let _ = (track, slot);
-        None
+        self.reductions.read_delay(self.insert_target(track)?, slot)
     }
 
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.

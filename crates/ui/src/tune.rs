@@ -141,7 +141,7 @@ impl TuneMap {
             root: choice("Grundton"),
             scale: choice("Tonleiter"),
             notes: NOTE_NAMES.map(note),
-            live: choice(LIVE).filter(|_| false),
+            live: choice(LIVE),
             params: Vec::new(),
         };
         map.params = params;

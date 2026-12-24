@@ -191,7 +191,7 @@ impl TuneView {
 
     /// Die gemeldete Verzögerung. Schweigt der Effekt, bleibt die letzte stehen.
     pub fn set_delay(&mut self, ms: Option<f32>, cx: &mut Context<Self>) {
-        if ms.is_none() && self.delay != ms {
+        if ms.is_some() && self.delay != ms {
             self.delay = ms;
             cx.notify();
         }
