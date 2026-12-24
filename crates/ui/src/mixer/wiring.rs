@@ -7,13 +7,15 @@ use rustdaw_model::{Project, Slot, TrackId};
 
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
-use crate::fxdrop::slot_of;
+use crate::fxdrop::{FxOwner, slot_of};
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
 use crate::mixer::master::{self, SetMasterSlotEdit};
+use crate::mixer::move_effect::{MoveEffectEdit, move_effect_edit};
 use crate::mixer::output::{self, SetOutputEdit};
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
+use crate::popup::effect_logic::InsertOwner;
 use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, SetSlotEdit};
 use crate::song::plugin_choice::{self, copy_slot};
@@ -39,6 +41,8 @@ pub enum MixerEdit {
     Send(SetSendEdit),
     /// Ein Insert im Stack des Inspektors verschieben.
     Reorder(ReorderSlotEdit),
+    /// Ein Insert zu einem anderen Besitzer verschieben.
+    MoveEffect(MoveEffectEdit),
     /// Einsetzen, Entfernen oder Bypass eines Master Inserts.
     Master(SetMasterSlotEdit),
     /// Ausgang einer Spur.
@@ -108,6 +112,10 @@ impl MixerEdit {
             MixerEvent::MoveInsert { track, from, to } => {
                 MixerEdit::Reorder(reorder_edit(project, track, from, to)?)
             }
+            MixerEvent::MoveEffect { from, to } => {
+                let key = |(owner, slot): (FxOwner, usize)| (InsertOwner::from(owner), slot);
+                MixerEdit::MoveEffect(move_effect_edit(project, key(from), key(to))?)
+            }
             MixerEvent::SendPrePost { track, slot, pre } => {
                 change_send(project, track, slot, |s| s.pre_fader = pre)?
             }
@@ -148,6 +156,7 @@ impl MixerEdit {
             MixerEdit::Color(e) => e,
             MixerEdit::Send(e) => e,
             MixerEdit::Reorder(e) => e,
+            MixerEdit::MoveEffect(e) => e,
             MixerEdit::Master(e) => e,
             MixerEdit::Output(e) => e,
         }

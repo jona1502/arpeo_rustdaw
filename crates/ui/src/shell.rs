@@ -2697,6 +2697,7 @@ impl Shell {
                 self.move_effects(e.slot_order(true), cx);
                 self.state.record(e);
             }
+            MixerEdit::MoveEffect(e) => self.state.record(e),
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }

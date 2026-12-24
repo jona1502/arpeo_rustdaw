@@ -144,6 +144,13 @@ pub enum MixerEvent {
         /// Strg beim Loslassen: Platz verschieben statt kopieren.
         ctrl: bool,
     },
+    /// Ein Effekt wandert zu einem anderen Besitzer, samt Automation.
+    MoveEffect {
+        /// Besitzer und Platz vorher.
+        from: (crate::fxdrop::FxOwner, usize),
+        /// Besitzer und freier Platz danach.
+        to: (crate::fxdrop::FxOwner, usize),
+    },
     /// Linksklick auf einen belegten Insert Platz: die Shell zeigt das Effektfenster. Kein Edit.
     OpenEffect {
         /// Die Spur.

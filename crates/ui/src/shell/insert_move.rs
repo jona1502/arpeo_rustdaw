@@ -4,7 +4,7 @@
 use rustdaw_model::INSERT_SLOTS;
 
 use super::*;
-use crate::fxdrop::{FxDrag, FxOwner, FxSource};
+use crate::fxdrop::{FxDrag, FxSource};
 use crate::history::{InsertChanges, InsertState};
 use crate::mixer::full::insert_move::SlotOrder;
 use crate::song::track_ops::DuplicateTrackEdit;
@@ -73,11 +73,7 @@ impl Shell {
         let FxSource::Slot { owner, slot } = drag.source else {
             return None;
         };
-        let owner = match owner {
-            FxOwner::Track(track) => InsertOwner::Track(track),
-            FxOwner::Master => InsertOwner::Master,
-        };
-        let key = (owner, slot);
+        let key = (owner.into(), slot);
         let (_, kind) = self.effect_at(key, cx)?;
         let values = self.effects.values().values(key, kind);
         Some(InsertState { key, kind, values })
@@ -112,16 +108,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = match *step {
-            MixerEvent::Insert {
-                choice: InsertChoice::Remove,
-                ..
-            }
-            | MixerEvent::MasterInsert {
-                choice: InsertChoice::Remove,
-                ..
-            } => return,
             MixerEvent::Insert { track, slot, .. } => (InsertOwner::Track(track), slot),
             MixerEvent::MasterInsert { slot, .. } => (InsertOwner::Master, slot),
+            MixerEvent::MoveEffect {
+                to: (owner, slot), ..
+            } => (owner.into(), slot),
             _ => return,
         };
         if let Some(copied) = copied {
