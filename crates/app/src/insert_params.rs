@@ -387,16 +387,22 @@ mod tests {
     /// Die Startwerte sind die der Engine: gesetzt ändern sie an einer frischen Instanz nichts.
     #[test]
     fn start_values_are_those_of_a_fresh_instance() {
-        let tone = |i: usize| 0.5 * (0.03 * i as f32).sin() + 0.2 * (0.9 * i as f32).sin();
+        // Laut ueber 0 dBFS fuer den Limiter, leise unter der Schwelle des Gates, lang genug fuer
+        // die 250 ms des Delays.
+        let tone = |i: usize| {
+            let level = [1.6, 0.012, 0.3, 0.004][i / 4_800 % 4];
+            level * (0.7 * (0.03 * i as f32).sin() + 0.3 * (0.9 * i as f32).sin())
+        };
         let play = |kind, set: Option<(u8, f32)>| {
             let mut chain = rustdaw_engine::InsertChain::new(48_000.0);
             chain.set_kind(0, Some(kind));
             if let Some((param, value)) = set {
                 assert!(chain.set_param(0, param, value));
             }
-            let mut left: Vec<f32> = (0..4_800).map(tone).collect();
-            let mut right = left.clone();
+            let mut left: Vec<f32> = (0..28_800).map(tone).collect();
+            let mut right: Vec<f32> = left.iter().map(|x| 0.6 * x).collect();
             chain.process(&mut left, &mut right);
+            left.append(&mut right);
             left
         };
         for kind in kinds() {
