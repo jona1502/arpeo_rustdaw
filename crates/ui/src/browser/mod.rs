@@ -518,8 +518,7 @@ impl Render for Browser {
         let mut selected_child = None;
         let mut list = div()
             .id("browser-list")
-            .flex()
-            .flex_col()
+            // Untereinander als Block: In einer Flex Spalte schrumpfen die Zeilen, statt zu rollen.
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

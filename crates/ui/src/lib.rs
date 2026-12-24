@@ -47,6 +47,7 @@ pub mod plugin_instances;
 pub mod plugin_settings;
 pub mod popup;
 pub mod prefs;
+pub mod rack_fx;
 pub mod sat_curve;
 pub mod settings;
 pub mod settings_view;

@@ -43,6 +43,15 @@ const TOGGLE_PAD_W: f32 = 24.0;
 /// Pixel je Zeichen und Rand für ein Segment einer Wahl.
 const CHOICE_CHAR_W: f32 = 7.0;
 const CHOICE_PAD_W: f32 = 14.0;
+/// Größte Breite einer Wahl, sie ragt sonst aus dem Fenster.
+const CHOICE_MAX_W: f32 = 340.0;
+
+/// Breite einer Wahl: alle Segmente so breit wie die längste Beschriftung.
+fn choice_width(labels: &[&str]) -> f32 {
+    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(1);
+    let segment = longest as f32 * CHOICE_CHAR_W + CHOICE_PAD_W;
+    (segment * labels.len() as f32).min(CHOICE_MAX_W)
+}
 
 /// Die Regler eines Effektfensters samt ihren Abonnements.
 pub struct KnobSet {
@@ -192,8 +201,6 @@ pub fn fx_body(
             } => {
                 let at = current.get(index).copied().unwrap_or(values[default]);
                 let active = param.control.choice_index(at);
-                let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(1);
-                let seg_w = longest as f32 * CHOICE_CHAR_W + CHOICE_PAD_W;
                 let set = setter(index);
                 Some(
                     div()
@@ -212,10 +219,10 @@ pub fn fx_body(
                                 .child(param.name),
                         )
                         .child(segmented_sized(
-                            "fx-choice",
+                            param.name,
                             labels,
                             active,
-                            seg_w * labels.len() as f32,
+                            choice_width(labels),
                             theme,
                             move |i, window, cx| {
                                 if let Some(v) = values.get(i) {
@@ -454,4 +461,35 @@ fn saturation_curve(values: &[f32], theme: &Theme) -> AnyElement {
     .h(px(SAT_H))
     .rounded(px(POPUP_RADIUS / 3.0))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popup::effect_logic::EFFECT_W;
+    use crate::song::inserts::EFFECTS;
+
+    #[test]
+    fn every_choice_fits_into_the_window_and_shows_its_labels() {
+        for effect in &EFFECTS {
+            let Some(kind) = FxKind::from_name(effect.short) else {
+                continue;
+            };
+            for param in (0..kind.param_count()).filter_map(|i| kind.param(i)) {
+                let Control::Choice { labels, .. } = param.control else {
+                    continue;
+                };
+                let width = choice_width(labels);
+                assert!(width <= EFFECT_W - 24.0, "{} {}", effect.short, param.name);
+                let longest = labels.iter().map(|l| l.chars().count()).max().unwrap();
+                let room = width / labels.len() as f32;
+                assert!(
+                    room >= longest as f32 * 6.5,
+                    "{} {}",
+                    effect.short,
+                    param.name
+                );
+            }
+        }
+    }
 }
