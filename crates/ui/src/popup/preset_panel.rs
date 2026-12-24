@@ -4,7 +4,8 @@
 //! eigenen, unten das Feld zum Speichern. Die Ansicht liest und schreibt keine Dateien und kennt
 //! keine Reglerwerte, sie meldet Wünsche ([`PresetPanelEvent`]) an die Shell. Überschreiben und
 //! Löschen fragen vorher nach. Enter speichert oder bestätigt, Escape bricht die Frage ab, sonst
-//! schließt es die Liste.
+//! schließt es die Liste. Beim Öffnen und nach einem Klick in die Liste gehören die Tasten dem Feld,
+//! nach dem Laden wieder dem Fenster.
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,

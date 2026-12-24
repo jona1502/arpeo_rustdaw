@@ -58,7 +58,11 @@ impl Shell {
             &panel,
             window,
             move |shell, panel, event: &PresetPanelEvent, window, cx| match event {
-                PresetPanelEvent::Load(choice) => shell.load_preset(key, kind, choice, cx),
+                PresetPanelEvent::Load(choice) => {
+                    shell.load_preset(key, kind, choice, cx);
+                    // Zum Anhören: die Leertaste startet wieder die Wiedergabe, die Liste bleibt.
+                    shell.effects.focus_window(key, window, cx);
+                }
                 PresetPanelEvent::Save { name, overwrite } => {
                     let values = shell.effects.values().values(key, kind);
                     let preset = Preset {

@@ -254,12 +254,17 @@ impl EffectLayer {
         cx.notify();
     }
 
+    /// Gibt dem offenen Fenster `key` den Fokus, etwa wenn die Liste ihn nicht mehr braucht.
+    pub fn focus_window(&self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
+        if let Some(focus) = self.focus.get(&key) {
+            window.focus(focus, cx);
+        }
+    }
+
     /// Schließt die Liste "Presets", der Fokus geht an ihr Fenster.
     pub fn close_presets(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
         if let Some((key, _, _)) = self.preset_panel.take() {
-            if let Some(focus) = self.focus.get(&key) {
-                window.focus(focus, cx);
-            }
+            self.focus_window(key, window, cx);
             cx.notify();
         }
     }
@@ -289,9 +294,7 @@ impl EffectLayer {
     /// Holt das Fenster nach vorn und gibt ihm den Fokus.
     fn raise(&mut self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
         if self.windows.focus(key) {
-            if let Some(focus) = self.focus.get(&key) {
-                window.focus(focus, cx);
-            }
+            self.focus_window(key, window, cx);
             cx.notify();
         }
     }
@@ -673,7 +676,13 @@ fn effect_window(
         .shadow_lg()
         .text_color(text)
         .on_key_down(cx.listener(move |shell, e: &KeyDownEvent, window, cx| {
-            if e.keystroke.key == "escape" {
+            if e.keystroke.key != "escape" {
+                return;
+            }
+            // Nach dem Laden liegt der Fokus hier, die Liste ist noch offen.
+            if shell.effects.preset_panel(key).is_some() {
+                shell.effects.close_presets(window, cx);
+            } else {
                 close(shell, window, cx);
             }
         }))
