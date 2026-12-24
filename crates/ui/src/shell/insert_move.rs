@@ -2,6 +2,7 @@
 //! auf eine andere Spur und über Undo und Redo. Beides liegt außerhalb des Projekts (ADR 0017).
 
 use super::*;
+use crate::fxdrop::{FxDrag, FxOwner, FxSource};
 use crate::history::{InsertChanges, InsertState};
 use crate::mixer::full::insert_move::SlotOrder;
 
@@ -61,6 +62,51 @@ impl Shell {
                 panel.update(cx, |p, cx| p.clear_loaded(cx));
             }
             self.apply_insert_state(Some(state), cx);
+        }
+    }
+
+    /// Die Werte des gezogenen Effekts, wenn er aus einem Platz kommt und eingebaut ist.
+    pub(super) fn dragged_values(&self, drag: &FxDrag, cx: &App) -> Option<InsertState> {
+        let FxSource::Slot { owner, slot } = drag.source else {
+            return None;
+        };
+        let owner = match owner {
+            FxOwner::Track(track) => InsertOwner::Track(track),
+            FxOwner::Master => InsertOwner::Master,
+        };
+        let key = (owner, slot);
+        let (_, kind) = self.effect_at(key, cx)?;
+        let values = self.effects.values().values(key, kind);
+        Some(InsertState { key, kind, values })
+    }
+
+    /// Hat `step` den gezogenen Effekt eingesetzt, bekommt er die Werte des Originals.
+    pub(super) fn fill_copy(
+        &mut self,
+        step: &MixerEvent,
+        copied: Option<&InsertState>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = match *step {
+            MixerEvent::Insert {
+                choice: InsertChoice::Remove,
+                ..
+            }
+            | MixerEvent::MasterInsert {
+                choice: InsertChoice::Remove,
+                ..
+            } => return,
+            MixerEvent::Insert { track, slot, .. } => (InsertOwner::Track(track), slot),
+            MixerEvent::MasterInsert { slot, .. } => (InsertOwner::Master, slot),
+            _ => return,
+        };
+        if let Some(copied) = copied {
+            let state = InsertState {
+                key,
+                ..copied.clone()
+            };
+            self.apply_insert_state(Some(state), cx);
+            self.resend_params();
         }
     }
 }

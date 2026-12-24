@@ -2636,8 +2636,10 @@ impl Shell {
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
             let plan =
                 crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
+            let copied = self.dragged_values(drag, cx);
             for step in &plan {
                 self.apply_mixer(step, cx);
+                self.fill_copy(step, copied.as_ref(), cx);
             }
             return;
         }
