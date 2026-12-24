@@ -111,8 +111,8 @@ impl MixerEdit {
             MixerEvent::RemoveSend { track, slot } => {
                 MixerEdit::Send(sends::remove_send_edit(project, track, slot)?)
             }
-            MixerEvent::MoveInsert { track, from, to } => {
-                MixerEdit::Reorder(reorder_edit(project, track, from, to)?)
+            MixerEvent::MoveInsert { owner, from, to } => {
+                MixerEdit::Reorder(reorder_edit(project, owner.into(), from, to)?)
             }
             MixerEvent::MoveEffect { from, to } => {
                 let key = |(owner, slot): (FxOwner, usize)| (InsertOwner::from(owner), slot);
@@ -608,7 +608,7 @@ mod tests {
             external: None,
         };
         let event = MixerEvent::MoveInsert {
-            track: TrackId(0),
+            owner: FxOwner::Track(TrackId(0)),
             from: 0,
             to: 1,
         };
@@ -626,7 +626,7 @@ mod tests {
         inner.revert_project(&mut p);
         assert_eq!((name(&p, 0), name(&p, 1)), ("EQ".into(), "Comp".into()));
         let same = MixerEvent::MoveInsert {
-            track: TrackId(0),
+            owner: FxOwner::Track(TrackId(0)),
             from: 1,
             to: 1,
         };

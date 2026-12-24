@@ -159,11 +159,11 @@ pub fn plan_drop(
         return match (drag.source, target) {
             (
                 FxSource::Slot {
-                    owner: FxOwner::Track(track),
+                    owner: owner @ FxOwner::Track(_),
                     slot: from,
                 },
                 FxTarget::Slot(_, to),
-            ) if from != to => vec![MixerEvent::MoveInsert { track, from, to }],
+            ) if from != to => vec![MixerEvent::MoveInsert { owner, from, to }],
             _ => Vec::new(),
         };
     }
@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(
             plan_drop(&p, &src, FxTarget::Slot(a, 4), true),
             [MixerEvent::MoveInsert {
-                track: a,
+                owner: FxOwner::Track(a),
                 from: 0,
                 to: 4
             }]

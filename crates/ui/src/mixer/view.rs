@@ -243,11 +243,11 @@ pub enum MixerEvent {
         /// Platz des Sends, 0 bis 9.
         slot: usize,
     },
-    /// Ein Insert wurde im Insert Stack des Inspektors von `from` nach `to` gezogen, die Plätze
+    /// Ein Insert wurde in seiner Kette von `from` nach `to` gezogen, die Plätze
     /// dazwischen rücken nach.
     MoveInsert {
-        /// Die Spur.
-        track: TrackId,
+        /// Die Spur oder der Master.
+        owner: FxOwner,
         /// Platz vor dem Ziehen, 0 bis 9.
         from: usize,
         /// Zielplatz, 0 bis 9.

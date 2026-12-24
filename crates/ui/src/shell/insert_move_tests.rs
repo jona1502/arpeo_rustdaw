@@ -81,8 +81,8 @@ impl Setup<'_> {
     }
 
     fn drag(&mut self, from: usize, to: usize) {
-        let track = self.track;
-        self.mixer(MixerEvent::MoveInsert { track, from, to });
+        let owner = FxOwner::Track(self.track);
+        self.mixer(MixerEvent::MoveInsert { owner, from, to });
     }
 
     /// Eine Aktion aus dem Menü des Chips in der Spurliste.

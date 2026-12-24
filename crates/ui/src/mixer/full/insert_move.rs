@@ -6,27 +6,27 @@
 //! man es vom Ziehen in einer Liste erwartet. Ein Oberflächen Edit über die vorhandenen
 //! Modelltypen, `model` bleibt unverändert.
 
-use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot, TrackId};
+use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot};
 
 use crate::history::{Commands, Edit};
 use crate::popup::effect_logic::{InsertOwner, Key};
 
-/// Eine neue Reihenfolge der Insert Plätze einer Spur. Reglerwerte, Fenster und Automation hängen
+/// Eine neue Reihenfolge der Insert Plätze einer Spur oder des Masters. Reglerwerte, Fenster und Automation hängen
 /// am Platz und müssen mit ihrem Effekt umziehen, alle lesen den Umzug hier ab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotOrder {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Wem die Plätze gehören.
+    pub owner: InsertOwner,
     /// Je neuem Platz der alte.
     old: [usize; INSERT_SLOTS],
 }
 
 impl SlotOrder {
     /// Der Umzug, den `change` an den Plätzen vornimmt.
-    pub fn new(track: TrackId, change: impl FnOnce(&mut [usize])) -> Self {
+    pub fn new(owner: InsertOwner, change: impl FnOnce(&mut [usize])) -> Self {
         let mut old = std::array::from_fn(|slot| slot);
         change(&mut old);
-        Self { track, old }
+        Self { owner, old }
     }
 
     /// Der neue Platz zum alten, außerhalb unverändert.
@@ -34,9 +34,9 @@ impl SlotOrder {
         self.old.iter().position(|o| *o == old).unwrap_or(old)
     }
 
-    /// Wohin `key` zieht. Plätze anderer Spuren und des Masters bleiben.
+    /// Wohin `key` zieht. Plätze anderer Besitzer bleiben.
     pub fn moved(&self, (owner, slot): Key) -> Key {
-        if owner == InsertOwner::Track(self.track) {
+        if owner == self.owner {
             (owner, self.new_slot(slot))
         } else {
             (owner, slot)
@@ -46,12 +46,15 @@ impl SlotOrder {
     /// Die Plätze, deren Inhalt sich ändert.
     pub fn changed(&self) -> impl Iterator<Item = Key> + '_ {
         let changed = self.old.iter().enumerate().filter(|(new, old)| new != *old);
-        changed.map(|(slot, _)| (InsertOwner::Track(self.track), slot))
+        changed.map(|(slot, _)| (self.owner, slot))
     }
 
     /// Ordnet die Plätze der Spur um, ihre Automation zieht mit.
     pub fn apply(&self, project: &mut Project) {
-        let Some(track) = project.track_mut(self.track) else {
+        let InsertOwner::Track(id) = self.owner else {
+            return;
+        };
+        let Some(track) = project.track_mut(id) else {
             return;
         };
         let inserts = std::mem::take(&mut track.inserts);
@@ -62,7 +65,7 @@ impl SlotOrder {
         }
         for lane in &mut track.lanes {
             if let AutoTarget::Insert { track, slot, .. } = &mut lane.target
-                && *track == self.track
+                && *track == id
                 && let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot)))
             {
                 *slot = new;
@@ -75,8 +78,8 @@ impl SlotOrder {
 /// rücken nach. Zurücknehmen verschiebt von `to` zurück nach `from`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReorderSlotEdit {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Wem die Plätze gehören.
+    pub owner: InsertOwner,
     /// Name der Spur, nur für das Label.
     pub name: String,
     /// Name des verschobenen Plugins, nur für das Label.
@@ -107,7 +110,7 @@ impl ReorderSlotEdit {
         } else {
             (self.to, self.from)
         };
-        SlotOrder::new(self.track, |slots| move_slot(slots, from, to))
+        SlotOrder::new(self.owner, |slots| move_slot(slots, from, to))
     }
 }
 
@@ -137,19 +140,22 @@ impl Edit for ReorderSlotEdit {
 /// leerem Platz `from`, Plätzen außerhalb von 0 bis 9 oder `from == to`.
 pub fn reorder_edit(
     project: &Project,
-    track: TrackId,
+    owner: InsertOwner,
     from: usize,
     to: usize,
 ) -> Option<ReorderSlotEdit> {
     if from == to || to >= INSERT_SLOTS {
         return None;
     }
-    let t = project.track(track)?;
+    let InsertOwner::Track(id) = owner else {
+        return None;
+    };
+    let t = project.track(id)?;
     let Slot::Plugin { name, .. } = t.inserts.get(from)? else {
         return None;
     };
     Some(ReorderSlotEdit {
-        track,
+        owner,
         name: t.name.clone(),
         plugin: name.clone(),
         from,
@@ -160,9 +166,9 @@ pub fn reorder_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Rgb, Track, TrackKind};
+    use rustdaw_model::{Rgb, Track, TrackId, TrackKind};
 
-    const T: TrackId = TrackId(0);
+    const T: InsertOwner = InsertOwner::Track(TrackId(0));
 
     fn plugin(name: &str) -> Slot {
         Slot::Plugin {
@@ -246,7 +252,7 @@ mod tests {
         assert_eq!(reorder_edit(&p, T, 5, 0), None, "leerer Platz");
         assert_eq!(reorder_edit(&p, T, 0, INSERT_SLOTS), None);
         assert_eq!(reorder_edit(&p, T, INSERT_SLOTS, 0), None);
-        assert_eq!(reorder_edit(&p, TrackId(7), 0, 1), None);
+        assert_eq!(reorder_edit(&p, InsertOwner::Track(TrackId(7)), 0, 1), None);
     }
 
     #[test]
