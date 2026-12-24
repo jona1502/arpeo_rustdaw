@@ -139,7 +139,7 @@ Zuständig für alles, was man sieht und bedient.
 * [ ] Subtraktiver Synth mit Oszillatoren, Filter, ADSR und LFO
 * [ ] Stimmen Verwaltung ohne Allokation
 * [ ] Grund Effekte Gain, Filter, EQ, Delay, Hall und Limiter
-* [ ] Sidechain Routing im Graph
+* [x] Sidechain Routing im Graph
 * [ ] Pattern Wiedergabe mit Swing und Shuffle
 * [ ] Sample genaue Note Ereignisse
 * [ ] Resampling beim Laden von Dateien mit anderer Sample Rate
@@ -249,7 +249,7 @@ Zuständig für alles, was man sieht und bedient.
 * [ ] Mehrkern Rendering des Graphs
 * [ ] Aux Spuren, Sends, VCA und Gruppen
 * [ ] Freeze und Track Commit
-* [ ] Windows VST über yabridge nutzbar machen
+* [x] Windows VST über yabridge nutzbar machen
 * [ ] Lautheit nach LUFS und True Peak Messung
 
 ### Spur B

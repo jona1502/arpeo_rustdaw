@@ -22,4 +22,4 @@ Ein Kompressor Plugin soll auf eine andere Spur hören können, ein Drum Plugin 
 
 * Fällt ein Block aus, schweigen die weiteren Ausgänge, nur der Haupt Ausgang bekommt das Signal vom Eingang.
 * Eine Spur, an der ein Kabel hängt, rechnet auch bei Pegel 0.
-* Offen: die Wahl von Quelle und Zielspur im Projekt und in der Oberfläche. Sie braucht neue Felder in `model`.
+* Die Wahl von Quelle und Zielspur im Projekt und in der Oberfläche: siehe [0064](0064-kabel-der-plugins-im-projekt.md).
