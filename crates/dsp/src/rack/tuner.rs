@@ -9,6 +9,10 @@
 //! gleichmaessig und braucht nur eine halbe Periode Vorlauf. Die Latenz von 20 ms gleicht zugleich
 //! die Verspaetung der Erkennung aus.
 //!
+//! Eine Stimme, die hoechstens 3 Cent neben der Note liegt, bleibt so. Der Effekt rueckt dann in
+//! etwa einer halben Sekunde zeitgleich auf das Original, damit "Mix" keinen Kammfilter ergibt.
+//! Solange korrigiert wird, schweben beide Signale beim Mischen gegeneinander.
+//!
 //! Stimmlose Laute und Stille laufen unveraendert durch, nur um die Latenz verzoegert. Der Wechsel
 //! passiert in der Flanke eines Stuecks und ist dort phasengleich.
 //!
@@ -57,6 +61,12 @@ const STICKY: f32 = 0.2;
 const SETTLE_SECS: f32 = 0.06;
 /// Zeit, ueber die "Natuerlich" die mittlere Tonhoehe bildet.
 const DRIFT_SECS: f32 = 0.15;
+/// Bis zur ersten Zahl (Cent) gilt eine Stimme als richtig, ab der zweiten wird voll korrigiert.
+const IN_TUNE: (f32, f32) = (3.0, 6.0);
+/// So lange muss die Korrektur klein bleiben, damit Vibrato nicht als richtig gilt.
+const CALM_SECS: f32 = 0.08;
+/// Groesste Aenderung der Periode, mit der ein Versatz zum Original abgebaut wird (10 Cent).
+const CATCH_UP: f64 = 0.006;
 const GRAINS: usize = 8;
 
 /// Tonhoehe in Halbtoenen (MIDI) aus der Frequenz und zurueck.
@@ -118,6 +128,8 @@ pub struct Tuner {
     age: f32,
     drift: f32,
     shift: f32,
+    /// Groesste Korrektur der letzten Zeit in Halbtoenen.
+    effort: f32,
     /// Ziel in Hz, solange ein Ton erkannt ist.
     target: Option<f32>,
 }
@@ -163,6 +175,7 @@ impl Tuner {
             age: 0.0,
             drift: 0.0,
             shift: 0.0,
+            effort: 0.0,
             target: None,
         };
         t.set_sample_rate(sr);
@@ -197,7 +210,8 @@ impl Tuner {
         let hop = self.tracker.hop_secs();
         let fine = self.fine.next(coef(0.02, 1.0 / hop)) / 100.0;
         let Some(period) = self.tracker.period() else {
-            (self.note, self.target, self.shift) = (None, None, 0.0);
+            (self.note, self.target) = (None, None);
+            (self.shift, self.effort) = (0.0, 0.0);
             return;
         };
         let pitch = to_semis(self.sr / period);
@@ -222,6 +236,8 @@ impl Tuner {
             coef(glide, 1.0 / hop)
         };
         self.shift += (wanted - self.shift) * k;
+        let calm = self.effort * (1.0 - coef(CALM_SECS, 1.0 / hop));
+        self.effort = calm.max(self.shift.abs());
         self.target = Some(to_hz(pitch + self.shift));
     }
 
@@ -267,8 +283,21 @@ impl Tuner {
         }
     }
 
+    /// Abstand zum naechsten Stueck. Ist die Stimme schon richtig, folgt er ihrer eigenen Periode
+    /// und zieht den Versatz zum Original langsam auf 0. Sonst loeschen sich beide beim Mischen
+    /// teilweise aus.
+    fn spacing(&self, back: f64, period: f64, wanted: f64) -> f64 {
+        let (still, full) = IN_TUNE;
+        let ease = ((full - 100.0 * self.effort) / (full - still)).clamp(0.0, 1.0);
+        let ahead = back - self.latency as f64;
+        let ahead = ahead - (ahead / period).round() * period;
+        let most = CATCH_UP * period;
+        let follow = period - (0.1 * ahead).clamp(-most, most);
+        wanted + (follow - wanted) * f64::from(ease)
+    }
+
     fn launch(&mut self, mark: f64, centre: f64, period: f64, target: f32) {
-        let spacing = f64::from(self.sr / target);
+        let spacing = self.spacing(centre - mark, period, f64::from(self.sr / target));
         self.next = centre + spacing;
         self.width = period;
         let now = self.now as f64;
@@ -333,7 +362,8 @@ impl Effect for Tuner {
         }
         self.now = 0;
         self.dry = Dry::On;
-        (self.note, self.target, self.shift) = (None, None, 0.0);
+        (self.note, self.target) = (None, None);
+        (self.shift, self.effort) = (0.0, 0.0);
         self.mix.snap();
         self.fine.snap();
         self.primed = false;
@@ -918,7 +948,7 @@ pub(super) mod track {
 #[cfg(test)]
 pub(super) mod probe {
     use crate::rack::{Map, RackEffect};
-    use crate::testutil::SR;
+    use crate::testutil::{SR, noise};
     use std::f64::consts::TAU;
 
     /// Formanten eines "a" in Hz.
@@ -1035,30 +1065,63 @@ pub(super) mod probe {
         10.0 * (off / on).log10()
     }
 
-    /// Bewegt jeden stetigen Regler im Lauf vom Anfang ans Ende und prueft, dass nichts knackt.
+    /// Bewegt jeden Regler im Lauf und prueft, dass nichts knackt. Stetige springen vom Anfang ans
+    /// Ende, eine Wahl geht den ersten und letzten Schritt hin und zurueck.
     pub fn check_knobs(build: impl Fn() -> Box<dyn RackEffect>) {
-        let x: Vec<f32> = (0..24_000)
+        let x: Vec<f32> = (0..18_000)
             .map(|i| (0.3 * (TAU * 220.0 * f64::from(i) / f64::from(SR)).sin()) as f32)
             .collect();
         for (i, p) in build().params().iter().enumerate() {
-            if matches!(p.map, Map::Choice(_)) {
-                continue;
-            }
-            let mut fx = build();
-            fx.set_param(i, p.min);
-            let (mut l, mut r) = (x.clone(), x.clone());
-            for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
-                if n == 200 {
-                    fx.set_param(i, p.max);
+            let moves: Vec<(f32, f32)> = match p.map {
+                Map::Choice(names) => [1, names.len() - 1]
+                    .into_iter()
+                    .map(|n| n as f32)
+                    .flat_map(|n| [(n - 1.0, n), (n, n - 1.0)])
+                    .collect(),
+                _ => vec![(p.min, p.max)],
+            };
+            for (from, to) in moves {
+                let mut fx = build();
+                fx.set_param(i, from);
+                let (mut l, mut r) = (x.clone(), x.clone());
+                for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                    if n == 125 {
+                        fx.set_param(i, to);
+                    }
+                    fx.process(l, r);
                 }
-                fx.process(l, r);
+                let bend = |x: &[f32]| {
+                    x.windows(3)
+                        .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                        .fold(0.0, f32::max)
+                };
+                for side in [&l, &r] {
+                    // Ruhig vorher und nachher gegen die 100 ms nach dem Wechsel.
+                    let calm = bend(&side[4_800..7_998]).max(bend(&side[14_400..]));
+                    let worst = bend(&side[7_998..12_800]);
+                    assert!(
+                        worst < 0.003 + 2.0 * calm,
+                        "{} {from} -> {to}: {worst:.4} gegen {calm:.4}",
+                        p.name
+                    );
+                }
             }
-            // Zweite Ableitung: ein Sinus mit 220 Hz hat 0.00025.
-            let worst = l[9_600..]
-                .windows(3)
-                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
-                .fold(0.0, f32::max);
-            assert!(worst < 0.02, "{}: {worst}", p.name);
+        }
+    }
+
+    /// Spielt eine Instanz ein, setzt sie zurueck und vergleicht sie weit ueber die Latenz hinaus
+    /// mit einer frischen.
+    pub fn check_reset<T: RackEffect>(build: impl Fn() -> T) {
+        let x = voice(SR, 0.7, |t| 110.0 + 200.0 * t);
+        for before in [voice(SR, 0.4, |_| 331.0), noise(9_000, 5)] {
+            let mut used = build();
+            run(&mut used, &before);
+            used.reset();
+            assert!(x.len() > 4 * used.latency_samples());
+            assert!(
+                run(&mut used, &x) == run(&mut build(), &x),
+                "Rest nach reset"
+            );
         }
     }
 
@@ -1272,6 +1335,45 @@ mod tests {
         println!("Vibrato hart {hard:.0} Cent, natuerlich {natural:.0} Cent");
         assert!(hard <= 12.0, "{hard}");
         assert!((25.0..=50.0).contains(&natural), "{natural}");
+    }
+
+    /// Eine Stimme genau auf der Note braucht keine Korrektur, das Trockensignal darf sich mit
+    /// dem Effekt nicht ausloeschen.
+    #[test]
+    fn half_mix_of_a_voice_in_tune_does_not_comb() {
+        let mut worst = (0.0f64, f64::MIN);
+        for (note, off) in [
+            (40.0, 0.0),
+            (45.0, 0.01),
+            (57.0, 0.0),
+            (60.0, -0.01),
+            (64.0, 0.0),
+            (69.0, 0.0),
+        ] {
+            let x = voice(SR, 1.0, |_| note_hz(note + off));
+            let mut fx = Tuner::new(SR);
+            for (i, v) in [(2, 0.0), (5, if note < 45.0 { 0.0 } else { 1.0 }), (6, 0.5)] {
+                fx.set_param(i, v);
+            }
+            let (l, _) = run(&mut fx, &x);
+            let dry = &x[24_000 - fx.latency_samples()..];
+            let rest: Vec<f32> = l[24_000..].iter().zip(dry).map(|(a, b)| a - b).collect();
+            let gain = db(rms(&l[24_000..]) / rms(&x[24_000..]));
+            let rest = db(rms(&rest) / rms(&x));
+            println!("Mix 50 % auf Note {note}: {gain:.2} dB, Abweichung {rest:.1} dB");
+            worst = (worst.0.max(gain.abs()), worst.1.max(rest));
+        }
+        assert!(worst.0 < 0.5 && worst.1 < -15.0, "{worst:.1?}");
+    }
+
+    #[test]
+    fn after_reset_it_sounds_like_a_fresh_one() {
+        check_reset(|| {
+            let mut fx = Tuner::new(SR);
+            fx.set_param(1, 1.0);
+            fx.set_param(4, 30.0);
+            fx
+        });
     }
 
     #[test]
