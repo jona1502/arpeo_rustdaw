@@ -82,6 +82,7 @@ pub fn row(
         .min_w_0()
         .child(
             div()
+                .debug_selector(|| "master-label".into())
                 .truncate()
                 .text_size(px(FONT_TRACK))
                 .text_color(Hsla::from(t.text))
@@ -89,6 +90,7 @@ pub fn row(
         )
         .child(
             div()
+                .debug_selector(|| "master-value".into())
                 .flex_none()
                 .pl(px(4.0))
                 .text_size(px(FONT_SMALL))
@@ -125,6 +127,7 @@ pub fn row(
     // Name und Regler genau unter denen der Spuren.
     let name_cell = div()
         .id("master-name-cell")
+        .debug_selector(|| "master-name-cell".into())
         .flex()
         .flex_none()
         .items_center()
@@ -190,6 +193,7 @@ pub fn row(
 /// Der Name allein, wenn die Spalte für den Regler zu schmal ist.
 fn name_only(t: &Theme) -> Div {
     div()
+        .debug_selector(|| "master-label".into())
         .truncate()
         .text_size(px(FONT_TRACK))
         .text_color(Hsla::from(t.text))
