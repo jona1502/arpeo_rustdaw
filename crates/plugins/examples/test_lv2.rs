@@ -6,11 +6,15 @@
 //!   ein Tausendstel des zuletzt gemeldeten Tempos, beim Rechnen für einen Export plus 1. Seine Oberfläche stellt beim Öffnen den Gain auf 0.5 und zählt in
 //!   `ticks`, wie oft sie bedient wird.
 //! * `urn:arpeo:test:synth`: Instrument, hält den Anschlag der letzten Note. Der Audio Eingang bleibt
-//!   ungenutzt, wie bei Samplern, die aufnehmen können.
+//!   ungenutzt, wie bei Samplern, die aufnehmen können. Seine Oberfläche ist ein Bedienelement aus
+//!   GTK 3 und spielt einmal eine Note, sobald es zu sehen ist. Danach
+//!   läuft es einmal für [`DIALOG`] in einer eigenen Schleife, wie ein offener Dialog.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
+use libloading::os::unix::{Library, RTLD_NOW};
 use lv2_sys::{
     LV2_Descriptor, LV2_Feature, LV2_Handle, LV2_URID_Map, LV2UI_Controller, LV2UI_Descriptor,
     LV2UI_Handle, LV2UI_Idle_Interface, LV2UI_Port_Map, LV2UI_Resize, LV2UI_Widget,
@@ -20,6 +24,7 @@ use lv2_sys::{
 /// Gemeldete Latenz in Frames.
 const LATENCY: f32 = 32.0;
 const PORTS: usize = 10;
+const DIALOG: Duration = Duration::from_millis(1500);
 
 /// Feste Texte und Tabellen sind unveränderlich, die Zeiger darin gelten für immer.
 struct Table<T>(T);
@@ -286,7 +291,114 @@ static UI: Table<LV2UI_Descriptor> = Table(LV2UI_Descriptor {
     extension_data: Some(ui_extension),
 });
 
+/// Die Oberfläche aus GTK 3, das der Host schon geladen und gestartet hat.
+struct Label {
+    write: LV2UI_Write_Function,
+    controller: LV2UI_Controller,
+    widget: *mut c_void,
+    mapped: unsafe extern "C" fn(*mut c_void) -> c_int,
+    iterate: unsafe extern "C" fn(c_int) -> c_int,
+    transfer: u32,
+    midi: u32,
+    played: bool,
+}
+
+unsafe extern "C" fn label_instantiate(
+    _: *const LV2UI_Descriptor,
+    _: *const c_char,
+    _: *const c_char,
+    write: LV2UI_Write_Function,
+    controller: LV2UI_Controller,
+    widget: *mut LV2UI_Widget,
+    features: *const *const LV2_Feature,
+) -> LV2UI_Handle {
+    // SAFETY: Namen und Formen stehen in den Kopfdateien von GTK 3, der Host hat es gestartet.
+    unsafe {
+        if !feature(features, c"http://lv2plug.in/ns/extensions/ui#parent").is_null() {
+            return null_mut();
+        }
+        let gtk = Library::open(Some("libgtk-3.so.0"), RTLD_NOW).unwrap();
+        type New = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+        type Request = unsafe extern "C" fn(*mut c_void, c_int, c_int);
+        let new = *gtk.get::<New>(b"gtk_label_new\0").unwrap();
+        let request = *gtk
+            .get::<Request>(b"gtk_widget_set_size_request\0")
+            .unwrap();
+        let mapped = *gtk.get(b"gtk_widget_get_mapped\0").unwrap();
+        let iterate = *gtk.get(b"gtk_main_iteration_do\0").unwrap();
+        std::mem::forget(gtk);
+        let label = new(c"Arpeo".as_ptr());
+        request(label, 300, 120);
+        *widget = label;
+        let map = &*feature(features, c"http://lv2plug.in/ns/ext/urid#map").cast::<LV2_URID_Map>();
+        let urid = |uri: &CStr| (map.map.unwrap())(map.handle, uri.as_ptr());
+        Box::into_raw(Box::new(Label {
+            write,
+            controller,
+            widget: label,
+            mapped,
+            iterate,
+            transfer: urid(c"http://lv2plug.in/ns/ext/atom#eventTransfer"),
+            midi: urid(c"http://lv2plug.in/ns/ext/midi#MidiEvent"),
+            played: false,
+        }))
+        .cast()
+    }
+}
+
+unsafe extern "C" fn label_cleanup(handle: LV2UI_Handle) {
+    // SAFETY: Griff aus `label_instantiate`, danach unbenutzt.
+    drop(unsafe { Box::from_raw(handle.cast::<Label>()) });
+}
+
+unsafe extern "C" fn label_idle(handle: LV2UI_Handle) -> c_int {
+    // SAFETY: Griff aus `label_instantiate`, das Bedienelement lebt so lange wie die Oberfläche. Das
+    // Ereignis ist ein Atom mit Kopf aus Länge und Art.
+    unsafe {
+        let label = &mut *handle.cast::<Label>();
+        if !label.played && (label.mapped)(label.widget) != 0 {
+            label.played = true;
+            let note = [3, label.midi, u32::from_ne_bytes([0x90, 60, 127, 0])];
+            let note = (&raw const note).cast();
+            (label.write.unwrap())(label.controller, 0, 11, label.transfer, note);
+            let end = Instant::now() + DIALOG;
+            while Instant::now() < end {
+                (label.iterate)(0);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Das Bedienelement muss noch in seinem Fenster stecken.
+            if (label.mapped)(label.widget) == 0 {
+                std::process::abort();
+            }
+        }
+    }
+    0
+}
+
+unsafe extern "C" fn label_extension(uri: *const c_char) -> *const c_void {
+    static IDLE: LV2UI_Idle_Interface = LV2UI_Idle_Interface {
+        idle: Some(label_idle),
+    };
+    // SAFETY: Der Host übergibt einen gültigen Text.
+    if unsafe { CStr::from_ptr(uri) } == c"http://lv2plug.in/ns/extensions/ui#idleInterface" {
+        return (&raw const IDLE).cast();
+    }
+    null()
+}
+
+static LABEL: Table<LV2UI_Descriptor> = Table(LV2UI_Descriptor {
+    URI: c"urn:arpeo:test:synth#ui".as_ptr(),
+    instantiate: Some(label_instantiate),
+    cleanup: Some(label_cleanup),
+    port_event: None,
+    extension_data: Some(label_extension),
+});
+
 #[unsafe(no_mangle)]
 pub extern "C" fn lv2ui_descriptor(index: u32) -> *const LV2UI_Descriptor {
-    if index == 0 { &UI.0 } else { null() }
+    match index {
+        0 => &UI.0,
+        1 => &LABEL.0,
+        _ => null(),
+    }
 }
