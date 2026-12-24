@@ -5,6 +5,9 @@
 //! der Schwelle und `r` als Platz bis 0 dBFS bleibt `r * o / (r + o)` uebrig. Weggenommen wird
 //! also `o * o / (r + o)`. Jeder Kanal rechnet fuer sich.
 //!
+//! Der Regler Eingang hebt davor an und faehrt das Signal in die Decke, so wird es lauter. Bei
+//! 0 dB aendert er kein Bit.
+//!
 //! Gegen Spiegelungen laeuft die Kennlinie mit vierfacher Rate. Gefiltert wird dabei nur, was sie
 //! wegnimmt, und das wird vom verzoegerten Eingang abgezogen. Solange nichts ueber der Schwelle
 //! liegt, ist der Ausgang deshalb bitgleich mit dem Eingang, die Filter faerben nichts.
@@ -96,10 +99,11 @@ pub struct SoftClip {
     sr: f32,
     steps: Steps,
     knobs: Knobs<3>,
+    input: Ramp,
     threshold: Ramp,
     output: Ramp,
     channels: [Channel; 2],
-    /// Groesster Eingang im letzten Stueck, fuer die Anzeige.
+    /// Groesster Wert vor der Kennlinie im letzten Stueck, fuer die Anzeige.
     peak: f32,
 }
 
@@ -113,6 +117,7 @@ impl SoftClip {
             sr,
             steps,
             knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            input: steps.ramp(1.0),
             threshold: steps.ramp(1.0),
             output: steps.ramp(1.0),
             channels: [Channel::new(), Channel::new()],
@@ -125,6 +130,7 @@ impl SoftClip {
         let (moved, jump) = self.knobs.advance();
         if moved {
             let threshold = db_gain(self.knobs.get(THRESHOLD)).min(1.0);
+            aim(&mut self.input, db_gain(self.knobs.get(INPUT)), jump);
             aim(&mut self.threshold, threshold, jump);
             aim(&mut self.output, db_gain(self.knobs.get(OUTPUT)), jump);
         }
@@ -155,9 +161,10 @@ impl Effect for SoftClip {
             if self.steps.tick() {
                 self.step();
             }
+            let input = self.input.tick();
             let (threshold, output) = (self.threshold.tick().min(1.0), self.output.tick());
             for (io, ch) in [l, r].into_iter().zip(&mut self.channels) {
-                let x = clean_input(*io);
+                let x = clean_input(*io) * input;
                 self.peak = self.peak.max(x.abs());
                 *io = sanitize(ch.tick(x, threshold) * output);
             }
