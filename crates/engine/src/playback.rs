@@ -245,6 +245,7 @@ impl Playback {
         let mut new = new;
         hand_over_streams(self.plan.as_deref_mut(), &mut new);
         let old = self.plan.replace(new);
+        self.notes.instruments_changed();
         // Andere Lanes im Feld: alle Effekt Werte neu senden.
         self.mixer.invalidate_lanes();
         self.begin_fade(gain, old, old_pos, rx);
@@ -334,6 +335,9 @@ impl Playback {
         }
         if let Some(t) = self.plan.as_mut().and_then(|p| p.tracks.get_mut(track)) {
             plan_mix::apply(t, value);
+            if matches!(value, PlanTrackValue::Instrument(_)) {
+                self.notes.instruments_changed();
+            }
         }
     }
 

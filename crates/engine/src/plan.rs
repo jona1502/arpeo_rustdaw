@@ -24,6 +24,7 @@ use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
 use crate::guide::Guide;
 use crate::insert::{INSERT_SLOTS, InsertKind};
 use crate::plan_mix::PLAN_MIX_TRACKS;
+use rustdaw_dsp::synth::SynthParams;
 use rustdaw_model::{ParamDescriptor, PointCurve};
 
 /// Samples je Tick, wenn eine Tempo Tabelle ohne brauchbaren Abschnitt gebaut wird:
@@ -379,6 +380,13 @@ pub struct PlanTap {
     pub target: usize,
 }
 
+/// Klang des eingebauten Instruments einer Spur, siehe `notes`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlanInstrument {
+    /// Subtraktiver Synth.
+    Synth(SynthParams),
+}
+
 /// Startwerte einer Plan Spur.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanTrack {
@@ -400,6 +408,8 @@ pub struct PlanTrack {
     /// Sends der Spur, Platz wie im Modell (A bis J), `None` fuer einen freien Platz. Sie
     /// mischen zusaetzlich zum Ausgang in andere Busse, siehe [`PlanSend`] und `plan_mix`.
     pub sends: [Option<PlanSend>; MAX_SENDS],
+    /// Klang des eingebauten Instruments, `None` fuer die Vorgabe.
+    pub instrument: Option<PlanInstrument>,
 }
 
 impl Default for PlanTrack {
@@ -412,6 +422,7 @@ impl Default for PlanTrack {
             inserts: None,
             output: None,
             sends: [None; MAX_SENDS],
+            instrument: None,
         }
     }
 }

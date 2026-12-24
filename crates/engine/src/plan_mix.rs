@@ -111,7 +111,7 @@ use crate::monitor::{MonitorMask, mask_clear, mask_has, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
     LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_CABLES, PLAN_MAX_LANES, Plan,
-    PlanKey, PlanTap, PlanTarget, PlanTrack,
+    PlanInstrument, PlanKey, PlanTap, PlanTarget, PlanTrack,
 };
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
@@ -180,6 +180,8 @@ pub enum PlanTrackValue {
     /// Balance des Sends auf dem Platz (0 bis 9) von -1.0 links bis 1.0 rechts. Nicht endlich
     /// wird ignoriert, ebenso ein freier oder unbekannter Platz.
     SendPan(usize, f32),
+    /// Klang des eingebauten Instruments, `None` fuer die Vorgabe. Klingende Noten laufen weiter.
+    Instrument(Option<PlanInstrument>),
 }
 
 /// Ziel und Abgriff eines belegten Send Platzes im laufenden Stueck: Index des Ziel Busses und ob
@@ -2350,6 +2352,7 @@ pub(crate) fn apply(track: &mut PlanTrack, value: PlanTrackValue) {
         | PlanTrackValue::SendPan(..) => {}
         PlanTrackValue::Mute(m) => track.mute = m,
         PlanTrackValue::Solo(s) => track.solo = s,
+        PlanTrackValue::Instrument(i) => track.instrument = i,
     }
 }
 

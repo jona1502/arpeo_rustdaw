@@ -4,8 +4,11 @@
 //! polyphonen Synth mit [`NOTE_VOICES`] festen Stimmen aus `dsp`. Die Instrumente gehoeren der
 //! Engine, nicht dem Plan. Sie werden einmal ausserhalb des Audio Threads angelegt (mit der
 //! Engine) und ueberleben jeden Plan Tausch, so klingen Stimmen ueber einen Tausch hinweg sauber
-//! aus, und spaeter koennen Live Noten (`NoteOn` aus 0016) in dieselben Stimmen gehen. Die Wahl
-//! des Instruments je Spur oder Channel kommt mit 0016 (`ChannelSource`).
+//! aus, und Live Noten gehen in dieselben Stimmen.
+//!
+//! **Klang.** Der Plan nennt ihn je Spur (`PlanTrack::instrument`, ADR 0077), ohne Angabe gilt die
+//! Vorgabe aus `synth_table`. Er gilt ab dem naechsten Stueck, klingende Stimmen wechseln ohne
+//! Knacksen (`Synth::change_params`).
 //!
 //! **Zeit.** Je Stueck plant [`NoteBank::render`] alle Ereignisse in `[pos, pos + frames)` mit
 //! ihrem Versatz im Stueck ein, die Synths spielen sie sample genau.
@@ -28,52 +31,19 @@
 //! **Speicher.** Alles wird in [`NoteBank::new`] angelegt, `render` und die anderen Methoden
 //! allokieren nicht, sperren nicht und geben nichts frei.
 
-use crate::engine::{NOTE_RELEASE_SECONDS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
+use crate::engine::{PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
 use crate::external::{ExternalControl, ExternalNote};
 use crate::live::{LiveKind, LiveNote};
-use crate::plan::Plan;
+use crate::plan::{Plan, PlanInstrument};
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
-use rustdaw_dsp::envelope::AdsrParams;
-use rustdaw_dsp::osc::Waveform;
-use rustdaw_dsp::svf::FilterMode;
 use rustdaw_dsp::synth::{Synth, SynthParams};
-use rustdaw_dsp::voices::{StealPolicy, VoiceMode};
+use rustdaw_dsp::synth_table::synth_params;
 
 /// Stimmen je eingebautem Instrument.
 pub const NOTE_VOICES: usize = 16;
 
 /// Groesstes Stueck, das [`NoteBank::render`] auf einmal rechnet (Laenge der Zwischenpuffer).
 pub(crate) const NOTE_BLOCK: usize = 256;
-
-/// Klang des eingebauten Instruments: weich (Dreieck und Sinus), ohne Spruenge in der Welle,
-/// mittig, damit Pan und Pegel der Spur allein bestimmen, wo und wie laut es klingt.
-fn instrument_params() -> SynthParams {
-    SynthParams {
-        osc1_wave: Waveform::Triangle,
-        osc2_wave: Waveform::Sine,
-        osc2_detune_cents: 0.0,
-        osc2_semitones: 12.0,
-        osc_mix: 0.25,
-        filter_mode: FilterMode::LowPass,
-        cutoff_hz: 6000.0,
-        resonance: 0.1,
-        filter_env_amount: 0.0,
-        amp_env: AdsrParams {
-            attack: 0.003,
-            decay: 0.25,
-            sustain: 0.7,
-            release: NOTE_RELEASE_SECONDS,
-        },
-        lfo_to_pitch: 0.0,
-        lfo_to_cutoff: 0.0,
-        velocity_amount: 0.7,
-        gain: 0.25,
-        stereo_spread: 0.0,
-        voice_mode: VoiceMode::Poly,
-        steal_policy: StealPolicy::Oldest,
-        ..SynthParams::default()
-    }
-}
 
 // Jedes Instrument braucht einen Bus im Mixer.
 const _: () = assert!(PLAN_NOTE_TRACKS <= PLAN_MIX_TRACKS);
@@ -82,6 +52,12 @@ const _: () = assert!(PLAN_NOTE_TRACKS <= PLAN_MIX_TRACKS);
 pub(crate) struct NoteBank {
     /// Ein Instrument je Plan Spur, Index wie `Plan::tracks`.
     instruments: Box<[Synth<NOTE_VOICES>]>,
+    /// Der Klang ohne Angabe im Plan.
+    preset: SynthParams,
+    /// Je Instrument der Klang aus dem Plan, den es schon hat.
+    sounds: Box<[Option<PlanInstrument>]>,
+    /// Ob der Plan andere nennen kann.
+    stale: bool,
     /// Ob im laufenden Stueck Ereignisse fuer das Instrument eingeplant sind.
     pending: Box<[bool]>,
     /// Je Instrument die Tonhoehen (ein Bit je Tonhoehe 0 bis 255), deren Ein nicht mehr in die
@@ -100,22 +76,48 @@ pub(crate) struct NoteBank {
 impl NoteBank {
     /// Legt alle Instrumente an, ausserhalb des Audio Threads.
     pub(crate) fn new(sample_rate: f32) -> Self {
-        let params = instrument_params();
+        let preset = synth_params(&[]);
         let instruments = (0..PLAN_NOTE_TRACKS)
             .map(|_| {
                 let mut s = Synth::new(sample_rate);
-                s.set_params(&params);
+                s.set_params(&preset);
                 s
             })
             .collect();
         Self {
             instruments,
+            preset,
+            sounds: vec![None; PLAN_NOTE_TRACKS].into_boxed_slice(),
+            stale: false,
             pending: vec![false; PLAN_NOTE_TRACKS].into_boxed_slice(),
             dropped: vec![[0; 2]; PLAN_NOTE_TRACKS].into_boxed_slice(),
             scratch_l: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             scratch_r: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             span: 0,
             cut_seconds: PLAN_FADE_FRAMES as f32 / sample_rate,
+        }
+    }
+
+    /// Ein neuer Plan oder ein Live Wert kann den Klang einer Spur geaendert haben.
+    pub(crate) fn instruments_changed(&mut self) {
+        self.stale = true;
+    }
+
+    /// Gibt jedem Instrument den Klang, den der Plan nennt, wenn er sich geaendert hat.
+    fn take_sounds(&mut self, plan: &Plan) {
+        if !std::mem::replace(&mut self.stale, false) {
+            return;
+        }
+        let instruments = self.instruments.iter_mut().zip(self.sounds.iter_mut());
+        for (track, (synth, has)) in plan.tracks.iter().zip(instruments) {
+            if *has == track.instrument {
+                continue;
+            }
+            *has = track.instrument;
+            match &track.instrument {
+                Some(PlanInstrument::Synth(params)) => synth.change_params(params),
+                None => synth.change_params(&self.preset),
+            }
         }
     }
 
@@ -142,6 +144,7 @@ impl NoteBank {
         n: usize,
     ) {
         let n = n.min(NOTE_BLOCK);
+        self.take_sounds(plan);
         if play {
             self.schedule(plan, pos, mixer, n);
         }
