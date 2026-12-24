@@ -541,6 +541,15 @@ mod tests {
     }
 
     #[test]
+    fn name_and_description_fit_side_by_side_into_the_menu() {
+        for e in &EFFECTS {
+            let chars = e.short.chars().count() + e.long.chars().count();
+            let width = chars as f32 * 6.5 + 2.0 * crate::design::INSERT_MENU_PAD_X;
+            assert!(width <= crate::design::INSERT_MENU_W, "{}", e.short);
+        }
+    }
+
+    #[test]
     fn every_builtin_has_a_parameter_table() {
         use crate::fx_params::FxKind;
         let without: Vec<&str> = EFFECTS
