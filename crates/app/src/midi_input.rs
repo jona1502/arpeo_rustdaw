@@ -5,6 +5,9 @@
 //! [`LiveSlot`] wie das Tastaturklavier in den Live Noten Ring der Engine und meldet sie der
 //! Oberfläche für den Erfassen Ring (ADR 0044). Das Ziel setzt die Oberfläche in einen Atomic.
 //!
+//! Regler, die einem Regler der Oberfläche zugewiesen sind, gehen statt an das Instrument in die
+//! [`ControlSurface`] (ADR 0071).
+//!
 //! Der [`MidiHub`] gehört dem Oberflächen Thread: er öffnet und schließt den gewählten Port, sieht
 //! alle paar Sekunden nach, ob er noch da ist, meldet Verlust und Rückkehr als Text für die
 //! Statuszeile und verbindet bei Rückkehr neu. Der Zugriff auf das Gerät steckt hinter
@@ -18,6 +21,7 @@ use std::time::{Duration, Instant};
 use rustdaw_engine::LiveNote;
 
 use crate::bridge::{LiveSlot, push_live};
+use crate::midi_surface::ControlSurface;
 
 /// Wert von [`MidiHub::set_target`] ohne Ziel.
 pub const NO_TARGET: usize = usize::MAX;
@@ -57,7 +61,7 @@ pub enum MidiMsg {
 /// Druck auf die ganze Tastatur, siehe [`rustdaw_engine::ExternalControl`].
 const PRESSURE: u8 = 128;
 /// Das Pitch Rad.
-const PITCH: u8 = 129;
+pub const PITCH: u8 = 129;
 /// Regler, die eine Spur nicht verstellt behalten darf, mit ihrer Ruhelage: Pitch, Druck,
 /// Modulation und Haltepedal.
 const REST: [(u8, u16); 4] = [(PITCH, 8192), (PRESSURE, 0), (1, 0), (64, 0)];
@@ -150,6 +154,8 @@ pub struct MidiRouter {
     last: Option<usize>,
     /// Welche Regler aus [`REST`] dort nicht in Ruhe sind.
     turned: [bool; REST.len()],
+    /// Die zugewiesenen Regler der Oberfläche.
+    surface: Arc<ControlSurface>,
 }
 
 impl MidiRouter {
@@ -162,7 +168,15 @@ impl MidiRouter {
             played,
             last: None,
             turned: [false; REST.len()],
+            surface: Arc::default(),
         }
+    }
+
+    /// Lässt zugewiesene Regler nach `surface` gehen.
+    #[must_use]
+    pub fn with_surface(mut self, surface: Arc<ControlSurface>) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// Die Ereignisse für die Engine zu dieser Nachricht. Wechselt das Ziel, klingt zuerst die
@@ -207,11 +221,28 @@ impl MidiRouter {
             .collect()
     }
 
+    /// Der Regler `number` gehört jetzt der Oberfläche: steht er beim Instrument noch verstellt,
+    /// geht er dort in Ruhe, sonst hielte ein Pedal ewig.
+    fn hand_over(&mut self, number: u8) -> Option<LiveNote> {
+        let i = REST.iter().position(|rest| rest.0 == number)?;
+        let turned = std::mem::take(&mut self.turned[i]);
+        let track = self.last.filter(|_| turned)?;
+        Some(LiveNote::control(track, number, REST[i].1))
+    }
+
     /// Eine Nachricht aus dem Callback des Ports.
     fn handle(&mut self, bytes: &[u8]) {
         let Some(msg) = parse(bytes) else {
             return;
         };
+        if let MidiMsg::Control { number, value } = msg
+            && self.surface.offer((bytes[0] & 0x0F, number), value)
+        {
+            if let Some(note) = self.hand_over(number) {
+                push_live(&self.slot, note);
+            }
+            return;
+        }
         // Voll heißt: die Oberfläche holt nicht ab. Dann geht nur die Erfassung verloren.
         match msg {
             MidiMsg::On { pitch, velocity } => {
@@ -262,6 +293,7 @@ pub struct MidiHub {
     active: Option<Active>,
     played_tx: SyncSender<(u8, u8)>,
     played_rx: Receiver<(u8, u8)>,
+    surface: Arc<ControlSurface>,
     status: Vec<String>,
     last_check: Instant,
 }
@@ -279,9 +311,22 @@ impl MidiHub {
             active: None,
             played_tx,
             played_rx,
+            surface: Arc::default(),
             status: Vec::new(),
             last_check: Instant::now(),
         }
+    }
+
+    /// Die Plätze der zugewiesenen Regler.
+    pub fn surface(&self) -> &Arc<ControlSurface> {
+        &self.surface
+    }
+
+    /// Nimmt die Plätze eines anderen Hubs mit, vor dem Verbinden.
+    #[must_use]
+    pub fn with_surface(mut self, surface: Arc<ControlSurface>) -> Self {
+        self.surface = surface;
+        self
     }
 
     /// Die Namen der Ports ohne Adresse und ohne Doppelte, für die Auswahl.
@@ -383,11 +428,14 @@ impl MidiHub {
             }
             return;
         };
-        let router = Arc::new(Mutex::new(MidiRouter::new(
+        self.surface.restart();
+        let router = MidiRouter::new(
             Arc::clone(&self.slot),
             Arc::clone(&self.target),
             self.played_tx.clone(),
-        )));
+        )
+        .with_surface(Arc::clone(&self.surface));
+        let router = Arc::new(Mutex::new(router));
         let callback = {
             let router = Arc::clone(&router);
             Box::new(move |bytes: &[u8]| {
@@ -730,6 +778,107 @@ mod tests {
         );
         r.handle(&[0xE0, 0, 0]);
         assert!(rx.try_recv().is_err(), "kein Ton für das Erfassen");
+    }
+
+    #[test]
+    fn an_assigned_controller_leaves_the_instrument_and_rests_there() {
+        let target = Arc::new(AtomicUsize::new(1));
+        let (tx, _rx) = std::sync::mpsc::sync_channel(16);
+        let surface = Arc::new(ControlSurface::default());
+        let mut r =
+            MidiRouter::new(LiveSlot::default(), target, tx).with_surface(Arc::clone(&surface));
+        r.handle(&[0xB0, 64, 127]);
+        r.handle(&[0xB0, 1, 9]);
+        assert!(surface.take().is_empty(), "nicht zugewiesen");
+        assert_eq!(r.turned, [false, false, true, true]);
+        surface.claim(&[(0, 64)], false);
+        assert_eq!(r.hand_over(64), Some(LiveNote::control(1, 64, 0)));
+        assert_eq!(r.hand_over(64), None, "nur einmal");
+        assert_eq!(r.hand_over(7), None, "keine Ruhelage");
+        r.handle(&[0xB0, 64, 127]);
+        r.handle(&[0xB1, 64, 127]);
+        assert_eq!(surface.take(), [((0, 64), 1.0)]);
+        assert_eq!(
+            r.turned,
+            [false, false, true, true],
+            "Kanal 2 spielt weiter"
+        );
+    }
+
+    /// Ein Instrument auf Spur 0, das nur die Regler merkt, die aus dem Ring kommen.
+    struct Wheels(Arc<Mutex<Vec<(u8, u16)>>>);
+
+    impl rustdaw_engine::ExternalFx for Wheels {
+        fn token(&self) -> u64 {
+            7
+        }
+        fn latency_samples(&self) -> usize {
+            0
+        }
+        fn takes_notes(&self) -> bool {
+            true
+        }
+        fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+        fn note(&mut self, _note: rustdaw_engine::ExternalNote) {}
+        fn control(&mut self, control: rustdaw_engine::ExternalControl) {
+            self.0.lock().unwrap().push((control.number, control.value));
+        }
+        fn all_notes_off(&mut self) {}
+        fn set_param(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn set_transport(&mut self, _transport: rustdaw_engine::ExternalTransport) {}
+    }
+
+    #[test]
+    fn the_rest_position_reaches_the_instrument_through_the_ring() {
+        use rustdaw_engine::{InsertTarget, Plan, PlanTrack, TempoTable};
+        let mut plan = Plan::new(1, 48_000);
+        plan.tempo = TempoTable::constant(25.0);
+        plan.tracks = vec![PlanTrack {
+            inserts: Some(3),
+            ..PlanTrack::default()
+        }];
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let wheels = Box::new(Wheels(Arc::clone(&seen)));
+        let (mut engine, mut commands) = demo_engine(48_000.0);
+        assert!(commands.set_plan(Box::new(plan)).is_ok());
+        let target = InsertTarget::Plan(3);
+        assert!(commands.install_external(target, 0, wheels).is_ok());
+        engine.render(&mut []);
+        let mut out = vec![0.0f32; 2 * 64];
+        let slot: LiveSlot = Arc::default();
+        *slot.lock().unwrap() = engine.take_live_notes();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(16);
+        let surface = Arc::new(ControlSurface::default());
+        let mut r = MidiRouter::new(slot, Arc::new(AtomicUsize::new(0)), tx)
+            .with_surface(Arc::clone(&surface));
+        r.handle(&[0xB0, 64, 127]);
+        surface.claim(&[(0, 64)], false);
+        r.handle(&[0xB0, 64, 90]);
+        r.handle(&[0xB0, 64, 80]);
+        engine.render(&mut out);
+        assert_eq!(*seen.lock().unwrap(), [(64, 127), (64, 0)]);
+    }
+
+    #[test]
+    fn a_reconnected_port_keeps_the_assignments() {
+        let fake = Fake::with_ports(&["Keys 20:0"]);
+        let (hub, slot, _engine) = hub(&fake);
+        hub.surface().claim(&[(2, 21)], false);
+        let surface = Arc::clone(hub.surface());
+        let mut hub = MidiHub::new(Box::new(fake.clone()), slot).with_surface(surface);
+        hub.set_input(Some("Keys".into()));
+        assert!(fake.send(&[0xB2, 21, 0]));
+        assert_eq!(hub.surface().take(), [((2, 21), 0.0)]);
+        let epoch = hub.surface().epoch();
+        assert!(fake.send(&[0xB2, 21, 9]));
+        hub.set_input(None);
+        hub.set_input(Some("Keys".into()));
+        assert_ne!(hub.surface().epoch(), epoch);
+        assert!(hub.surface().take().is_empty(), "Wert des alten Eingangs");
+        assert!(fake.send(&[0xB2, 21, 127]));
+        assert_eq!(hub.surface().take(), [((2, 21), 1.0)]);
     }
 
     #[test]

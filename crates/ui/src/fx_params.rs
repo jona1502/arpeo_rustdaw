@@ -124,6 +124,14 @@ impl FxKind {
         }
     }
 
+    /// Der Effektname im Modell, die Umkehrung von [`FxKind::from_name`].
+    pub fn name(self) -> Option<&'static str> {
+        crate::song::inserts::EFFECTS
+            .iter()
+            .map(|e| e.short)
+            .find(|name| Self::from_name(name) == Some(self))
+    }
+
     /// Voller Ausschlag der Anzeige der Absenkung in dB, `None` bei Arten, die nichts absenken.
     /// Ein Test in `app` vergleicht das mit `InsertFx::reduction_db` der Engine.
     pub fn reduction_range(self) -> Option<f32> {

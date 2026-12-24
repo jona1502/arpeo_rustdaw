@@ -37,6 +37,12 @@ pub enum Unit {
     Ms,
     /// Anteil 0 bis 1, angezeigt als Prozent.
     Percent,
+    /// Cent, angezeigt als "ct" ohne Nachkommastellen.
+    Cent,
+    /// Halbtöne mit Vorzeichen, angezeigt als "HT".
+    Semitones,
+    /// Ganze Stufen mit Vorzeichen ohne Einheit.
+    Steps,
 }
 
 /// Wegstrecke in Pixeln für den ganzen Bereich beim Ziehen.
@@ -125,6 +131,18 @@ impl KnobSpec {
         self.clamp(value)
     }
 
+    /// Anfang und Ende des farbigen Bogens als Anteile. Halbtöne und Stufen um die Null beginnen an
+    /// ihr, alles andere am Anschlag.
+    pub fn arc(&self, value: f32) -> (f32, f32) {
+        let around_zero = self.min < 0.0 && self.max > 0.0;
+        let start = match self.unit {
+            Unit::Semitones | Unit::Steps if around_zero => self.to_frac(0.0),
+            _ => 0.0,
+        };
+        let at = self.to_frac(value);
+        (start.min(at), start.max(at))
+    }
+
     /// Text zum Wert mit Einheit, etwa "1,5 kHz", "-3,0 dB", "250 ms", "35 %".
     pub fn format(&self, value: f32) -> String {
         let v = self.clamp(value);
@@ -136,6 +154,9 @@ impl KnobSpec {
                 let r = (v * 10.0).round() / 10.0;
                 if r == 0.0 {
                     "0,0 dB".to_string()
+                } else if self.min >= 0.0 {
+                    // Ein Betrag, etwa eine Absenkung, hat kein Vorzeichen.
+                    format!("{} dB", comma(&format!("{r:.1}")))
                 } else {
                     format!("{} dB", comma(&format!("{r:+.1}")))
                 }
@@ -144,6 +165,9 @@ impl KnobSpec {
             Unit::Ms if v >= 100.0 => format!("{} ms", decimal(v, 0, false)),
             Unit::Ms => format!("{} ms", decimal(v, 1, true)),
             Unit::Percent => format!("{} %", decimal(v * 100.0, 0, false)),
+            Unit::Cent => format!("{} ct", decimal(v.round() + 0.0, 0, false)),
+            Unit::Semitones => format!("{} HT", signed((v * 10.0).round() / 10.0)),
+            Unit::Steps => signed(v.round()),
             Unit::None if v.abs() >= 10.0 => decimal(v, 1, false),
             Unit::None => decimal(v, 2, false),
         }
@@ -158,6 +182,13 @@ fn decimal(v: f32, places: usize, trim: bool) -> String {
     } else {
         text
     }
+}
+
+/// Zahl mit Vorzeichen außer bei 0, eine Nachkommastelle nur, wenn sie nicht 0 ist.
+fn signed(v: f32) -> String {
+    let sign = if v > 0.0 { "+" } else { "" };
+    // Die Addition macht aus -0 eine 0.
+    format!("{sign}{}", decimal(v + 0.0, 1, true))
 }
 
 /// Ersetzt den Dezimalpunkt durch ein Komma.
@@ -287,7 +318,23 @@ impl KnobState {
 }
 
 /// Durchmesser des Reglers in Pixeln.
-const KNOB_SIZE: f32 = 38.0;
+pub const KNOB_SIZE: f32 = 38.0;
+/// Durchmesser eines Hauptreglers in Pixeln, siehe [`Knob::dress`].
+pub const KNOB_LARGE: f32 = 54.0;
+/// Durchmesser der wenigen Regler einer einfachen Ansicht in Pixeln.
+pub const KNOB_STAR: f32 = 88.0;
+/// Zeilenhöhe von Wert und Name und der Abstand darüber.
+const VALUE_H: f32 = 17.0;
+const LABEL_H: f32 = 15.0;
+const TEXT_GAP: f32 = 2.0;
+/// Höhe von Wert und Name unter der Scheibe.
+pub const KNOB_TEXT_H: f32 = VALUE_H + LABEL_H + 2.0 * TEXT_GAP;
+/// Höhe eines Reglers samt Wert und Name.
+pub const KNOB_H: f32 = KNOB_SIZE + KNOB_TEXT_H;
+/// Höhe eines Hauptreglers samt Wert und Name.
+pub const KNOB_LARGE_H: f32 = KNOB_LARGE + KNOB_TEXT_H;
+/// Höhe eines Reglers der einfachen Ansicht samt Wert und Name.
+pub const KNOB_STAR_H: f32 = KNOB_STAR + KNOB_TEXT_H;
 /// Breite eines Reglers samt Beschriftung in Pixeln.
 pub const KNOB_W: f32 = 64.0;
 /// Strichstärke der Bögen in Pixeln.
@@ -314,6 +361,10 @@ pub struct Knob {
     state: KnobState,
     label: SharedString,
     theme: Theme,
+    /// Durchmesser in Pixeln.
+    face: f32,
+    /// Höhe samt Wert und Name in Pixeln.
+    height: f32,
 }
 
 impl Knob {
@@ -323,7 +374,24 @@ impl Knob {
             state: KnobState::new(spec),
             label: label.into(),
             theme,
+            face: KNOB_SIZE,
+            height: KNOB_H,
         }
+    }
+
+    /// Ändert Größe und Beschriftung. Ist `height` größer als nötig, steht die Scheibe in der Mitte
+    /// ihres Platzes. So liegen neben einem Hauptregler alle Scheiben und alle Namen auf einer Linie.
+    pub fn dress(
+        &mut self,
+        face: f32,
+        height: f32,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.face = face;
+        self.height = height.max(face + KNOB_TEXT_H);
+        self.label = label.into();
+        cx.notify();
     }
 
     /// Der aktuelle Wert.
@@ -406,21 +474,22 @@ fn on_circle(center: Point<gpui::Pixels>, radius: f32, deg: f32) -> Point<gpui::
     )
 }
 
-/// Zeichnet einen Bogen vom Anteil 0 bis `frac` der Bahn (`frac` über 0).
+/// Zeichnet einen Bogen zwischen zwei Anteilen der Bahn, nichts, wenn sie gleich sind.
 fn paint_arc(
     window: &mut Window,
     center: Point<gpui::Pixels>,
     radius: f32,
-    frac: f32,
+    (from, to): (f32, f32),
     color: Hsla,
 ) {
+    let frac = to - from;
     if frac <= 0.0 {
         return;
     }
     let steps = ((ARC_SWEEP_DEG * frac / 6.0).ceil() as usize).max(2);
     let mut path = gpui::PathBuilder::stroke(px(ARC_WIDTH));
     for i in 0..=steps {
-        let deg = ARC_START_DEG + ARC_SWEEP_DEG * frac * (i as f32 / steps as f32);
+        let deg = ARC_START_DEG + ARC_SWEEP_DEG * (from + frac * (i as f32 / steps as f32));
         let p = on_circle(center, radius, deg);
         if i == 0 {
             path.move_to(p);
@@ -437,19 +506,20 @@ impl Render for Knob {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let frac = self.state.frac();
+        let arc = self.state.spec().arc(self.state.value());
         let dragging = self.state.is_dragging();
         let entity = cx.entity();
         let track = Hsla::from(t.meter_bg);
         let accent = Hsla::from(t.accent);
         let pointer = Hsla::from(t.text);
-        let radius = (KNOB_SIZE - ARC_WIDTH) / 2.0;
-        let face = div().relative().flex_none().size(px(KNOB_SIZE)).child(
+        let radius = (self.face - ARC_WIDTH) / 2.0;
+        let face = div().relative().flex_none().size(px(self.face)).child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
                     let center = bounds.center();
-                    paint_arc(window, center, radius, 1.0, track);
-                    paint_arc(window, center, radius, frac, accent);
+                    paint_arc(window, center, radius, (0.0, 1.0), track);
+                    paint_arc(window, center, radius, arc, accent);
                     // Zeiger vom Rand des inneren Kreises nach außen.
                     let deg = ARC_START_DEG + ARC_SWEEP_DEG * frac;
                     let mut line = gpui::PathBuilder::stroke(px(2.0));
@@ -485,8 +555,10 @@ impl Render for Knob {
             .flex_col()
             .flex_none()
             .items_center()
-            .gap(px(2.0))
-            .w(px(KNOB_W))
+            .gap(px(TEXT_GAP))
+            .h(px(self.height))
+            .min_w(px(KNOB_W))
+            .whitespace_nowrap()
             .cursor_ns_resize()
             .on_mouse_down(
                 MouseButton::Left,
@@ -495,9 +567,10 @@ impl Render for Knob {
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                 this.on_scroll(event.delta, event.modifiers.shift, cx);
             }))
-            .child(face)
+            .child(div().flex().flex_1().items_center().child(face))
             .child(
                 div()
+                    .line_height(px(VALUE_H))
                     .text_size(px(FONT_CHIP))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Hsla::from(t.text))
@@ -505,6 +578,7 @@ impl Render for Knob {
             )
             .child(
                 div()
+                    .line_height(px(LABEL_H))
                     .text_size(px(FONT_SMALL))
                     .text_color(Hsla::from(t.text_muted))
                     .child(self.label.clone()),
@@ -523,6 +597,42 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3 * (1.0 + b.abs())
+    }
+
+    #[test]
+    fn cents_and_semitones_show_whole_steps_without_decimals() {
+        let ct = KnobSpec::new(-100.0, 100.0, 0.0, Mapping::Linear, Unit::Cent);
+        assert_eq!(ct.format(8.0), "8 ct");
+        assert_eq!(ct.format(-0.3), "0 ct");
+        let ht = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Semitones);
+        assert_eq!(ht.format(-3.0), "-3 HT");
+        assert_eq!(ht.format(1.52), "+1,5 HT");
+        assert_eq!(ht.format(-0.01), "0 HT");
+        let steps = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Steps);
+        assert_eq!(
+            [2.0, 0.3, -0.3, -5.0].map(|v| steps.format(v)),
+            ["+2", "0", "0", "-5"]
+        );
+    }
+
+    #[test]
+    fn an_amount_in_decibel_has_no_sign() {
+        let amount = KnobSpec::new(0.0, 40.0, 14.0, Mapping::Linear, Unit::Db);
+        assert_eq!(amount.format(14.0), "14,0 dB");
+        assert_eq!(DB.format(14.0), "+14,0 dB");
+    }
+
+    #[test]
+    fn a_knob_around_zero_draws_from_the_middle() {
+        let arc = |unit, value| {
+            let spec = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, unit);
+            spec.arc(value)
+        };
+        assert_eq!(arc(Unit::Steps, 6.0), (0.5, 0.75));
+        assert_eq!(arc(Unit::Semitones, -6.0), (0.25, 0.5));
+        assert_eq!(arc(Unit::Steps, 0.0), (0.5, 0.5));
+        assert_eq!(arc(Unit::Db, 6.0), (0.0, 0.75));
+        assert_eq!(PCT.arc(0.4), (0.0, PCT.to_frac(0.4)));
     }
 
     #[test]

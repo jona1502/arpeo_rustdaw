@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod diskstream;
 mod flac;
+mod midifile;
 mod streampool;
 mod streamresample;
 mod symstream;
@@ -12,6 +13,11 @@ mod write;
 
 pub use diskstream::{DiskStream, StreamReader, read_span, read_span_resampled};
 pub use flac::{FlacDepth, write_flac};
+pub use midifile::{
+    MAX_MIDI_BYTES, MAX_MIDI_CHANGES, MAX_MIDI_NOTES, MAX_MIDI_QUARTERS, MAX_MIDI_TRACKS,
+    MidiError, MidiFile, MidiNote, MidiSkipped, MidiTempo, MidiTimeSig, MidiTrack, default_channel,
+    encode_midi, parse_midi, read_midi, write_midi,
+};
 pub use streamresample::resampled_frames;
 pub use write::{WavFormat, WriteError, WriteOptions, write_wav, write_wav_with};
 

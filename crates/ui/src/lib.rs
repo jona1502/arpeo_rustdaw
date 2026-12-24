@@ -21,6 +21,8 @@ pub mod eq_curve;
 pub mod eq_view;
 pub mod export_dialog;
 pub mod focus_guard;
+pub mod fx_chains;
+pub mod fx_look;
 pub mod fx_params;
 pub mod fx_presets;
 pub mod fx_values;
@@ -37,6 +39,7 @@ pub mod master_loudness;
 pub mod meter;
 pub mod metering;
 pub mod metering_view;
+pub mod midi_learn;
 pub mod mixer;
 pub mod mock;
 pub mod monitor;
@@ -64,6 +67,7 @@ pub mod theme;
 pub mod timeline;
 pub mod transients;
 pub mod transport;
+pub mod tune;
 pub mod widgets;
 
 use std::rc::Rc;
@@ -245,9 +249,11 @@ pub fn run_with_detector(
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
+            midi: Arc::new(song::midi_files::NoMidiFiles),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
             effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
+            chains: Arc::new(fx_presets::MemoryStore::default()),
         },
     );
 }
@@ -287,6 +293,8 @@ pub struct Ports {
     pub freezer: Arc<dyn song::freeze::TrackFreezer>,
     /// Exportiert den Song (ADR 0054).
     pub exporter: Arc<dyn song::export::Exporter>,
+    /// Liest und schreibt MIDI Dateien (ADR 0069).
+    pub midi: Arc<dyn song::midi_files::MidiFiles>,
     /// Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen (siehe
     /// [`plugin_settings::PluginPort`]).
     pub plugins: Rc<dyn plugin_settings::PluginPort>,
@@ -294,6 +302,8 @@ pub struct Ports {
     pub plugin_instances: Rc<dyn plugin_instances::PluginInstances>,
     /// Ablage der eigenen Presets der eingebauten Effekte (ADR 0068).
     pub effect_presets: Arc<dyn fx_presets::EffectPresets>,
+    /// Eigene Effektketten.
+    pub chains: Arc<dyn fx_presets::PresetStore<fx_chains::Chain>>,
 }
 
 impl Default for Ports {
@@ -316,9 +326,11 @@ impl Default for Ports {
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
+            midi: Arc::new(song::midi_files::NoMidiFiles),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
             effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
+            chains: Arc::new(fx_presets::MemoryStore::default()),
         }
     }
 }
@@ -346,9 +358,11 @@ pub fn run_with_ports(
         stretcher,
         freezer,
         exporter,
+        midi,
         plugins,
         plugin_instances,
         effect_presets,
+        chains,
         store,
     } = ports;
     application()
@@ -390,9 +404,11 @@ pub fn run_with_ports(
                         shell.set_clip_stretcher(stretcher, cx);
                         shell.set_track_freezer(freezer, cx);
                         shell.set_exporter(exporter);
+                        shell.set_midi_files(midi, cx);
                         shell.set_plugin_instances(plugin_instances);
                         shell.set_plugin_port(plugins);
                         shell.set_effect_presets(effect_presets);
+                        shell.set_chain_store(chains);
                         shell.set_project_store(store);
                         shell
                     });

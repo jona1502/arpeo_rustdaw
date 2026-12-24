@@ -8,7 +8,7 @@
 //! `auto_bpm`, `warp_import` (Loops beim Import ans Projekt Tempo anpassen) und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
 //! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer und `audio_log`
-//! (Minuten des Audio Loggers, `0` oder leer ist aus).
+//! (Minuten des Audio Loggers, `0` oder leer ist aus) und `advanced_effects` (`on`, `off`) für alle Regler in Effektfenstern.
 //! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
 //! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
@@ -148,6 +148,8 @@ pub struct UiConf {
     pub overview_strip: Option<bool>,
     /// Minuten des Audio Loggers (`audio_log=5`), `None` und 0 heißen aus.
     pub audio_log: Option<u32>,
+    /// Effektfenster zeigen alle Regler (`advanced_effects=on` oder `off`), `None` heißt nein.
+    pub advanced_effects: Option<bool>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -225,6 +227,11 @@ pub fn parse(text: &str) -> Loaded {
             "mixer_inspector" => {
                 parse_switch(&mut loaded, line_no, key, value, |c| {
                     &mut c.mixer_inspector
+                });
+            }
+            "advanced_effects" => {
+                parse_switch(&mut loaded, line_no, key, value, |c| {
+                    &mut c.advanced_effects
                 });
             }
             "overview_strip" => {
@@ -385,6 +392,9 @@ pub fn render(conf: &UiConf) -> String {
     }
     if let Some(on) = conf.mixer_inspector {
         text.push_str(&format!("mixer_inspector={}\n", switch(on)));
+    }
+    if let Some(on) = conf.advanced_effects {
+        text.push_str(&format!("advanced_effects={}\n", switch(on)));
     }
     if let Some(db) = conf.click_db {
         text.push_str(&format!("click_db={db}\n"));
@@ -669,6 +679,14 @@ mod file_prefs {
             self.update(|conf| conf.overview_strip = Some(on));
         }
 
+        fn advanced_effects(&self) -> bool {
+            self.conf.borrow().advanced_effects.unwrap_or(false)
+        }
+
+        fn set_advanced_effects(&self, on: bool) {
+            self.update(|conf| conf.advanced_effects = Some(on));
+        }
+
         fn audio_log_minutes(&self) -> u32 {
             self.conf.borrow().audio_log.unwrap_or(0)
         }
@@ -814,6 +832,16 @@ mod file_prefs {
             assert!(!again.auto_bpm());
             again.set_mixer_inspector(true);
             assert!(FilePreferences::open(Some(path)).mixer_inspector());
+        }
+
+        #[test]
+        fn the_view_of_the_effect_windows_persists_across_a_restart() {
+            let dir = TempDir::new("prefs-effects");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert!(!prefs.advanced_effects());
+            prefs.set_advanced_effects(true);
+            assert!(FilePreferences::open(Some(path)).advanced_effects());
         }
 
         #[test]
@@ -1054,6 +1082,19 @@ mod tests {
         );
         assert_eq!(parse("mixer_inspector=\n").conf.mixer_inspector, None);
         assert_eq!(parse("mixer_inspector=halb\n").warnings.len(), 1);
+    }
+
+    #[test]
+    fn the_view_of_the_effect_windows_round_trips() {
+        for on in [true, false] {
+            let conf = UiConf {
+                advanced_effects: Some(on),
+                ..UiConf::default()
+            };
+            let loaded = parse(&render(&conf));
+            assert_eq!((loaded.conf, loaded.warnings.len()), (conf, 0));
+        }
+        assert_eq!(parse("advanced_effects=halb\n").warnings.len(), 1);
     }
 
     #[test]
