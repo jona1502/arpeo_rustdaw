@@ -1,7 +1,7 @@
 //! MIDI Eingang: ein Keyboard spielt das Instrument der Ziel Spur (ADR 0045).
 //!
 //! `midir` ruft seinen Callback in einem eigenen Thread, der Audio Thread kommt nicht vor. Der
-//! Callback liest nur Note Ein und Aus (und "alle Noten aus"), legt sie über denselben
+//! Callback liest Noten, "alle Noten aus" und die Regler der Tastatur, legt sie über denselben
 //! [`LiveSlot`] wie das Tastaturklavier in den Live Noten Ring der Engine und meldet sie der
 //! Oberfläche für den Erfassen Ring (ADR 0044). Das Ziel setzt die Oberfläche in einen Atomic.
 //!
@@ -45,13 +45,34 @@ pub enum MidiMsg {
     },
     /// Controller 123 oder 120: alle Stimmen enden.
     AllOff,
+    /// Ein Regler der Tastatur.
+    Control {
+        /// MIDI Controller 0 bis 119 und 121, `PRESSURE` oder `PITCH`.
+        number: u8,
+        /// 0 bis 127, beim Pitch Rad 0 bis 16383.
+        value: u16,
+    },
 }
 
-/// Liest eine MIDI Nachricht. Alles außer Note Ein und Aus und "alle Noten aus" ist `None`,
-/// ebenso kaputte oder abgeschnittene Nachrichten.
+/// Druck auf die ganze Tastatur, siehe [`rustdaw_engine::ExternalControl`].
+const PRESSURE: u8 = 128;
+/// Das Pitch Rad.
+const PITCH: u8 = 129;
+/// Regler, die eine Spur nicht verstellt behalten darf, mit ihrer Ruhelage: Pitch, Druck,
+/// Modulation und Haltepedal.
+const REST: [(u8, u16); 4] = [(PITCH, 8192), (PRESSURE, 0), (1, 0), (64, 0)];
+
+/// Liest eine MIDI Nachricht. Alles außer Noten, "alle Noten aus", Reglern, Pitch Rad und Druck
+/// ist `None`, ebenso kaputte oder abgeschnittene Nachrichten.
 pub fn parse(bytes: &[u8]) -> Option<MidiMsg> {
     let (&status, data) = bytes.split_first()?;
     let (a, b) = match data {
+        [a] if status & 0xF0 == 0xD0 && *a < 0x80 => {
+            return Some(MidiMsg::Control {
+                number: PRESSURE,
+                value: u16::from(*a),
+            });
+        }
         [a, b] if *a < 0x80 && *b < 0x80 => (*a, *b),
         _ => return None,
     };
@@ -62,6 +83,15 @@ pub fn parse(bytes: &[u8]) -> Option<MidiMsg> {
         }),
         0x90 | 0x80 => Some(MidiMsg::Off { pitch: a }),
         0xB0 if a == 123 || a == 120 => Some(MidiMsg::AllOff),
+        // Darüber stehen Betriebsarten, keine Regler. 121 stellt alle Regler zurück.
+        0xB0 if a <= 121 => Some(MidiMsg::Control {
+            number: a,
+            value: u16::from(b),
+        }),
+        0xE0 => Some(MidiMsg::Control {
+            number: PITCH,
+            value: u16::from(b) << 7 | u16::from(a),
+        }),
         _ => None,
     }
 }
@@ -118,6 +148,8 @@ pub struct MidiRouter {
     played: SyncSender<(u8, u8)>,
     /// Die Spur, die zuletzt Noten bekam.
     last: Option<usize>,
+    /// Welche Regler aus [`REST`] dort nicht in Ruhe sind.
+    turned: [bool; REST.len()],
 }
 
 impl MidiRouter {
@@ -129,6 +161,7 @@ impl MidiRouter {
             target,
             played,
             last: None,
+            turned: [false; REST.len()],
         }
     }
 
@@ -149,16 +182,28 @@ impl MidiRouter {
             MidiMsg::On { pitch, velocity } => LiveNote::on(track, pitch, velocity),
             MidiMsg::Off { pitch } => LiveNote::off(track, pitch),
             MidiMsg::AllOff => LiveNote::all_off(track),
+            MidiMsg::Control { number, value } => {
+                for (turned, rest) in self.turned.iter_mut().zip(REST) {
+                    if rest.0 == number {
+                        *turned = rest.1 != value;
+                    }
+                }
+                LiveNote::control(track, number, value)
+            }
         });
         out
     }
 
-    /// Das Ausklingen der zuletzt gespielten Spur, einmal (Port weg, Eingang aus).
+    /// Das Ausklingen der zuletzt gespielten Spur, einmal (Port weg, Eingang aus). Verstellte
+    /// Räder und Pedale gehen dort in Ruhe, sonst bliebe die Spur verstimmt.
     pub fn release(&mut self) -> Vec<LiveNote> {
-        self.last
-            .take()
-            .map(LiveNote::all_off)
-            .into_iter()
+        let turned = std::mem::take(&mut self.turned);
+        let Some(track) = self.last.take() else {
+            return Vec::new();
+        };
+        let rest = REST.iter().zip(turned).filter(|(_, turned)| *turned);
+        std::iter::once(LiveNote::all_off(track))
+            .chain(rest.map(|(&(number, value), _)| LiveNote::control(track, number, value)))
             .collect()
     }
 
@@ -175,7 +220,7 @@ impl MidiRouter {
             MidiMsg::Off { pitch } => {
                 let _ = self.played.try_send((pitch, 0));
             }
-            MidiMsg::AllOff => {}
+            MidiMsg::AllOff | MidiMsg::Control { .. } => {}
         }
         for note in self.route(msg) {
             push_live(&self.slot, note);
@@ -566,8 +611,16 @@ mod tests {
     #[test]
     fn everything_else_is_dropped() {
         assert_eq!(parse(&[]), None);
-        assert_eq!(parse(&[0xB0, 64, 127]), None, "Sustain");
-        assert_eq!(parse(&[0xE0, 0, 64]), None, "Pitch Bend");
+        let control = |number, value| Some(MidiMsg::Control { number, value });
+        assert_eq!(parse(&[0xB0, 64, 127]), control(64, 127), "Sustain");
+        assert_eq!(parse(&[0xB3, 1, 5]), control(1, 5), "Modulation");
+        assert_eq!(parse(&[0xE0, 0, 64]), control(129, 8192), "Pitch Rad");
+        assert_eq!(parse(&[0xE0, 127, 127]), control(129, 16383));
+        assert_eq!(parse(&[0xD0, 9]), control(128, 9), "Druck");
+        assert_eq!(parse(&[0xD0, 9, 9]), None);
+        assert_eq!(parse(&[0xE0, 0]), None);
+        assert_eq!(parse(&[0xB0, 126, 0]), None, "Betriebsarten");
+        assert_eq!(parse(&[0xC0, 1]), None, "Programmwechsel");
         assert_eq!(parse(&[0xF8]), None, "Takt");
         assert_eq!(parse(&[0x90, 60]), None, "abgeschnitten");
         assert_eq!(parse(&[0x90, 200, 100]), None, "Datenbyte mit Statusbit");
@@ -646,6 +699,37 @@ mod tests {
         assert_eq!(r.release(), [LiveNote::all_off(3)]);
         assert!(r.release().is_empty());
         assert_eq!(moved[1].kind, LiveKind::On);
+    }
+
+    #[test]
+    fn a_track_left_with_a_turned_wheel_gets_it_back_to_rest() {
+        let target = Arc::new(AtomicUsize::new(1));
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        let mut r = MidiRouter::new(LiveSlot::default(), Arc::clone(&target), tx);
+        let turn = |number, value| MidiMsg::Control { number, value };
+        assert_eq!(r.route(turn(129, 0)), [LiveNote::control(1, 129, 0)]);
+        r.route(turn(1, 90));
+        r.route(turn(128, 50));
+        r.route(turn(64, 127));
+        r.route(turn(64, 0));
+        r.route(turn(7, 100)); // Lautstärke hat keine Ruhelage
+        target.store(2, Ordering::Relaxed);
+        assert_eq!(
+            r.route(turn(1, 91)),
+            [
+                LiveNote::all_off(1),
+                LiveNote::control(1, 129, 8192),
+                LiveNote::control(1, 128, 0),
+                LiveNote::control(1, 1, 0),
+                LiveNote::control(2, 1, 91),
+            ]
+        );
+        assert_eq!(
+            r.release(),
+            [LiveNote::all_off(2), LiveNote::control(2, 1, 0)]
+        );
+        r.handle(&[0xE0, 0, 0]);
+        assert!(rx.try_recv().is_err(), "kein Ton für das Erfassen");
     }
 
     #[test]

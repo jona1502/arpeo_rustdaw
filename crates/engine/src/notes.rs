@@ -29,7 +29,7 @@
 //! allokieren nicht, sperren nicht und geben nichts frei.
 
 use crate::engine::{NOTE_RELEASE_SECONDS, PLAN_FADE_FRAMES, PLAN_NOTE_TRACKS};
-use crate::external::ExternalNote;
+use crate::external::{ExternalControl, ExternalNote};
 use crate::live::{LiveKind, LiveNote};
 use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
@@ -204,6 +204,10 @@ impl NoteBank {
                 self.apply(plan, mixer, e.track, true, e.pitch, velocity, 0);
             }
             LiveKind::Off => self.apply(plan, mixer, e.track, false, e.pitch, 0.0, 0),
+            LiveKind::Control { number, value } => {
+                let control = ExternalControl { number, value };
+                mixer.external_control(plan, e.track, control);
+            }
             LiveKind::AllOff => {
                 mixer.external_track_off(plan, e.track);
                 if let (Some(s), Some(dropped)) = (

@@ -699,11 +699,11 @@ struct Lv2Processor {
 }
 
 impl Lv2Processor {
-    fn midi(&mut self, time: u32, data: [u8; 3]) {
+    fn midi<const N: usize>(&mut self, time: u32, data: [u8; N]) {
         for (seq, port) in self.atoms_in.iter_mut().zip(&self.layout.atom_inputs) {
             if port.midi {
                 // Eine volle Folge verwirft das Ereignis, sie fasst Tausende.
-                let _ = seq.push_midi_event::<3>(i64::from(time), self.urids.midi, &data);
+                let _ = seq.push_midi_event::<N>(i64::from(time), self.urids.midi, &data);
             }
         }
     }
@@ -773,6 +773,13 @@ impl Processor for Lv2Processor {
             [0x80, key, 0]
         };
         self.midi(time, data);
+    }
+
+    fn control(&mut self, control: PackedControl, time: u32) {
+        match control.midi() {
+            ([status, value, _], 2) => self.midi(time, [status, value]),
+            (data, _) => self.midi(time, data),
+        }
     }
 
     fn panic(&mut self) {

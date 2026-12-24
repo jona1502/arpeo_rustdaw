@@ -49,8 +49,8 @@ use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Sta
 use crate::host_callbacks::{Signals, Watches};
 use crate::info::PluginFormat;
 use crate::shm::{
-    NOTE_RING, PARAM_RING, PackedNote, RESULT_BAD_BLOCK, RESULT_OK, RESULT_PLUGIN_ERROR,
-    SharedBlock, now_ns, unpack_param,
+    NOTE_RING, PARAM_RING, PackedControl, PackedEvent, PackedNote, RESULT_BAD_BLOCK, RESULT_OK,
+    RESULT_PLUGIN_ERROR, SharedBlock, now_ns, unpack_param,
 };
 use crate::x11::{HostWindow, WindowEvent};
 
@@ -495,6 +495,9 @@ trait Processor: Send + 'static {
     /// Eine Note auf dem Frame `time` des Blocks. Die Zeiten fallen nie.
     fn note(&mut self, note: PackedNote, time: u32);
 
+    /// Ein Regler der Tastatur ab dem Frame `time`, in einer Reihe mit den Noten.
+    fn control(&mut self, control: PackedControl, time: u32);
+
     /// Alle Noten loslassen.
     fn panic(&mut self);
 
@@ -893,12 +896,13 @@ impl AudioLoop {
         header.param_read.store(write, Ordering::Release);
     }
 
-    /// Holt die Noten aus dem Ring. Ihre Zeiten dürfen nicht fallen, das verlangt CLAP.
+    /// Holt Noten und Regler der Tastatur aus dem Ring. Ihre Zeiten dürfen nicht fallen, das verlangt CLAP.
     fn take_notes(&self, processor: &mut impl Processor, panic: &mut u32, frames: u32) {
         let header = self.shm.header();
         let wanted = header.note_panic.load(Ordering::Acquire);
         let write = header.note_write.load(Ordering::Acquire);
         let mut read = header.note_read.load(Ordering::Relaxed);
+        let event = |at| PackedEvent::unpack(self.shm.note(at).load(Ordering::Relaxed));
         if wanted != *panic {
             *panic = wanted;
             // Noten von vor dem Loslassen klängen sonst danach weiter.
@@ -906,18 +910,31 @@ impl AudioLoop {
                 .note_panic_at
                 .load(Ordering::Relaxed)
                 .wrapping_sub(read);
-            if skip <= write.wrapping_sub(read) {
-                read = read.wrapping_add(skip);
-            }
+            let skip = if skip <= write.wrapping_sub(read) {
+                skip.min(NOTE_RING as u32)
+            } else {
+                0
+            };
             processor.panic();
+            for i in 0..skip {
+                // Ein Rad in der Mitte meldet sich nicht noch einmal.
+                if let Some(PackedEvent::Control(control)) = event(read.wrapping_add(i)) {
+                    processor.control(control, 0);
+                }
+            }
+            read = read.wrapping_add(skip);
         }
         let count = write.wrapping_sub(read).min(NOTE_RING as u32);
         let mut time = 0;
         for i in 0..count {
-            let word = self.shm.note(read.wrapping_add(i)).load(Ordering::Relaxed);
-            let note = PackedNote::unpack(word);
-            time = note.offset.min(frames - 1).max(time);
-            processor.note(note, time);
+            let Some(event) = event(read.wrapping_add(i)) else {
+                continue;
+            };
+            time = event.offset().min(frames - 1).max(time);
+            match event {
+                PackedEvent::Note(note) => processor.note(note, time),
+                PackedEvent::Control(control) => processor.control(control, time),
+            }
         }
         header.note_read.store(write, Ordering::Release);
     }

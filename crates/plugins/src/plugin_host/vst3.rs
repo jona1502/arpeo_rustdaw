@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::mem::zeroed;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::{AtomicPtr, AtomicU32};
 
 use ::vst3::Steinberg::Vst::{
     AudioBusBuffers, BusDirection, BusDirections_, BusInfo, BusTypes_, ControllerNumbers_, Event,
@@ -54,6 +54,8 @@ struct Vst3 {
     params: Arc<Params>,
     /// Parameter, die nur MIDI Regler entgegennehmen, nach Kennung sortiert.
     midi: Vec<u32>,
+    /// Welcher Parameter an welchem Regler der Tastatur hängt.
+    wheels: Arc<Wheels>,
     ports: Ports,
     notes: bool,
     has_view: bool,
@@ -103,6 +105,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         mailbox: OnceLock::new(),
         reread: AtomicBool::new(false),
         reactivate: AtomicBool::new(false),
+        remap: AtomicBool::new(false),
     });
     let host: *mut FUnknown = lent(&context);
     // SAFETY: Vertrag von `start`. Alle Zeiger, die das Plugin bekommt, gehören Objekten, die bis
@@ -140,6 +143,8 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         let _ = handler.params.set(params.clone());
 
         let midi = midi_params(&controller);
+        let wheels = Arc::new(Wheels::default());
+        wheels.read(&controller);
 
         let ports = read_ports(&component, &audio_side)?;
         let single = SymbolicSampleSizes_::kSample32 as i32;
@@ -161,6 +166,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             handler,
             params,
             midi,
+            wheels,
             ports,
             notes,
             has_view: false,
@@ -230,6 +236,36 @@ unsafe fn param_infos(controller: &ComPtr<IEditController>) -> Vec<ParameterInfo
             (controller.getParameterInfo(index, &mut info) == kResultOk).then_some(info)
         };
         (0..count).filter_map(read).collect()
+    }
+}
+
+/// Die Parameter hinter den Reglern der Tastatur auf Kanal 1. Der Audio Thread liest sie, während
+/// der Haupt Thread sie neu füllt.
+struct Wheels([AtomicU32; ControllerNumbers_::kCountCtrlNumber as usize]);
+
+/// Kein Parameter. Kennungen mit dem obersten Bit gehören nach VST3 dem Host.
+const NO_PARAM: u32 = u32::MAX;
+
+impl Default for Wheels {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU32::new(NO_PARAM)))
+    }
+}
+
+impl Wheels {
+    /// # Safety
+    ///
+    /// Wie [`param_infos`].
+    unsafe fn read(&self, controller: &ComPtr<IEditController>) {
+        let mapping = controller.cast::<IMidiMapping>();
+        for (number, slot) in (0..).zip(&self.0) {
+            let mut id = 0;
+            let found = mapping.as_ref().is_some_and(|m| {
+                // SAFETY: Vertrag der Funktion.
+                unsafe { m.getMidiControllerAssignment(0, 0, number, &mut id) == kResultOk }
+            });
+            slot.store(if found { id } else { NO_PARAM }, Ordering::Relaxed);
+        }
     }
 }
 
@@ -605,6 +641,10 @@ impl Instance for Vst3 {
         if self.handler.reread.swap(false, Ordering::AcqRel) {
             self.reread();
         }
+        if self.handler.remap.swap(false, Ordering::AcqRel) {
+            // SAFETY: Haupt Thread, die Bedienung lebt.
+            unsafe { self.wheels.read(&self.controller) };
+        }
         if !self.handler.reactivate.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -732,6 +772,7 @@ type Bus = Vec<AtomicPtr<f32>>;
 struct Vst3Processor {
     audio_side: ComPtr<IAudioProcessor>,
     params: Arc<Params>,
+    wheels: Arc<Wheels>,
     ins: Vec<Bus>,
     outs: Vec<Bus>,
     in_buses: Vec<AudioBusBuffers>,
@@ -761,6 +802,7 @@ impl Vst3Processor {
         Self {
             audio_side: plugin.audio_side.clone(),
             params: plugin.params.clone(),
+            wheels: plugin.wheels.clone(),
             ins: pointers(&plugin.ports.inputs),
             outs: pointers(&plugin.ports.outputs),
             in_buses: vec![bus; plugin.ports.inputs.len()],
@@ -901,6 +943,17 @@ impl Processor for Vst3Processor {
             noteId: i32::from(key),
         };
         self.events.put(event);
+    }
+
+    fn control(&mut self, control: PackedControl, _time: u32) {
+        let id = self.wheels.0.get(usize::from(control.number));
+        let id = id.map_or(NO_PARAM, |id| id.load(Ordering::Relaxed));
+        if let Some(param) = self.params.get(id) {
+            // Je Block zählt der letzte Wert, ein Block hat höchstens 256 Frames.
+            let value = control.normalized();
+            self.changes.put(id, value);
+            self.params.processed(param, value);
+        }
     }
 
     fn panic(&mut self) {

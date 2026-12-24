@@ -41,6 +41,16 @@ pub struct ExternalNote {
     pub on: bool,
 }
 
+/// Ein Regler der Tastatur fuer eine Instanz: Rad, Pedal oder Druck. Er wirkt am Anfang des naechsten
+/// Stuecks, in einer Reihe mit den Noten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalControl {
+    /// MIDI Controller 0 bis 127, 128 Druck auf die Tastatur, 129 Pitch Rad.
+    pub number: u8,
+    /// 0 bis 127, beim Pitch Rad 0 bis 16383 mit 8192 in der Mitte.
+    pub value: u16,
+}
+
 /// Eine fremde Instanz. Alle Methoden laufen im Audio Thread: keine Allokation, keine Sperre,
 /// kein Warten ohne Frist, kein Panic. Gebaut und freigegeben wird ausserhalb.
 pub trait ExternalFx: Send {
@@ -55,6 +65,8 @@ pub trait ExternalFx: Send {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
     /// Eine Note fuer das naechste Stueck. Kommt in der Reihenfolge der Zeit.
     fn note(&mut self, note: ExternalNote);
+    /// Ein Regler der Tastatur. Wer keine kennt, uebergeht ihn.
+    fn control(&mut self, _control: ExternalControl) {}
     /// Laesst alle Noten los.
     fn all_notes_off(&mut self);
     /// Setzt den Parameter `id` der Instanz ab dem naechsten Stueck, `value` normalisiert von 0 bis
@@ -135,6 +147,10 @@ impl ExternalInsert {
             self.held &= !bit;
         }
         self.fx.note(note);
+    }
+
+    pub(crate) fn control(&mut self, control: ExternalControl) {
+        self.fx.control(control);
     }
 
     pub(crate) fn all_notes_off(&mut self) {

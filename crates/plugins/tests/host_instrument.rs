@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rustdaw_plugins::client::{
-    DryReason, HostError, Note, PluginAudio, PluginControl, Processed, Transport,
+    Control, DryReason, HostError, Note, PluginAudio, PluginControl, Processed, Transport,
 };
 
 const SLACK: Duration = Duration::from_secs(2);
@@ -55,6 +55,30 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
         assert!(Instant::now() < until, "{what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_wheel_turned_back_while_the_plugin_got_no_blocks_ends_at_rest() {
+    let (_control, mut audio) = start(SYNTH_ID, 64);
+    audio.note(on(0, 60, 0.5));
+    block(&mut audio);
+    let turn = |audio: &mut PluginAudio, number, value| {
+        audio.control(Control {
+            offset: 0,
+            number,
+            value,
+        });
+    };
+    for i in 0..3000 {
+        turn(&mut audio, Control::PITCH, i);
+        turn(&mut audio, Control::MODULATION, 90);
+    }
+    turn(&mut audio, Control::PITCH, 8192);
+    turn(&mut audio, Control::MODULATION, 0);
+    block(&mut audio);
+    block(&mut audio);
+    let level = block(&mut audio).0[63];
+    assert!(near(level, 0.5), "{level}");
 }
 
 #[test]
@@ -275,4 +299,11 @@ fn automation_reaches_a_resting_plugin_before_a_later_change_by_hand() {
     assert!(audio.automate(LEVEL, 0.5));
     control.set_param(LEVEL, 0.75).unwrap();
     assert!(near(block(&mut audio).0[0], 0.75));
+}
+
+#[test]
+fn the_wheels_reach_the_instrument() {
+    let (_control, mut audio) = start(SYNTH_ID, 64);
+    audio.note(on(0, 60, 1.0));
+    check_wheels(&mut audio);
 }

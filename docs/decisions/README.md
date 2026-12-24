@@ -61,6 +61,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0057 | Plugins im Song (CLAP, `model` braucht beide) | [0057-plugins-im-song.md](0057-plugins-im-song.md) |
 | 0058 | LV2 Plugins | [0058-lv2.md](0058-lv2.md) |
 | 0059 | VST3 Plugins | [0059-vst3.md](0059-vst3.md) |
+| 0060 | Regler der Tastatur | [0060-regler-der-tastatur.md](0060-regler-der-tastatur.md) |
 
 ## Vorlage
 

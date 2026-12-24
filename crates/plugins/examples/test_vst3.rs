@@ -9,7 +9,7 @@
 //!   den Gain auf 1, ohne es dem Host einzeln zu sagen. [`CC`] nimmt nur den MIDI Regler 1 entgegen.
 //!   Die neue Latenz steht erst nach dem Aktivieren fest.
 //! * `Test Synth`: Instrument aus einem Stück, hält den Anschlag der letzten Note. Mono, bis der
-//!   Host Stereo verlangt.
+//!   Host Stereo verlangt. [`BEND`] und [`MODULATION`] hängen am Pitch Rad und am Regler 1.
 
 #![allow(non_snake_case)]
 
@@ -28,6 +28,9 @@ const METER: u32 = 8;
 const TICKS: u32 = 9;
 const PRESET: u32 = 10;
 const CC: u32 = 11;
+/// Pitch und Modulation des Instruments.
+const BEND: u32 = 20;
+const MODULATION: u32 = 21;
 
 const GAIN_CID: TUID = uid(0x4172_7065, 0x6f54_6573, 0x7447_6169, 0x6e00_0001);
 const CONTROLLER_CID: TUID = uid(0x4172_7065, 0x6f54_6573, 0x7447_6169, 0x6e00_0002);
@@ -565,11 +568,33 @@ impl IPlugViewTrait for View {
 /// Ein Instrument aus einem Stück.
 struct Synth {
     level: AtomicU64,
+    /// Pitch und Modulation im Prozessor, dahinter wie die Bedienung sie kennt.
+    wheels: [AtomicU64; 4],
     channels: AtomicU32,
 }
 
 impl Class for Synth {
-    type Interfaces = (IComponent, IAudioProcessor, IEditController);
+    type Interfaces = (IComponent, IAudioProcessor, IEditController, IMidiMapping);
+}
+
+impl IMidiMappingTrait for Synth {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        _: i32,
+        channel: i16,
+        number: i16,
+        id: *mut u32,
+    ) -> tresult {
+        // Je Kanal eigene Parameter, wie JUCE.
+        // SAFETY: Der Host übergibt Platz.
+        let id = unsafe { &mut *id };
+        match number {
+            129 => *id = BEND + 100 * channel as u32,
+            1 => *id = MODULATION + 100 * channel as u32,
+            _ => return kResultFalse,
+        }
+        kResultOk
+    }
 }
 
 impl IPluginBaseTrait for Synth {
@@ -644,6 +669,13 @@ impl IAudioProcessorTrait for Synth {
             let frames = data.numSamples as usize;
             let events = ComRef::from_raw(data.inputEvents).unwrap();
             let mut level = load(&self.level) as f32;
+            each_change(data.inputParameterChanges, |id, value| match id {
+                BEND => store(&self.wheels[0], value),
+                MODULATION => store(&self.wheels[1], value),
+                _ => {}
+            });
+            let bend = load(&self.wheels[0]) as f32 * 2.0;
+            let modulation = load(&self.wheels[1]) as f32;
             let mut next = 0;
             let count = events.getEventCount();
             for i in 0..frames {
@@ -664,7 +696,8 @@ impl IAudioProcessorTrait for Synth {
                 for channel in 0..bus.numChannels as usize {
                     // Rechts halb so laut, damit Mono auffällt.
                     let part = if channel == 0 { 1.0 } else { 0.5 };
-                    *(*bus.__field0.channelBuffers32.add(channel)).add(i) = level * part;
+                    *(*bus.__field0.channelBuffers32.add(channel)).add(i) =
+                        (level * bend + modulation) * part;
                 }
             }
             store(&self.level, f64::from(level));
@@ -687,10 +720,14 @@ impl IEditControllerTrait for Synth {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> i32 {
-        0
+        2
     }
-    unsafe fn getParameterInfo(&self, _: i32, _: *mut ParameterInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
+        // SAFETY: Der Host übergibt Platz für die Beschreibung.
+        let info = unsafe { &mut *info };
+        info.id = BEND + index as u32;
+        put_wide("Rad", &mut info.title);
+        kResultOk
     }
     unsafe fn getParamStringByValue(&self, _: u32, _: f64, _: *mut String128) -> tresult {
         kInvalidArgument
@@ -704,11 +741,12 @@ impl IEditControllerTrait for Synth {
     unsafe fn plainParamToNormalized(&self, _: u32, value: f64) -> f64 {
         value
     }
-    unsafe fn getParamNormalized(&self, _: u32) -> f64 {
-        0.0
+    unsafe fn getParamNormalized(&self, id: u32) -> f64 {
+        load(&self.wheels[(id - BEND + 2) as usize])
     }
-    unsafe fn setParamNormalized(&self, _: u32, _: f64) -> tresult {
-        kInvalidArgument
+    unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
+        store(&self.wheels[(id - BEND + 2) as usize], value);
+        kResultOk
     }
     unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
         kResultOk
@@ -779,6 +817,7 @@ impl IPluginFactoryTrait for Factory {
                 CONTROLLER_CID => ComWrapper::new(Controller::default()).to_com_ptr::<FUnknown>(),
                 SYNTH_CID => ComWrapper::new(Synth {
                     level: AtomicU64::default(),
+                    wheels: [0.5f64, 0.0, 0.5, 0.0].map(|v| AtomicU64::new(v.to_bits())),
                     channels: AtomicU32::new(1),
                 })
                 .to_com_ptr::<FUnknown>(),

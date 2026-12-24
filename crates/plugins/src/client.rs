@@ -45,7 +45,8 @@ use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Sta
 use crate::plugin_host::CHANNELS;
 use crate::scanner::bin_candidates;
 use crate::shm::{
-    MAX_FRAMES, NOTE_RING, PARAM_RING, PackedNote, RESULT_OK, SharedBlock, now_ns, pack_param,
+    CONTROL_PITCH, CONTROL_PRESSURE, MAX_FRAMES, NOTE_RING, PARAM_RING, PackedControl, PackedNote,
+    RESULT_OK, SharedBlock, now_ns, pack_param,
 };
 
 /// Name des Host Programms.
@@ -629,6 +630,26 @@ pub struct Note {
     pub on: bool,
 }
 
+/// Ein Regler der Tastatur für das Plugin: Rad, Pedal oder Druck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    /// Frame im nächsten Block, ab dem er gilt.
+    pub offset: u32,
+    /// MIDI Controller 0 bis 127, [`Control::PRESSURE`] oder [`Control::PITCH`].
+    pub number: u8,
+    /// 0 bis 127, beim Pitch Rad 0 bis 16383 mit 8192 in der Mitte.
+    pub value: u16,
+}
+
+impl Control {
+    /// Das Modulationsrad.
+    pub const MODULATION: u8 = 1;
+    /// Druck auf die ganze Tastatur.
+    pub const PRESSURE: u8 = CONTROL_PRESSURE;
+    /// Das Pitch Rad.
+    pub const PITCH: u8 = CONTROL_PITCH;
+}
+
 /// Stand des Transports am Anfang eines Blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Transport {
@@ -651,7 +672,18 @@ pub struct PluginAudio {
     generation: u32,
     max_frames: usize,
     timing: Option<BlockTiming>,
+    late: Late,
 }
+
+/// Der jüngste Wert je Regler, für den im Ring kein Platz war. Ohne ihn bliebe ein Rad verstellt,
+/// wenn das Plugin lange keinen Block bekam, etwa im Bypass.
+struct Late {
+    values: [Option<u16>; CONTROLS],
+    any: bool,
+}
+
+/// So viele Regler gibt es, siehe [`Control::number`].
+const CONTROLS: usize = CONTROL_PITCH as usize + 1;
 
 impl PluginAudio {
     fn of(shared: &Arc<Shared>) -> Self {
@@ -662,6 +694,10 @@ impl PluginAudio {
             max_frames: shared.shm.layout().max_frames as usize,
             shared: shared.clone(),
             timing: None,
+            late: Late {
+                values: [None; CONTROLS],
+                any: false,
+            },
         }
     }
 
@@ -689,27 +725,72 @@ impl PluginAudio {
     /// kommen in der Reihenfolge ihrer `offset`. Fällt der Block aus, holt der Host sie mit dem
     /// nächsten nach. Ist kein Platz mehr, lässt das Plugin alle Noten los, damit keine hängt.
     pub fn note(&mut self, note: Note) {
-        if !self.is_current() {
-            return;
-        }
-        let shm = &self.shared.shm;
-        let header = shm.header();
-        let write = header.note_write.load(Ordering::Relaxed);
-        let read = header.note_read.load(Ordering::Acquire);
-        if write.wrapping_sub(read) >= NOTE_RING as u32 {
-            self.shared.panic();
-            return;
-        }
         let packed = PackedNote {
             offset: note.offset,
             key: note.key,
             velocity: note.velocity,
             on: note.on,
         };
-        shm.note(write).store(packed.pack(), Ordering::Relaxed);
+        self.catch_up();
+        if self.is_current() && !self.push(packed.pack()) {
+            self.shared.panic();
+        }
+    }
+
+    /// Legt einen Regler der Tastatur bereit, in einer Reihe mit den Noten. Echtzeit sicher. Ist
+    /// kein Platz mehr, folgt der letzte Wert, sobald das Plugin wieder Blöcke bekommt.
+    pub fn control(&mut self, control: Control) {
+        let packed = PackedControl {
+            offset: control.offset,
+            number: control.number,
+            value: control.value,
+        };
+        self.catch_up();
+        if !self.is_current() || (!self.late.any && self.push(packed.pack())) {
+            return;
+        }
+        if let Some(late) = self.late.values.get_mut(usize::from(control.number)) {
+            *late = Some(control.value);
+            self.late.any = true;
+        }
+    }
+
+    /// Reicht nach, was in [`Late`] wartet, soweit Platz ist.
+    fn catch_up(&mut self) {
+        if !self.late.any || !self.is_current() {
+            return;
+        }
+        for number in 0..CONTROLS as u8 {
+            let Some(value) = self.late.values[usize::from(number)] else {
+                continue;
+            };
+            let control = PackedControl {
+                offset: 0,
+                number,
+                value,
+            };
+            if !self.push(control.pack()) {
+                return;
+            }
+            self.late.values[usize::from(number)] = None;
+        }
+        self.late.any = false;
+    }
+
+    /// Schreibt in den Ring. `false`, wenn er voll ist.
+    fn push(&mut self, word: u64) -> bool {
+        let shm = &self.shared.shm;
+        let header = shm.header();
+        let write = header.note_write.load(Ordering::Relaxed);
+        let read = header.note_read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= NOTE_RING as u32 {
+            return false;
+        }
+        shm.note(write).store(word, Ordering::Relaxed);
         header
             .note_write
             .store(write.wrapping_add(1), Ordering::Release);
+        true
     }
 
     /// Lässt alle Noten los. Echtzeit sicher.
@@ -790,6 +871,7 @@ impl PluginAudio {
         if !self.is_current() {
             return dry(input, output, DryReason::Superseded);
         }
+        self.catch_up();
         let shm = &self.shared.shm;
         let header = shm.header();
         // Die Nummer steht im Kopf statt in der Hälfte: beim Tausch kann die alte noch einen Block

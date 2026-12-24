@@ -15,7 +15,7 @@
 //! Ausgang und `result`, setzt `done = request` (Release) und weckt den Futex auf `done`, auf dem
 //! der Client mit Frist wartet.
 //!
-//! Noten kommen über einen Ring aus gepackten Wörtern ([`PackedNote`]) mit fortlaufender
+//! Noten und Regler der Tastatur kommen über einen Ring aus gepackten Wörtern ([`PackedEvent`]) mit fortlaufender
 //! Schreibnummer `note_write` (nur Client) und Lesenummer `note_read` (nur Host). Er ist nicht an
 //! einen Block gebunden: fällt ein Block aus, kommen seine Noten mit dem nächsten, ein Loslassen
 //! geht also nie verloren. Läuft er voll, erhöht der Client `note_panic` und der Host lässt alles
@@ -39,7 +39,7 @@ use rustix::mm::{MapFlags, ProtFlags};
 /// Kennung am Anfang des Blocks, `RDPH` als Little Endian.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RDPH");
 /// Version des Aufbaus. Eine Änderung am Kopf erhöht sie.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Höchstens so viele Kanäle je Richtung. Stufe 2 kennt nur Stereo.
 pub const MAX_CHANNELS: u32 = 2;
 /// Höchste Blockgröße in Frames.
@@ -104,6 +104,98 @@ impl PackedNote {
             key: (word >> 48) as u8 & 0x7f,
             velocity: (word >> 32) as u16 as f32 / 65_535.0,
             on: (word >> 56) as u8 != 0,
+        }
+    }
+}
+
+/// Nummer in [`PackedControl::number`]: Druck auf die ganze Tastatur (Channel Pressure).
+pub const CONTROL_PRESSURE: u8 = 128;
+/// Nummer in [`PackedControl::number`]: das Pitch Rad.
+pub const CONTROL_PITCH: u8 = 129;
+/// Kennzeichen eines [`PackedControl`] im obersten Byte.
+const CONTROL_KIND: u8 = 2;
+
+/// Ein Regler der Tastatur im selben Ring wie die Noten: Frame im Block (untere 32 Bit), Wert (16
+/// Bit), Nummer (8 Bit) und ein eigenes Kennzeichen im obersten Byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedControl {
+    /// Frame im Block, ab dem er gilt.
+    pub offset: u32,
+    /// MIDI Controller 0 bis 127, [`CONTROL_PRESSURE`] oder [`CONTROL_PITCH`].
+    pub number: u8,
+    /// 0 bis 127, beim Pitch Rad 0 bis 16383 mit 8192 in der Mitte.
+    pub value: u16,
+}
+
+impl PackedControl {
+    /// Als Wort für den Ring.
+    pub fn pack(self) -> u64 {
+        u64::from(self.offset)
+            | u64::from(self.value) << 32
+            | u64::from(self.number) << 48
+            | u64::from(CONTROL_KIND) << 56
+    }
+
+    /// Größter Wert dieses Reglers.
+    fn max(self) -> u16 {
+        if self.number == CONTROL_PITCH {
+            0x3fff
+        } else {
+            0x7f
+        }
+    }
+
+    /// Als MIDI Nachricht auf Kanal 1, samt ihrer Länge.
+    pub fn midi(self) -> ([u8; 3], usize) {
+        let (low, high) = ((self.value & 0x7f) as u8, (self.value >> 7) as u8 & 0x7f);
+        match self.number {
+            CONTROL_PITCH => ([0xe0, low, high], 3),
+            CONTROL_PRESSURE => ([0xd0, low, 0], 2),
+            number => ([0xb0, number, low], 3),
+        }
+    }
+
+    /// Von 0 bis 1, die Mitte des Pitch Rads ist genau 0.5.
+    pub fn normalized(self) -> f64 {
+        let value = f64::from(self.value);
+        if self.number == CONTROL_PITCH {
+            value / 16_384.0
+        } else {
+            value / 127.0
+        }
+    }
+}
+
+/// Ein Wort aus dem Ring der Noten.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PackedEvent {
+    /// Eine Note.
+    Note(PackedNote),
+    /// Ein Regler der Tastatur.
+    Control(PackedControl),
+}
+
+impl PackedEvent {
+    /// Aus einem Wort des Rings, `None` bei einem Regler, den es nicht gibt. Der Wert ist
+    /// begrenzt.
+    pub fn unpack(word: u64) -> Option<Self> {
+        if (word >> 56) as u8 != CONTROL_KIND {
+            return Some(Self::Note(PackedNote::unpack(word)));
+        }
+        let mut control = PackedControl {
+            offset: word as u32,
+            number: (word >> 48) as u8,
+            value: (word >> 32) as u16,
+        };
+        control.value = control.value.min(control.max());
+        (control.number <= CONTROL_PITCH).then_some(Self::Control(control))
+    }
+
+    /// Frame im Block.
+    pub fn offset(self) -> u32 {
+        match self {
+            Self::Note(note) => note.offset,
+            Self::Control(control) => control.offset,
         }
     }
 }
@@ -426,6 +518,34 @@ mod tests {
         block.input(1)[5].store(7, Ordering::Relaxed);
         assert_eq!(other.input(1)[5].load(Ordering::Relaxed), 7);
         assert!(block.layout().output_offset >= block.layout().input_offset + 2 * 128 * 4);
+    }
+
+    #[test]
+    fn controls_share_the_ring_with_the_notes() {
+        let control = |number, value| PackedControl {
+            offset: 7,
+            number,
+            value,
+        };
+        let unpack = |c: PackedControl| PackedEvent::unpack(c.pack());
+        let pitch = control(CONTROL_PITCH, 8192);
+        assert_eq!(unpack(pitch), Some(PackedEvent::Control(pitch)));
+        assert_eq!(pitch.midi(), ([0xe0, 0, 0x40], 3));
+        assert_eq!(pitch.normalized(), 0.5);
+        assert_eq!(control(1, 127).normalized(), 1.0);
+        assert_eq!(control(1, 5).midi(), ([0xb0, 1, 5], 3));
+        assert_eq!(control(CONTROL_PRESSURE, 5).midi(), ([0xd0, 5, 0], 2));
+        let clamped = Some(PackedEvent::Control(control(1, 127)));
+        assert_eq!(unpack(control(1, u16::MAX)), clamped);
+        assert_eq!(unpack(control(130, 1)), None);
+        let note = PackedNote {
+            offset: 3,
+            key: 1,
+            velocity: 1.0,
+            on: true,
+        };
+        let unpacked = PackedEvent::unpack(note.pack());
+        assert_eq!(unpacked, Some(PackedEvent::Note(note)));
     }
 
     #[test]
