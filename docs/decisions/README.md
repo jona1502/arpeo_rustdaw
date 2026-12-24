@@ -69,6 +69,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0066 | Studio Effekte mit gemeinsamer Reglertabelle | [0066-studio-effekte.md](0066-studio-effekte.md) |
 | 0067 | Anzeige der Absenkung je Insert Platz | [0067-anzeige-der-absenkung.md](0067-anzeige-der-absenkung.md) |
 | 0068 | Eigene Presets der eingebauten Effekte | [0068-eigene-presets-der-effekte.md](0068-eigene-presets-der-effekte.md) |
+| 0069 | MIDI Dateien lesen und schreiben | [0069-midi-dateien.md](0069-midi-dateien.md) |
 
 ## Vorlage
 
