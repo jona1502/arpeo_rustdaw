@@ -328,42 +328,40 @@ fn sounds() -> [(&'static str, Vec<f32>); 3] {
     ]
 }
 
-/// Jede Art mit jedem Klang, `run` liefert das Ergebnis und eine Beschreibung. Sammelt alles, was
-/// ueber `limit` liegt, damit ein Fehlschlag gleich die ganze Liste zeigt.
-fn check_all(limit: f32, run: impl Fn(InsertKind, &[f32]) -> Vec<(String, Vec<f32>)> + Sync) {
+/// So viele Teile, in denen die Arten gleichzeitig geprueft werden.
+const SHARES: usize = 4;
+
+/// Jede Art dieses Teils mit jedem Klang, `run` liefert Ergebnisse mit Beschreibung. Sammelt alles,
+/// was ueber `limit` liegt, damit ein Fehlschlag gleich die ganze Liste zeigt.
+fn check_all(
+    share: usize,
+    limit: f32,
+    run: impl Fn(InsertKind, usize, &[f32]) -> Vec<(String, Vec<f32>)>,
+) {
     let sounds = sounds();
-    let (sounds, run) = (&sounds, &run);
-    let kinds: Vec<_> = kinds().collect();
-    let mut found: Vec<String> = std::thread::scope(|scope| {
-        let workers: Vec<_> = kinds
-            .chunks(kinds.len().div_ceil(4))
-            .map(|kinds| {
-                scope.spawn(move || {
-                    let mut found = Vec::new();
-                    for &kind in kinds {
-                        for (sound, x) in sounds {
-                            for (what, y) in run(kind, x) {
-                                assert!(y.iter().all(|v| v.is_finite()), "{kind:?} {what}");
-                                let (at, share) = worst_click(&y);
-                                if share > limit {
-                                    found.push(format!(
-                                        "{kind:?} {what} {sound}: {share:.2} bei {at}"
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    found
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().expect("Pruefung bricht ab"))
-            .collect()
-    });
-    found.sort();
+    let mut found = Vec::new();
+    for kind in kinds().skip(share).step_by(SHARES) {
+        for (index, (sound, x)) in sounds.iter().enumerate() {
+            for (what, y) in run(kind, index, x) {
+                assert!(y.iter().all(|v| v.is_finite()), "{kind:?} {what}");
+                let (at, size) = worst_click(&y);
+                if size > limit {
+                    found.push(format!("{kind:?} {what} {sound}: {size:.2} bei {at}"));
+                }
+            }
+        }
+    }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Je Teil der Arten ein eigener Test, sie laufen gleichzeitig.
+macro_rules! in_shares {
+    ($check:ident: $($name:ident $share:literal),*) => {
+        $(#[test]
+        fn $name() {
+            $check($share);
+        })*
+    };
 }
 
 #[test]
@@ -402,10 +400,8 @@ fn the_check_finds_clicks_and_ignores_tones() {
 }
 
 /// Dreht jeden Regler. Ohne `full` hoert jeder Lauf nur einen der drei Klaenge, reihum.
-fn turn_all(full: bool) {
-    let sounds = sounds();
-    check_all(1.0, |kind, x| {
-        let sound = sounds.iter().position(|(_, y)| y == x).unwrap_or(0);
+fn turn_all(share: usize, full: bool) {
+    check_all(share, 1.0, |kind, sound, x| {
         let mut runs = Vec::new();
         for index in 0..knobs(kind).len() {
             let name = match kind {
@@ -425,24 +421,60 @@ fn turn_all(full: bool) {
     });
 }
 
-#[test]
-fn no_knob_clicks() {
-    turn_all(false);
+fn no_knob_clicks(share: usize) {
+    turn_all(share, false);
 }
+
+in_shares!(no_knob_clicks: no_knob_clicks_1 0, no_knob_clicks_2 1, no_knob_clicks_3 2, no_knob_clicks_4 3);
 
 #[test]
 #[ignore = "dauert ohne Optimierung Minuten: cargo test --release --test clicks -- --ignored"]
 fn no_knob_clicks_with_any_sound() {
-    turn_all(true);
+    std::thread::scope(|scope| {
+        for share in 0..SHARES {
+            scope.spawn(move || turn_all(share, true));
+        }
+    });
 }
 
-#[test]
-fn bypass_does_not_click_at_changing_block_sizes() {
-    check_all(1.0, |kind, x| {
-        // Einmal schneller als die Blende, einmal mit laengeren Pausen.
-        let run = |every: usize| {
+/// Ein Regler steht neben den Startwerten.
+type Change = (u8, f32);
+
+/// Die Einstellungen, mit denen geschaltet und eingesetzt wird: Startwerte und jeder Regler an
+/// beiden Enden, `Pitch` dazu mit ueblichen Tonhoehen. Reihum mit einem der drei Klaenge.
+fn settings(kind: InsertKind, sound: usize) -> Vec<Option<Change>> {
+    let mut list = vec![None];
+    if kind == InsertKind::Rack(RackKind::PitchShifter) {
+        list.extend([-12.0, -5.0, 7.0, 12.0].map(|shift| Some((0, shift))));
+    }
+    let ends = (0..).zip(knobs(kind)).flat_map(|(i, k)| {
+        [0.0, 1.0]
+            .into_iter()
+            .enumerate()
+            .filter(move |(end, _)| (usize::from(i) + end) % 3 == sound)
+            .map(move |(_, t)| Some((i, k.at(t))))
+    });
+    list.extend(ends);
+    list
+}
+
+fn changed(chain: &mut InsertChain, change: Option<Change>) {
+    if let Some((index, value)) = change {
+        chain.set_param(0, index, value);
+    }
+}
+
+/// So viel des Klangs reicht fuer Schalten und Einsetzen.
+const SHORT: usize = 38_400;
+
+/// Schaltet den Bypass bei wechselnden Blockgroessen, einmal schneller als die Blende, einmal mit
+/// laengeren Pausen.
+fn bypass_does_not_click(share: usize) {
+    check_all(share, 1.0, |kind, sound, x| {
+        let run = |every: usize, change: Option<Change>| {
             let mut chain = chain(kind);
-            let (mut l, mut r) = (x.to_vec(), x.to_vec());
+            changed(&mut chain, change);
+            let (mut l, mut r) = (x[..SHORT].to_vec(), x[..SHORT].to_vec());
             let sizes = [32, 64, 1_024, 37, 256, 1, 512, 128, 480];
             let (mut at, mut n) = (0, 0);
             for len in sizes.into_iter().cycle() {
@@ -458,27 +490,41 @@ fn bypass_does_not_click_at_changing_block_sizes() {
                     break;
                 }
             }
-            (format!("Bypass alle {every} Bloecke"), l)
+            (format!("Bypass alle {every} Bloecke, {change:?}"), l)
         };
-        vec![run(2), run(6), run(31)]
+        let mut runs: Vec<_> = [2, 6, 31].map(|every| run(every, None)).into();
+        for (i, change) in settings(kind, sound).into_iter().enumerate().skip(1) {
+            runs.push(run([2, 6, 31][i % 3], change));
+        }
+        runs
     });
 }
 
-#[test]
-fn inserting_and_removing_does_not_click() {
-    // Beim Entfernen eines Effekts mit Latenz springt die Zeit des Signals. Der Sprung im Pegel ist
-    // ausgeglichen, ein leichter Knick in der Steigung bleibt.
-    check_all(1.5, |kind, x| {
-        let mut chain = InsertChain::new(SR);
-        let (mut l, mut r) = (x.to_vec(), x.to_vec());
-        for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
-            match n {
-                250 => drop(chain.install(0, Box::new(gentle(kind)))),
-                700 => drop(chain.clear(0)),
-                _ => {}
+in_shares!(bypass_does_not_click: bypass_does_not_click_1 0, bypass_does_not_click_2 1, bypass_does_not_click_3 2, bypass_does_not_click_4 3);
+
+/// Setzt den Effekt mitten im Ton ein und nimmt ihn wieder heraus. Beim Entfernen eines Effekts mit
+/// Latenz springt die Zeit des Signals. Der Sprung im Pegel ist ausgeglichen, ein leichter Knick in
+/// der Steigung bleibt.
+fn inserting_and_removing_does_not_click(share: usize) {
+    check_all(share, 1.5, |kind, sound, x| {
+        let run = |change: Option<Change>| {
+            let mut chain = InsertChain::new(SR);
+            let (mut l, mut r) = (x[..SHORT].to_vec(), x[..SHORT].to_vec());
+            for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                match n {
+                    230 => {
+                        drop(chain.install(0, Box::new(gentle(kind))));
+                        changed(&mut chain, change);
+                    }
+                    430 => drop(chain.clear(0)),
+                    _ => {}
+                }
+                chain.process(l, r);
             }
-            chain.process(l, r);
-        }
-        vec![("Einsetzen und Entfernen".into(), l)]
+            (format!("Einsetzen und Entfernen, {change:?}"), l)
+        };
+        settings(kind, sound).into_iter().map(run).collect()
     });
 }
+
+in_shares!(inserting_and_removing_does_not_click: inserting_does_not_click_1 0, inserting_does_not_click_2 1, inserting_does_not_click_3 2, inserting_does_not_click_4 3);
