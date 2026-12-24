@@ -255,8 +255,24 @@ fn automation_moves_a_parameter_from_the_next_block_on() {
     assert_eq!(param(&mut control, TICKS), 0.0);
     // Ohne Blöcke läuft der Ring voll und nimmt nichts mehr an, danach geht es weiter.
     let taken = (0..3000).filter(|_| audio.automate(LEVEL, 1.0)).count();
-    assert_eq!(taken, 1024);
+    assert!((1024..3000).contains(&taken), "{taken}");
     assert!(near(block(&mut audio).0[0], 1.0));
     assert!(audio.automate(LEVEL, 0.0));
     assert!(near(block(&mut audio).0[0], 0.0));
+}
+
+/// Ruht das Plugin (umgangen oder still), kommt die Automation trotzdem an. Was der Nutzer danach
+/// setzt, gilt.
+#[test]
+fn automation_reaches_a_resting_plugin_before_a_later_change_by_hand() {
+    let (mut control, mut audio) = start(SYNTH_ID, 64);
+    audio.note(on(0, 60, 1.0));
+    block(&mut audio);
+    assert!(audio.automate(LEVEL, 0.25));
+    wait_for("ohne Block", || {
+        near(param(&mut control, LEVEL) as f32, 0.25)
+    });
+    assert!(audio.automate(LEVEL, 0.5));
+    control.set_param(LEVEL, 0.75).unwrap();
+    assert!(near(block(&mut audio).0[0], 0.75));
 }

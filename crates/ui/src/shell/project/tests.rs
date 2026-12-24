@@ -863,10 +863,8 @@ fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
         s.plugin_tick(cx);
         let info = lanes(s, cx);
         assert_eq!(info.label, "D EQ \u{b7} Drive");
-        // Write beginnt mit dem Wert, den das Plugin gerade hat, und folgt dann dem Regler.
-        let project = s.song_page.read(cx).project().clone();
-        let now = record::plugin_value(&project, &*plugin, target);
-        assert_eq!(now, Some(0.75));
+        // Write beginnt mit dem Wert, den der Regler zeigt, und gibt ihn dem Plugin, denn bisher
+        // führte die Lane. Danach folgt es dem Regler.
         // Eine Datei öffnet jede Lane im Modus Read, Write wählt der Nutzer danach.
         let edit = crate::timeline::autolane_edit::LaneEdit {
             owner,
@@ -879,7 +877,7 @@ fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
         s.rec_tick(cx);
         assert!(s.rec.is_recording());
         s.set_plugin_param(5, 700, -10.0, cx);
-        assert_eq!(*plugin.0.borrow(), [(700, -10.0)]);
+        assert_eq!(*plugin.0.borrow(), [(700, 5.0), (700, -10.0)]);
         s.state.transport.playing = false;
         s.rec_tick(cx);
         assert!(!s.rec.is_recording());

@@ -377,6 +377,38 @@ fn a_lane_moves_the_parameter_of_the_plugin_and_then_rests() {
     assert_eq!(params.last().unwrap().2, 1.0);
 }
 
+/// Regler im Fenster des Plugins gehen an der Engine vorbei. Die ruhende Lane holt sich ihren
+/// Wert trotzdem zurueck, ohne jedes Stueck zu senden.
+#[test]
+fn a_resting_lane_takes_the_parameter_back() {
+    let (fx, log) = fake(7, false);
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    log.lock().unwrap().params.clear();
+    render(&mut e, 48_000);
+    let params = log.lock().unwrap().params.clone();
+    assert!(params.iter().all(|p| p.2 == 1.0));
+    assert!((8..=11).contains(&params.len()), "{}", params.len());
+}
+
+#[test]
+fn after_an_override_the_lane_sends_at_once() {
+    let (fx, log) = fake(7, false);
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    tx.send(Command::SetLaneOverride { lane: 1, on: true })
+        .unwrap();
+    log.lock().unwrap().params.clear();
+    render(&mut e, 24_000);
+    assert!(log.lock().unwrap().params.is_empty(), "Override");
+    tx.send(Command::SetLaneOverride { lane: 1, on: false })
+        .unwrap();
+    render(&mut e, 256);
+    assert_eq!(log.lock().unwrap().params.len(), 1);
+}
+
 #[test]
 fn a_new_instance_and_a_refused_value_get_the_lane_again() {
     let (fx, log) = fake(7, false);
