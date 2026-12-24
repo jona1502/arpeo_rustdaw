@@ -6,6 +6,7 @@ Status: angenommen. Berührt weder `model` noch `protocol`. Erweitert den Vertra
 
 ## Entscheidung
 
+* **Nummern der Regler.** Projekte und Lanes speichern Nummern. Was Tune zuerst hatte, behält deshalb seine: 0 Grundton, 1 Tonleiter, 2 Tempo, 3 Natürlich, 4 Feinstimmung in Cent, 5 Stimmlage, 6 Mix. Neues kommt nur ans Ende, auch bei den Einträgen einer Wahl. Tief, Mittel und Hoch der Stimmlage heißen Bass, Auto und Sopran. Ein Test hält die Nummern fest.
 * **Drei Regler am Ende der Tabelle.** "Ziel" (Tonart, Melodie), "Oktave" (Nächste, Genau) und "Quelle". "Quelle" ist die Kennung der Spur plus 1, 0 ist keine. Kennungen werden nie neu vergeben und sind als `f32` bis 2^24 genau. Speichern, Laden und Umsortieren gehen damit ohne neues Feld im Projekt. Die Quelle kommt weder auf eine Lane noch in ein Preset.
 * **Noten im Plan.** Jede MIDI Spur liefert ihre Noten als `Guide`, auch stumm, ohne Instrument oder eingefroren. Gebunden gespielte Noten (Überlappung bis 100 ms) enden am Beginn der nächsten.
 * **Zeit.** Die Engine merkt sich, welche Stelle des Songs in welchem Frame lief, und kennt den nächsten Rücksprung. Jeder Effekt bekommt die Noten um alles verschoben, was das Signal vor ihm verzögert hat. Schleife, Sprung, Tempo, Bus und Master sind auf das Sample geprüft.
@@ -14,6 +15,7 @@ Status: angenommen. Berührt weder `model` noch `protocol`. Erweitert den Vertra
 * **Zu früh und zu spät.** Beginnt ein Ton höchstens 150 ms vor der nächsten Note, gilt schon sie, aber höchstens für 35 % der laufenden Note. Beginnt er höchstens 150 ms nach dem Ende der letzten, gilt noch sie.
 * **Oktave.** Die nächste zur Stimme beim ersten Ton, danach bleibt sie, solange die Note höchstens 9 Halbtöne entfernt ist. Mit der immer nächsten Oktave kippte ein weiter Sprung nach oben für eintönige Stimmen nach unten.
 * **Natürlich** gleitet auf einem Weg, der nur an der Melodie hängt. Der Ausgang darf 0,45 Halbtöne davon abweichen. Vibrato bleibt, ein Sprung neben der Melodie nicht. "Flex" gilt hier nicht.
+* **Fenster.** "Ziel" steht in beiden Ansichten unter der Hauptwahl, bei Melodie mit der Liste der MIDI Spuren und der Oktave. Die einfache Ansicht hat dadurch zwei Zeilen.
 
 ## Messung
 
@@ -36,6 +38,8 @@ Künstliche Stimmen, vier Lagen, je 14 Noten von 250 bis 700 ms. Verglichen mit 
 
 ## Folgen
 
+* Ein Projekt speichert die Regler eines Effekts nur, wenn einer verstellt ist. Ein nie verstelltes Tune aus einem alten Projekt bekommt die neuen Vorgaben: Tempo 25 statt 20 ms, Natürlich 30 statt 20 %.
+* Eine Lane speichert einen Anteil von 0 bis 1. Bei Tonleiter und Stimmlage sind die Listen länger geworden, alte Lanes darauf treffen andere Einträge. Alle anderen der alten sieben Regler stimmen.
 * Der Rhythmus bleibt, wie er gesungen wurde. Tune ändert nur die Tonhöhe.
 * Eine eingefrorene Stimme merkt nicht, wenn sich die Noten der Quelle ändern, so wie bisher auch bei geänderten Reglern.
 * Mithören rechnet die Latenz der Engine ein, nicht die der Soundkarte. Die Fenster fangen sie auf.
