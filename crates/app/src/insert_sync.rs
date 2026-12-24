@@ -32,6 +32,7 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
+use crate::insert_params::param_start;
 use crate::plugin_rack::PluginRack;
 
 /// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz. Bei einem Plugin trägt
@@ -56,8 +57,6 @@ type Knobs = (InsertKind, Vec<Option<f32>>);
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Sent {
     kind: Option<InsertKind>,
-    /// Die Art geht noch einmal hin, die Engine behält dabei die laufende Instanz.
-    again: bool,
     /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
     bypass: bool,
     /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
@@ -184,12 +183,10 @@ impl InsertMirror {
     /// dort verstellt hat (ADR 0040): der Ist Stand des Parameters gilt als unbekannt, der
     /// nächste Abgleich schickt den letzten Wert der Oberfläche neu.
     ///
-    /// Kennt die Oberfläche den Wert nicht (der Regler wurde nie bewegt, es gilt der Startwert
-    /// der Instanz), geht das nur über eine frische Instanz: mit `rebuild` leert der Abgleich den
-    /// Platz und baut ihn neu auf (Art, dann alle Reglerwerte, ein Hall verliert dabei seine
-    /// Fahne), ohne `rebuild` bleibt der Wert der Lane stehen. Ein Platz ohne Kette oder ohne
-    /// Effekt tut nichts.
-    pub fn restore_param(&mut self, track: TrackId, slot: usize, param: u8, rebuild: bool) {
+    /// Kennt die Oberfläche den Wert nicht (der Regler wurde nie bewegt), geht mit `start` der
+    /// Startwert des Effekts hin, ohne bleibt der Wert der Lane stehen. Ein Platz ohne Kette oder
+    /// ohne Effekt tut nichts.
+    pub fn restore_param(&mut self, track: TrackId, slot: usize, param: u8, start: bool) {
         let Some(sent) = self
             .chains
             .get(&track)
@@ -205,9 +202,13 @@ impl InsertMirror {
             if let Some(v) = sent.params.get_mut(usize::from(param)) {
                 *v = None;
             }
-        } else if rebuild && let Some(kind) = sent.kind {
-            sent.again = true;
-            forget(&mut sent.params, kind, self.hold);
+        } else if start
+            && let Some(kind) = sent.kind
+            // Regler einer neuen Art, die gleich in den Platz kommt, bleiben.
+            && self.params.get(&(track, slot)).is_none_or(|(k, _)| *k == kind)
+            && let Some(value) = param_start(kind, param)
+        {
+            self.set_param(track, slot, kind, param, value);
         } else {
             return;
         }
@@ -359,16 +360,6 @@ pub(crate) fn resolve(rack: Option<&PluginRack>, kind: InsertKind) -> Option<Ins
     }
 }
 
-/// Vergisst gesendete Werte, damit sie noch einmal hingehen. Was `hold` nennt, bleibt: die Instanz
-/// läuft weiter, ein wartender Wert wartet auch danach.
-pub(crate) fn forget(sent: &mut [Option<f32>], kind: InsertKind, hold: Option<Hold>) {
-    for (param, sent) in (0..).zip(sent) {
-        if !hold.is_some_and(|held| held(kind, param)) {
-            *sent = None;
-        }
-    }
-}
-
 /// Ob der Wert `want` des Parameters wegen `hold` wartet, die Engine also noch einen anderen hat.
 pub(crate) fn waits(
     hold: Option<Hold>,
@@ -377,13 +368,9 @@ pub(crate) fn waits(
     want: Option<f32>,
     sent: Option<f32>,
 ) -> bool {
-    // Nie gesendet: die Instanz hat ihren Startwert.
-    let start = || match kind {
-        InsertKind::Rack(rack) => rack.params().get(usize::from(param)).map(|p| p.default),
-        _ => None,
-    };
     let held = hold.is_some_and(|held| held(kind, param));
-    held && want.is_some() && want != sent.or_else(start)
+    // Nie gesendet: die Instanz hat ihren Startwert.
+    held && want.is_some() && want != sent.or_else(|| param_start(kind, param))
 }
 
 /// Setzt `kind` (aus [`resolve`]) in den Platz, `model` ist die Art im Modell. `false`, wenn der
@@ -420,15 +407,12 @@ fn sync_slot(
 ) -> bool {
     let kind = want.and_then(|(k, _)| resolve(rack, k));
     let fresh = sent.kind != kind;
-    if fresh || sent.again {
+    if fresh {
         if !install(tx, rack, target, slot, want.map(|(k, _)| k), kind) {
             return false;
         }
         sent.kind = kind;
-        sent.again = false;
-        if fresh {
-            sent.params.clear();
-        }
+        sent.params.clear();
     }
     let (Some(kind), Some((_, bypass))) = (kind, want) else {
         return true;
