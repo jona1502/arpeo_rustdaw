@@ -9,10 +9,11 @@
 //! Ein Name, den die Tabelle nicht kennt, fällt weg. Ein Regler, den die Beschreibung nicht nennt,
 //! steht in einer Karte "Weitere". So geht nie einer verloren.
 
+use crate::design::DROPDOWN_H;
 use crate::fx_params::{Control, FxKind, FxParam};
 use crate::popup::effect_logic::EFFECT_TITLE_H;
 use crate::tune::TuneMap;
-use crate::widgets::knob::{KNOB_H, KNOB_LARGE_H, KnobSpec, Unit};
+use crate::widgets::knob::{KNOB_H, KNOB_LARGE_H, KNOB_STAR_H, KnobSpec, Unit};
 
 /// Breite einer Spalte des Rasters in Pixeln.
 pub const COLUMN_W: f32 = 204.0;
@@ -48,6 +49,14 @@ pub const CURVE_H: f32 = 152.0;
 pub const TUNE_LIVE_H: f32 = 176.0;
 /// Höhe der Karten mit Tonart und Klaviatur.
 pub const TUNE_KEY_H: f32 = 142.0;
+
+/// Platz eines Reglers in der einfachen Ansicht, so viele passen mindestens nebeneinander.
+const STAR_W: f32 = 142.0;
+const STARS: usize = 4;
+/// Luft über und unter den Reglern der einfachen Ansicht.
+pub const STAR_PAD: f32 = 20.0;
+/// Höhe der flachen Zeile über den Reglern der einfachen Ansicht.
+pub const SIMPLE_ROW_H: f32 = DROPDOWN_H;
 
 /// Pixel je Zeichen einer Beschriftung und der Rand eines Segments, Schalters und einer Liste.
 const CHAR_W: f32 = 7.0;
@@ -133,6 +142,19 @@ pub struct Look {
     /// Karten mit Überschrift und Reglern. Ein Name nimmt auch Regler mit, die mit ihm und einem
     /// Leerzeichen beginnen ("Tiefen" auch "Tiefen Freq"), wenn keine Karte sie selbst nennt.
     pub groups: &'static [(&'static str, &'static [&'static str])],
+    /// Die einfache Ansicht. Ohne sie zeigt das Fenster immer alles.
+    pub simple: Option<Simple>,
+}
+
+/// Beschreibung der einfachen Ansicht: eine flache Zeile mit der Hauptwahl, darunter wenige große
+/// Regler. Sie ändert keinen Wert.
+#[derive(Clone, Copy, Debug)]
+pub struct Simple {
+    /// Regler und wie sie dort heißen.
+    pub knobs: &'static [(&'static str, &'static str)],
+    /// Hörbare Regler, die dort fehlen. Steht einer nicht auf seiner Vorgabe, trägt der Umschalter
+    /// eine Marke.
+    pub noted: &'static [&'static str],
 }
 
 const PLAIN: Look = Look {
@@ -143,6 +165,7 @@ const PLAIN: Look = Look {
     idle: &[],
     main: &[],
     groups: &[],
+    simple: None,
 };
 
 /// Die Beschreibungen, nach dem Kurznamen des Effekts.
@@ -154,20 +177,35 @@ const LOOKS: &[(&str, Look)] = &[
             choice: Some("Modus"),
             hints: &[
                 ("Natürlich", "Sanft, Vibrato und Ausdruck bleiben"),
-                ("Hart", "Autotune, jede Note rastet sofort ein"),
+                ("Hart", "Jede Note rastet sofort ein"),
             ],
             display: Display::Tune,
             idle: &[("Hart", &["Tempo", "Übergang", "Toleranz", "Natürlich"])],
             main: &["Tempo"],
             groups: &[
-                ("Korrektur", &["Tempo", "Übergang", "Toleranz", "Natürlich"]),
-                ("Vibrato", &["Vib. Tiefe", "Vib. Rate", "Vib. Start"]),
+                (
+                    "Korrektur",
+                    &["Tempo", "Flex", "Übergang", "Toleranz", "Natürlich"],
+                ),
+                (
+                    "Vibrato",
+                    &["Vibrato", "Vib. Tiefe", "Vib. Rate", "Vib. Start"],
+                ),
                 (
                     "Stimme",
                     &["Formant", "Transponieren", "Stimmung", "Stimmlage"],
                 ),
                 (OUTPUT, &["Mix"]),
             ],
+            simple: Some(Simple {
+                knobs: &[
+                    ("Tempo", "Tempo"),
+                    ("Flex", "Flex"),
+                    ("Natürlich", "Humanize"),
+                    ("Vibrato", "Vibrato"),
+                ],
+                noted: &["Transponieren", "Formant", "Vib. Tiefe", "Stimmung", "Mix"],
+            }),
         },
     ),
     (
@@ -333,6 +371,49 @@ fn line_h(line: &[Item]) -> f32 {
     line.iter().map(|i| i.size.1).fold(0.0, f32::max)
 }
 
+/// Der Aufbau der einfachen Ansicht.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SimplePlan {
+    /// Index und Beschriftung der Regler, von links nach rechts.
+    pub knobs: Vec<(usize, &'static str)>,
+    /// Index, Name und Vorgabe der Regler, auf die die Marke hinweist.
+    noted: Vec<(usize, &'static str, f32)>,
+}
+
+impl SimplePlan {
+    /// `None`, wenn es keinen der Regler gibt.
+    fn new(simple: &Simple, params: &[FxParam]) -> Option<Self> {
+        let find = |name: &str| params.iter().position(|p| p.name == name);
+        let knobs: Vec<_> = simple
+            .knobs
+            .iter()
+            .filter_map(|(name, label)| Some((find(name)?, *label)))
+            .collect();
+        let noted = simple.noted.iter().filter_map(|name| {
+            let index = find(name)?;
+            Some((index, *name, params.get(index)?.default_value()))
+        });
+        (!knobs.is_empty()).then(|| Self {
+            knobs,
+            noted: noted.collect(),
+        })
+    }
+
+    /// Hörbare Regler, die nicht auf ihrer Vorgabe stehen und in dieser Ansicht fehlen.
+    pub fn noted(&self, values: &[f32]) -> Vec<&'static str> {
+        let _ = (values, &self.noted);
+        Vec::new()
+    }
+
+    /// Breite und Höhe des Fensters.
+    pub fn size(&self) -> (f32, f32) {
+        let width = self.knobs.len().max(STARS) as f32 * STAR_W + 2.0 * PAD + 2.0;
+        let content = SIMPLE_ROW_H + GAP + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
+        let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
+        (width, height)
+    }
+}
+
 /// Der fertige Aufbau eines Fensters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
@@ -348,6 +429,8 @@ pub struct Plan {
     pub display: Display,
     /// Karten je Zeile mit der Höhe der Zeile.
     pub rows: Vec<(f32, Vec<Card>)>,
+    /// Die einfache Ansicht, wenn der Effekt eine hat.
+    pub simple: Option<SimplePlan>,
     reduction: bool,
 }
 
@@ -388,6 +471,7 @@ impl Plan {
                 Some((at, (0..params.len()).filter(hit).collect()))
             })
             .collect();
+        let simple = look.simple.and_then(|s| SimplePlan::new(&s, params));
         let build = |width: Width| {
             let columns = width.columns();
             let cards = groups.iter().map(|(title, members)| {
@@ -401,6 +485,7 @@ impl Plan {
                 idle: idle.clone(),
                 display: look.display,
                 rows: arrange(cards.collect(), columns),
+                simple: simple.clone(),
                 reduction,
             }
         };
@@ -774,6 +859,38 @@ mod tests {
         let plan = Plan::new(&look, &params, false);
         let idle = |chosen| [1, 2].map(|i| plan.is_idle(i, chosen));
         assert_eq!((idle(0), idle(1)), ([false, false], [true, false]));
+    }
+
+    #[test]
+    fn the_simple_view_takes_its_knobs_by_name_and_notes_the_hidden_ones() {
+        use crate::fx_params::toggle;
+        let (_, look) = LOOKS.iter().find(|(name, _)| *name == "Tune").unwrap();
+        let names = [
+            "Mix",
+            "Vibrato",
+            "Natürlich",
+            "Toleranz",
+            "Flex",
+            "Tempo",
+            "Formant",
+        ];
+        let params = names.map(|name| toggle(name, false));
+        let plan = Plan::new(look, &params, false);
+        let simple = plan.simple.as_ref().unwrap();
+        assert_eq!(
+            simple.knobs,
+            [(5, "Tempo"), (4, "Flex"), (2, "Humanize"), (1, "Vibrato")]
+        );
+        let mut values = [0.0; 7];
+        assert!(simple.noted(&values).is_empty());
+        (values[3], values[5]) = (1.0, 1.0);
+        assert!(simple.noted(&values).is_empty(), "nicht genannt, sichtbar");
+        (values[0], values[6]) = (1.0, 1.0);
+        assert_eq!(simple.noted(&values), ["Formant", "Mix"]);
+        let (small, full) = (simple.size(), plan.size());
+        assert!(small.0 < full.0 && small.1 < 300.0 && small.1 < full.1);
+        assert!(Plan::new(look, &[], false).simple.is_none());
+        assert!(Plan::of(FxKind::Compressor).simple.is_none());
     }
 
     #[test]

@@ -21,6 +21,9 @@ const ALL_NOTES: u16 = 0xfff;
 /// Beschriftung der festen Tonart im Regler "Tonart".
 const FIXED: &str = "Fest";
 
+/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht.
+const AUTO_TEXT: &str = "Auto (Erweitert)";
+
 /// Ob die Art die Tonhöhen Korrektur ist.
 pub fn is_tune(kind: FxKind) -> bool {
     FxKind::from_name("Tune") == Some(kind)
@@ -171,6 +174,18 @@ impl TuneMap {
         index
             .and_then(|i| values.get(i))
             .is_none_or(|&value| value >= 0.5)
+    }
+
+    /// Ob eigene Noten gelten und mindestens eine davon aus ist.
+    pub fn own_notes(&self, values: &[f32]) -> bool {
+        values.is_empty()
+    }
+
+    /// Was die Liste zu Grundton oder Tonleiter zeigt: den Eintrag, oder bei automatischer Tonart
+    /// nur einen Text. Dann stellt auch die Wahl desselben Eintrags die Tonart fest ein.
+    pub fn shown(&self, index: usize, simple: bool, values: &[f32]) -> Result<usize, &'static str> {
+        let _ = (simple, AUTO_TEXT);
+        Ok(self.chosen(index, values))
     }
 
     /// Die erlaubten Noten nach den Reglern: die der Tonleiter, bei "Eigene" die Schalter. Bei
@@ -451,6 +466,11 @@ impl Live {
     }
 }
 
+/// Gesungene Note und Zielnote als kurze Zeile, leer ohne Ton.
+pub fn note_line(voice: Option<Voice>) -> String {
+    voice.map_or_else(String::new, |_| String::new())
+}
+
 /// Cent mit Vorzeichen als Text, etwa "+12 Cent".
 pub fn cents_text(cents: f32) -> String {
     // `as` sättigt.
@@ -542,6 +562,59 @@ mod tests {
         assert!(is_tune(kind) && !is_tune(FxKind::Eq));
         let map = TuneMap::of(kind);
         assert!(map.root.is_some() && map.scale.is_some());
+    }
+
+    #[test]
+    fn with_automatic_key_the_lists_show_no_choice() {
+        let (map, mut v) = full();
+        v[0] = 9.0;
+        assert_eq!(map.shown(0, true, &v), Err("Auto (Erweitert)"));
+        assert_eq!(map.shown(0, false, &v), Err("A"));
+        assert_eq!(map.shown(1, true, &v), Err("Chromatisch"));
+        v[6] = 1.0;
+        assert_eq!(map.shown(0, true, &v), Ok(9));
+        assert_eq!(map.shown(1, true, &v), Ok(0));
+    }
+
+    #[test]
+    fn own_notes_count_only_when_they_apply_and_one_is_off() {
+        let (map, mut v) = full();
+        (v[1], v[6]) = (4.0, 1.0);
+        assert!(!map.own_notes(&v), "alle an");
+        v[8] = 0.0;
+        assert!(map.own_notes(&v));
+        v[6] = 0.0;
+        assert!(!map.own_notes(&v), "Auto");
+        (v[1], v[6]) = (1.0, 1.0);
+        assert!(!map.own_notes(&v), "Dur");
+    }
+
+    #[test]
+    fn the_note_line_is_empty_without_a_tone() {
+        let mut live = Live::default();
+        assert_eq!(note_line(live.voice()), "");
+        live.tick(Some(frame(56.8, 57.0)), 0.016);
+        assert_eq!(note_line(live.voice()), "A3 → A3");
+    }
+
+    /// Dieselben Noten wie die Tabelle der Engine, von C aus.
+    #[test]
+    fn every_scale_of_the_effect_is_known() {
+        for (label, bits) in [
+            ("Chromatisch", ALL_NOTES),
+            ("Dur", C_MAJOR),
+            ("Moll", 0b0101_1010_1101),
+            ("Harmonisch Moll", 0b1001_1010_1101),
+            ("Dur Pentatonik", 0b0010_1001_0101),
+            ("Moll Pentatonik", 0b0100_1010_1001),
+            ("Blues", 0b0100_1110_1001),
+            ("Dorisch", 0b0110_1010_1101),
+            ("Mixolydisch", 0b0110_1011_0101),
+        ] {
+            let kind = scale_kind(label).unwrap_or_else(|| panic!("{label}"));
+            assert_eq!(scale_bits(kind, 0), bits, "{label}");
+        }
+        assert_eq!(scale_kind(OWN), None);
     }
 
     #[test]

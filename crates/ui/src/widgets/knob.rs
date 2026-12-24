@@ -300,6 +300,8 @@ impl KnobState {
 const KNOB_SIZE: f32 = 38.0;
 /// Durchmesser eines Hauptreglers in Pixeln, siehe [`Knob::large`].
 const KNOB_LARGE: f32 = 54.0;
+/// Durchmesser der wenigen Regler einer einfachen Ansicht in Pixeln.
+pub const KNOB_STAR: f32 = 88.0;
 /// Zeilenhöhe von Wert und Name und der Abstand darüber.
 const VALUE_H: f32 = 17.0;
 const LABEL_H: f32 = 15.0;
@@ -310,6 +312,8 @@ pub const KNOB_TEXT_H: f32 = VALUE_H + LABEL_H + 2.0 * TEXT_GAP;
 pub const KNOB_H: f32 = KNOB_SIZE + KNOB_TEXT_H;
 /// Höhe eines Hauptreglers samt Wert und Name.
 pub const KNOB_LARGE_H: f32 = KNOB_LARGE + KNOB_TEXT_H;
+/// Höhe eines Reglers der einfachen Ansicht samt Wert und Name.
+pub const KNOB_STAR_H: f32 = KNOB_STAR + KNOB_TEXT_H;
 /// Breite eines Reglers samt Beschriftung in Pixeln.
 pub const KNOB_W: f32 = 64.0;
 /// Strichstärke der Bögen in Pixeln.

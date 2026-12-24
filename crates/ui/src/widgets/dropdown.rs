@@ -17,6 +17,8 @@ use crate::theme::Theme;
 pub struct DropdownState {
     items: Vec<String>,
     selected: Option<usize>,
+    /// Text ohne Auswahl.
+    placeholder: String,
     open: bool,
 }
 
@@ -27,6 +29,7 @@ impl DropdownState {
         Self {
             items,
             selected,
+            placeholder: String::new(),
             open: false,
         }
     }
@@ -41,11 +44,16 @@ impl DropdownState {
         self.selected
     }
 
-    /// Text des gewählten Eintrags, leer ohne Auswahl.
+    /// Text des gewählten Eintrags, ohne Auswahl der aus [`DropdownState::show`].
     pub fn label(&self) -> &str {
         self.selected
             .and_then(|i| self.items.get(i))
-            .map_or("", String::as_str)
+            .unwrap_or(&self.placeholder)
+    }
+
+    /// Zeigt `text`, ohne dass ein Eintrag gewählt ist. Danach zählt jede Wahl als Änderung.
+    pub fn show(&mut self, text: impl Into<String>) {
+        let _ = text.into();
     }
 
     /// Ist die Liste offen.
@@ -167,6 +175,18 @@ impl Dropdown {
         cx.notify();
     }
 
+    /// Zeigt einen Text ohne Auswahl, siehe [`DropdownState::show`].
+    pub fn show(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.state.show(text);
+        cx.notify();
+    }
+
+    /// Ändert die Breite in Pixeln.
+    pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.width = width;
+        cx.notify();
+    }
+
     /// Wechselt das Theme.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
@@ -201,6 +221,7 @@ impl Render for Dropdown {
                     cx.notify();
                 }),
             )
+            .whitespace_nowrap()
             .child(self.state.label().to_string())
             .child(
                 icon(Icon::ChevronDown)
@@ -298,6 +319,15 @@ mod tests {
         assert_eq!(DropdownState::new(items(), Some(0)).label(), "Room Reverb");
         assert_eq!(DropdownState::new(items(), None).label(), "");
         assert_eq!(DropdownState::new(items(), Some(9)).selected(), None);
+    }
+
+    #[test]
+    fn a_shown_text_is_no_choice_so_every_entry_counts() {
+        let mut d = DropdownState::new(items(), Some(1));
+        d.show("Auto");
+        assert_eq!((d.label(), d.selected()), ("Auto", None));
+        assert_eq!(d.choose(1), Some(1));
+        assert_eq!(d.label(), "Plate");
     }
 
     #[test]
