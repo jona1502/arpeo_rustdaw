@@ -549,7 +549,8 @@ fn short_name(title: &str, name: &'static str) -> &'static str {
     let rest = match name.split_once(' ') {
         // "1 Gain" in "Band 1".
         Some((band, rest)) if title.strip_prefix("Band ") == Some(band) => rest,
-        _ if name == title && title != OUTPUT => "Gain",
+        // Bei Bändern heißt der Gain wie das Band.
+        _ if name == title && !matches!(title, OUTPUT | "Vibrato") => "Gain",
         _ => name
             .strip_prefix(title)
             .and_then(|rest| rest.strip_prefix(' '))
