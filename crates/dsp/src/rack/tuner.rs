@@ -162,6 +162,8 @@ const CATCH: (f32, f32) = (1.6, 0.16);
 const FLEX_SECS: f32 = 0.03;
 /// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
 const RELAX: (f32, f32) = (0.1, 0.4);
+/// Bis zu so vielen Halbtoenen gilt eine Verstimmung der Stimme als eindeutig.
+const LEAN: f32 = 0.35;
 /// Einschwingen des eigenen Vibratos.
 const SWELL_SECS: f32 = 0.25;
 /// Bis zur ersten Zahl (Cent) gilt eine Stimme als richtig, ab der zweiten wird voll korrigiert.
@@ -408,11 +410,9 @@ impl Tuner {
             self.notes = self.finder.notes();
         }
         let hard = self.choice(MODE) == 1;
-        let lean = if self.auto() {
-            self.finder.offset()
-        } else {
-            0.0
-        };
+        // Wer durchweg etwas zu hoch oder zu tief singt, meint trotzdem die Noten.
+        let lean = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
+        let lean = lean.unwrap_or(0.0);
         let patience = if hard {
             HARD_PATIENCE
         } else {
