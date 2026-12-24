@@ -479,7 +479,7 @@ impl Support {
             port_index: Some(port_index),
         });
         let access = Box::new(LV2_Extension_Data_Feature {
-            data_access: link.extension_data.map(|f| f as _),
+            data_access: Some(link.extension_data.unwrap_or(no_data)),
         });
         let numbers = Box::new([link.sample_rate, UPDATE_RATE, 1.0]);
         let float = link.features.urid(c"http://lv2plug.in/ns/ext/atom#Float");
@@ -590,6 +590,11 @@ unsafe extern "C" fn write(
             }
         }
     }
+}
+
+/// Für ein Plugin ohne Erweiterungen. Eine Oberfläche ruft `data-access` ungeprüft auf.
+extern "C" fn no_data(_uri: *const c_char) -> *const c_void {
+    std::ptr::null()
 }
 
 unsafe extern "C" fn map_uri(handle: *mut c_void, uri: *const c_char) -> u32 {

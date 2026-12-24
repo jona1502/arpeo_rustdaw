@@ -123,6 +123,9 @@ struct Lv2 {
     ui: Option<OpenUi>,
     /// Läuft ab dem ersten Fenster aus GTK.
     gtk: Option<GtkThread>,
+    /// Ein geschlossenes Fenster, dessen Oberfläche noch in einem Dialog steckt. Verschwände es,
+    /// zerstörte GTK sie unter den Füßen des Plugins.
+    parked: Option<HostWindow>,
 }
 
 /// Die Anschlüsse ohne Regler, je Art nach Index sortiert.
@@ -225,6 +228,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         mailbox: None,
         ui: None,
         gtk: None,
+        parked: None,
     };
     loaded.warm_up(max_frames as usize);
     Ok(Box::new(loaded))
@@ -557,9 +561,9 @@ impl Instance for Lv2 {
         // Was das Plugin ohne Fenster meldete, ist alt.
         self.shared.to_ui.clear();
         let handle = lock(&self.instance).raw().instance().handle();
-        // SAFETY: Eigener Host Prozess (Vertrag von `run`). Das Fenster lebt, bis `close_gui` die
-        // Oberfläche zerstört hat, die Instanz lebt bis zum Ende des Prozesses. Hält ein Dialog die
-        // Oberfläche länger, meldet der X Server nur Fehler, siehe `x11_errors`.
+        // SAFETY: Eigener Host Prozess (Vertrag von `run`). Das Fenster lebt, bis die Oberfläche
+        // zerstört ist: `close_gui` und der Fehlerweg hier heben es so lange in `parked` auf. Die
+        // Instanz lebt bis zum Ende des Prozesses.
         unsafe {
             if found.needs_gtk() {
                 let gtk = match &mut self.gtk {
@@ -568,11 +572,23 @@ impl Instance for Lv2 {
                         .gtk
                         .insert(GtkThread::start(self.core.signals.clone())?),
                 };
-                let opened = gtk.open(found, link, window.id(), handle)?;
-                self.ui = Some(OpenUi::Gtk(opened));
-                if let Err(e) = window.embed(opened.window) {
-                    self.close_gui();
-                    return Err(e.to_string());
+                if !gtk.closed() {
+                    return Err("Im Plugin ist noch ein Dialog offen".into());
+                }
+                self.parked = None;
+                self.core.signals.gui_closed.store(false, Ordering::Release);
+                let opened = gtk.open(found, link, window.id(), handle);
+                let embedded = opened.and_then(|opened| {
+                    window.embed(opened.window).map_err(|e| e.to_string())?;
+                    Ok(opened)
+                });
+                match embedded {
+                    Ok(opened) => self.ui = Some(OpenUi::Gtk(opened)),
+                    Err(e) => {
+                        gtk.close();
+                        self.park(window);
+                        return Err(e);
+                    }
                 }
             } else {
                 let ui = Ui::open(found, link, window.id(), handle)?;
@@ -592,7 +608,9 @@ impl Instance for Lv2 {
             self.core.signals.changed.store(true, Ordering::Release);
         }
         self.core.watches.clear_timers();
-        self.core.window = None;
+        if let Some(window) = self.core.window.take() {
+            self.park(window);
+        }
     }
 
     fn gui_open(&self) -> bool {
@@ -612,6 +630,16 @@ impl Instance for Lv2 {
             (Some(OpenUi::X11(ui)), _) => ui.resized(size),
             (Some(OpenUi::Gtk(_)), Some(gtk)) => gtk.resize(size),
             _ => {}
+        }
+    }
+}
+
+impl Lv2 {
+    /// Gibt das Fenster frei oder versteckt es, solange seine Oberfläche noch lebt.
+    fn park(&mut self, mut window: HostWindow) {
+        if self.gtk.as_ref().is_some_and(GtkThread::is_closing) {
+            let _ = window.hide();
+            self.parked = Some(window);
         }
     }
 }

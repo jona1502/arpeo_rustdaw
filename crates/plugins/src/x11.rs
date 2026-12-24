@@ -296,6 +296,13 @@ impl HostWindow {
         self.send(r)
     }
 
+    /// Versteckt das Fenster, ohne es zu zerstören.
+    pub fn hide(&mut self) -> io::Result<()> {
+        let mut r = begin(10, 0);
+        push32(&mut r, self.window);
+        self.send(r)
+    }
+
     /// Ändert die Größe auf Wunsch des Plugins.
     pub fn resize(&mut self, size: (u32, u32), resizable: bool) -> io::Result<()> {
         self.size = clamp_size(size);

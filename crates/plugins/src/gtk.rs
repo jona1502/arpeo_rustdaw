@@ -35,15 +35,14 @@ struct Requisition {
 
 /// Die gebrauchten Funktionen, mit der Form aus den Kopfdateien von GTK.
 struct Functions {
-    version: Version,
     init_check: unsafe extern "C" fn(*mut c_int, *mut *mut *mut c_char) -> c_int,
     disable_setlocale: unsafe extern "C" fn(),
     /// Nur GTK 3, sonst nähme es unter Wayland das falsche Fenstersystem.
     allow_backends: Option<unsafe extern "C" fn(*const c_char)>,
+    /// Die Kennung ist in GTK 2 ein `guint32`, hier passt sie in dasselbe Register.
     plug_new: unsafe extern "C" fn(c_ulong) -> Widget,
     plug_id: unsafe extern "C" fn(Widget) -> c_ulong,
     add: unsafe extern "C" fn(Widget, Widget),
-    remove: unsafe extern "C" fn(Widget, Widget),
     show_all: unsafe extern "C" fn(Widget),
     destroy: unsafe extern "C" fn(Widget),
     /// Die gewünschte Größe: in GTK 2 `gtk_widget_size_request`.
@@ -56,6 +55,7 @@ struct Functions {
     iterate: unsafe extern "C" fn(c_int) -> c_int,
     flush: unsafe extern "C" fn(),
     ref_sink: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    unref: unsafe extern "C" fn(*mut c_void),
 }
 
 impl Functions {
@@ -78,14 +78,12 @@ impl Functions {
                 };
             }
             let functions = Self {
-                version,
                 init_check: get!("gtk_init_check")?,
                 disable_setlocale: get!("gtk_disable_setlocale")?,
                 allow_backends: get!("gdk_set_allowed_backends"),
                 plug_new: get!("gtk_plug_new")?,
                 plug_id: get!("gtk_plug_get_id")?,
                 add: get!("gtk_container_add")?,
-                remove: get!("gtk_container_remove")?,
                 show_all: get!("gtk_widget_show_all")?,
                 destroy: get!("gtk_widget_destroy")?,
                 request: get!("gtk_widget_size_request"),
@@ -96,6 +94,7 @@ impl Functions {
                 iterate: get!("gtk_main_iteration_do")?,
                 flush: get!("gdk_flush")?,
                 ref_sink: get!("g_object_ref_sink")?,
+                unref: get!("g_object_unref")?,
             };
             // Nie entladen, GTK verträgt das nicht.
             std::mem::forget(library);
@@ -104,11 +103,14 @@ impl Functions {
     }
 
     fn get(version: Version) -> Option<&'static Self> {
-        static LOADED: OnceLock<Option<Functions>> = OnceLock::new();
-        LOADED
-            .get_or_init(|| Self::load(version))
-            .as_ref()
-            .filter(|f| f.version == version)
+        // Fehlt die eine Version, darf die andere noch zum Zug kommen.
+        static TWO: OnceLock<Option<Functions>> = OnceLock::new();
+        static THREE: OnceLock<Option<Functions>> = OnceLock::new();
+        let loaded = match version {
+            Version::Two => &TWO,
+            Version::Three => &THREE,
+        };
+        loaded.get_or_init(|| Self::load(version)).as_ref()
     }
 }
 
@@ -142,7 +144,8 @@ fn start(gtk: &Functions) -> bool {
             }
             (gtk.init_check)(std::ptr::null_mut(), std::ptr::null_mut()) != 0
         };
-        // GDK beendet den Prozess bei einem Fehler des X Servers.
+        // GDK beendet den Prozess bei einem Fehler des X Servers. Fallen von GDK
+        // (`gdk_error_trap_push`) setzen ihre Behandlung selbst wieder ein.
         crate::x11_errors::survive();
         started
     })
@@ -170,6 +173,9 @@ impl Plug {
         if plug.is_null() {
             return Err("GTK Fenster nicht anlegbar".into());
         }
+        // SAFETY: Ein gültiges Objekt. Der eigene Verweis hält es, auch wenn GTK es von sich aus
+        // zerstört, bis `self` fällt.
+        unsafe { (gtk.ref_sink)(plug) };
         Ok(Self {
             gtk,
             plug,
@@ -253,14 +259,12 @@ impl Plug {
         unsafe { (self.gtk.resize)(self.plug, points(size.width), points(size.height)) };
     }
 
-    /// Nimmt das Bedienelement wieder heraus, bevor die Oberfläche es aufräumt. Manche zerstören
-    /// es dabei selbst, andere nicht. Der eigene Verweis bleibt, der Speicher ist klein.
+    /// Zerstört das Bedienelement, bevor die Oberfläche aufräumt, wie beim Schließen eines Fensters
+    /// aus GTK üblich. Der eigene Verweis hält seinen Speicher, bis `self` fällt.
     pub(crate) fn release(&mut self) {
         if !self.child.is_null() {
-            // SAFETY: Das Bedienelement steckt seit `fill` in diesem Fenster und lebt durch den
-            // eigenen Verweis.
-            unsafe { (self.gtk.remove)(self.plug, self.child) };
-            self.child = std::ptr::null_mut();
+            // SAFETY: Das Bedienelement lebt durch den eigenen Verweis aus `fill`.
+            unsafe { (self.gtk.destroy)(self.child) };
         }
     }
 }
@@ -268,9 +272,13 @@ impl Plug {
 impl Drop for Plug {
     fn drop(&mut self) {
         self.release();
-        // SAFETY: Das Fenster gehört `self` und wird danach nicht mehr benutzt.
+        // SAFETY: Beide leben durch die eigenen Verweise und werden danach nicht mehr benutzt.
         unsafe {
             (self.gtk.destroy)(self.plug);
+            (self.gtk.unref)(self.plug);
+            if !self.child.is_null() {
+                (self.gtk.unref)(self.child);
+            }
         }
         turn(self.gtk);
         // SAFETY: GTK ist gestartet. Danach darf das Fenster darum verschwinden.
