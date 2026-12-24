@@ -119,7 +119,7 @@ fn read(path: &Path) -> Result<(String, String), String> {
 pub(crate) fn document(text: &str, format: &str, what: &str) -> Result<Json, String> {
     let doc = json::parse(text).map_err(|e| format!("beschädigt ({e})"))?;
     if doc.get("format").and_then(Json::as_str) != Some(format) {
-        return Err(format!("kein {what}"));
+        return Err(format!("nicht als {what} gespeichert"));
     }
     match doc.get("version") {
         Some(Json::Number(v)) if *v == VERSION => Ok(doc),

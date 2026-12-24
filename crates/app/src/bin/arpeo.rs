@@ -29,6 +29,7 @@ use rustdaw_app::audio_conf;
 use rustdaw_app::audio_control::AudioController;
 use rustdaw_app::bridge::EngineBridge;
 use rustdaw_app::cached_probe::CachedProbe;
+use rustdaw_app::chain_presets::FileChains;
 use rustdaw_app::chord_decode::AnalysisChords;
 use rustdaw_app::clip_status::LoadStatus;
 use rustdaw_app::decode_probe::AnyProbe;
@@ -49,7 +50,8 @@ use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chords::{ChordAnalyzer, NoAnalyzer};
 use rustdaw_ui::chrome::AudioInfo;
-use rustdaw_ui::fx_presets::{EffectPresets, MemoryPresets};
+use rustdaw_ui::fx_chains::Chain;
+use rustdaw_ui::fx_presets::{EffectPresets, MemoryPresets, MemoryStore, PresetStore};
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
@@ -274,6 +276,11 @@ fn main() {
         Some(files) if !mock_requested() => Arc::new(files),
         _ => Arc::new(MemoryPresets::default()),
     };
+    // Eigene Effektketten (ADR 0073), ebenso.
+    let chains: Arc<dyn PresetStore<Chain>> = match FileChains::for_user() {
+        Some(files) if !mock_requested() => Arc::new(files),
+        _ => Arc::new(MemoryStore::default()),
+    };
     // Speichern und Öffnen. Mit der Mock Engine gibt es keine Sitzungen, gespeichert wird nur, wo
     // der Nutzer es wählt.
     let mut store = FileStore::new(rustdaw_app::project_dirs::current().clone());
@@ -308,6 +315,7 @@ fn main() {
             plugins,
             plugin_instances,
             effect_presets,
+            chains,
         },
     );
 }
