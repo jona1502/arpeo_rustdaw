@@ -313,6 +313,19 @@ fn a_monitored_track_with_live_does_not_wait_for_other_tracks() {
 }
 
 #[test]
+fn a_monitored_track_with_live_still_waits_in_its_group() {
+    let mut plan = pair(0, &[0.0]);
+    plan.tracks.push(track(1.0, 2));
+    plan.tracks[1].output = Some(2);
+    let (mut e, mut tx) = start(plan, TUNE, |tx| denoise(tx, InsertTarget::Plan(0), 0));
+    let (mut input, ctl) = e.take_monitor().unwrap();
+    ctl.set_track(1, true);
+    live(&mut tx, TUNE, true);
+    // Die Gruppe traegt auch andere Spuren, ihr Ausgang wartet weiter.
+    assert_eq!(heard_after(&mut e, &mut input), DENOISE);
+}
+
+#[test]
 fn a_monitored_track_with_live_still_waits_for_the_master_inserts() {
     let (mut e, mut tx, mut input, _ctl) = monitored(|tx| denoise(tx, InsertTarget::Master, 0));
     live(&mut tx, TUNE, true);
@@ -331,6 +344,9 @@ fn the_end_of_monitoring_brings_the_compensation_back() {
         input.push(&[0.0; 512], 2);
         out.extend(render(&mut e, 256, 256));
     }
+    // Beim Mithoeren wartet die ganze Spur nicht, also auch ihr Clip nicht: er liegt vorn.
+    let ahead = &out[out.len() - 2_000..];
+    assert!(ahead.iter().any(|f| (f[0] - f[1]).abs() > 0.01));
     ctl.set_track(1, false);
     let done = out.len();
     out.extend(render(&mut e, 12_000, 256));

@@ -4,6 +4,8 @@
 //! Ergebnisse ausgeben), waehrend ein Test misst. Ein globaler Zaehler sah das als Allokation
 //! des Tests.
 
+mod switched;
+
 use rustdaw_engine::{Command, demo_engine};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
@@ -1571,6 +1573,48 @@ fn render_with_metronome_clicks_does_not_allocate() {
         engine.render(&mut large);
     }
     assert_eq!(allocs(), before);
+}
+
+#[test]
+fn switching_the_latency_neither_allocates_nor_frees() {
+    use rustdaw_engine::{InsertKind, InsertTarget, Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let mut plan = Plan::new(1, 48_000);
+    plan.tempo = TempoTable::constant(1.0);
+    plan.tracks = vec![PlanTrack::default(); 2];
+    for (i, t) in plan.tracks.iter_mut().enumerate() {
+        t.inserts = Some(i);
+    }
+    tx.set_plan(Box::new(plan)).unwrap();
+    tx.send(Command::SetInsertKind {
+        target: InsertTarget::Plan(0),
+        slot: 0,
+        kind: Some(InsertKind::Denoise),
+    })
+    .unwrap();
+    let target = InsertTarget::Plan(1);
+    tx.install(target, 0, switched::switched()).unwrap();
+    let mut out = vec![0.0f32; 2 * 300];
+    engine.render(&mut out);
+    let (before, freed) = (allocs(), frees());
+    for i in 0..300 {
+        ctl.set_track(1, i % 40 < 20);
+        input.push(&out, 2);
+        if i % 7 == 0 {
+            tx.send(Command::SetInsertParam {
+                target,
+                slot: 0,
+                param: switched::LIVE,
+                value: f32::from(i % 2 == 0),
+            })
+            .unwrap();
+        }
+        engine.render(&mut out);
+    }
+    assert_eq!((allocs(), frees()), (before, freed));
+    unmeasured(|| tx.reclaim());
 }
 
 #[test]
