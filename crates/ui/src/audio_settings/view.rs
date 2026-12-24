@@ -6,8 +6,8 @@
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
-    Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use super::devices::{AudioSelection, DeviceList, StreamTiming};
@@ -25,6 +25,10 @@ use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 pub const WINDOW_W: f32 = 660.0;
 /// Breite der Beschriftungen links in Pixeln.
 const LABEL_W: f32 = 150.0;
+/// Abstand zwischen Beschriftung und Auswahlfeld in Pixeln.
+const LABEL_GAP: f32 = 12.0;
+/// Abstand zum oberen und unteren Rand des Hauptfensters, wenn der Platz knapp ist.
+const WINDOW_MARGIN: f32 = 12.0;
 /// Breite der Auswahlfelder in Pixeln.
 const FIELD_W: f32 = 440.0;
 /// Höhe der Knöpfe in Pixeln.
@@ -253,12 +257,18 @@ fn row(
     t: &Theme,
     content: impl IntoElement,
 ) -> gpui::Div {
-    let mut text = div().flex().flex_col().w(px(LABEL_W)).flex_none().child(
-        div()
-            .text_size(px(FONT_LABEL))
-            .text_color(Hsla::from(t.text))
-            .child(label),
-    );
+    let mut text = div()
+        .debug_selector(|| format!("audio-label-{label}"))
+        .flex()
+        .flex_col()
+        .w(px(LABEL_W))
+        .flex_none()
+        .child(
+            div()
+                .text_size(px(FONT_LABEL))
+                .text_color(Hsla::from(t.text))
+                .child(label),
+        );
     if let Some(hint) = hint {
         text = text.child(
             div()
@@ -270,9 +280,14 @@ fn row(
     div()
         .flex()
         .items_center()
+        .gap(px(LABEL_GAP))
         .min_h(px(DROPDOWN_H))
         .child(text)
-        .child(content)
+        .child(
+            div()
+                .debug_selector(|| format!("audio-field-{label}"))
+                .child(content),
+        )
 }
 
 /// Ein Knopf, aktiv mit Akzent oder gedämpft.
@@ -285,6 +300,7 @@ fn button(
 ) -> gpui::Stateful<gpui::Div> {
     let base = div()
         .id(id)
+        .debug_selector(|| id.into())
         .flex()
         .flex_none()
         .items_center()
@@ -404,6 +420,7 @@ impl Render for AudioSettings {
 
         let panel = div()
             .id("audio-settings")
+            .debug_selector(|| "audio-settings".into())
             .key_context("AudioSettings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -411,6 +428,7 @@ impl Render for AudioSettings {
             .flex()
             .flex_col()
             .w(px(WINDOW_W))
+            .max_h_full()
             .rounded(px(POPUP_RADIUS))
             .border_1()
             .border_color(Hsla::from(t.border_strong))
@@ -437,6 +455,7 @@ impl Render for AudioSettings {
                     .child(
                         div()
                             .id("audio-settings-close")
+                            .debug_selector(|| "audio-settings-close".into())
                             .w(px(20.0))
                             .h(px(20.0))
                             .cursor_pointer()
@@ -448,51 +467,71 @@ impl Render for AudioSettings {
                     ),
             )
             .child(
+                // Bei wenig Platz scrollen die Zeilen, Kopf und Knöpfe bleiben stehen.
+                div()
+                    .id("audio-settings-rows")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .p(px(POPUP_PAD_X))
+                            .pb(px(14.0))
+                            .child(row(
+                                "Ausgabegerät",
+                                None,
+                                &t,
+                                field_with_line(self.output.clone(), m.playing_text()),
+                            ))
+                            .child(row(
+                                "Eingabegerät",
+                                Some("für Aufnahme und Mithören"),
+                                &t,
+                                field_with_line(self.input.clone(), m.input_device_text()),
+                            ))
+                            .child(row(
+                                "Eingangskanäle",
+                                Some("Mono wird mittig gespielt"),
+                                &t,
+                                field_with_line(self.channels.clone(), m.input_channels_text()),
+                            ))
+                            .child(row(
+                                "MIDI Eingang",
+                                Some("spielt das Instrument der gewählten MIDI Spur"),
+                                &t,
+                                field_with_line(self.midi.clone(), m.midi_text()),
+                            ))
+                            .children(
+                                advanced
+                                    .map(|toggle| div().pl(px(LABEL_W + LABEL_GAP)).child(toggle)),
+                            )
+                            .child(row("Sample Rate", None, &t, self.rate.clone()))
+                            .child(row("Puffergröße", None, &t, self.buffer.clone()))
+                            .child(row(
+                                "Latenz",
+                                Some("aus Puffer und Rate"),
+                                &t,
+                                value(m.latency_text()),
+                            ))
+                            .child(row(
+                                "Gemessen",
+                                Some("Block und Ausgabe Latenz laut Treiber"),
+                                &t,
+                                value(m.timing_text()),
+                            ))
+                            .child(row("Aussetzer", None, &t, dropouts)),
+                    ),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .gap(px(14.0))
-                    .p(px(POPUP_PAD_X))
-                    .child(row(
-                        "Ausgabegerät",
-                        None,
-                        &t,
-                        field_with_line(self.output.clone(), m.playing_text()),
-                    ))
-                    .child(row(
-                        "Eingabegerät",
-                        Some("für Aufnahme und Mithören"),
-                        &t,
-                        field_with_line(self.input.clone(), m.input_device_text()),
-                    ))
-                    .child(row(
-                        "Eingangskanäle",
-                        Some("Mono wird mittig gespielt"),
-                        &t,
-                        field_with_line(self.channels.clone(), m.input_channels_text()),
-                    ))
-                    .child(row(
-                        "MIDI Eingang",
-                        Some("spielt das Instrument der gewählten MIDI Spur"),
-                        &t,
-                        field_with_line(self.midi.clone(), m.midi_text()),
-                    ))
-                    .children(advanced.map(|toggle| div().pl(px(LABEL_W)).child(toggle)))
-                    .child(row("Sample Rate", None, &t, self.rate.clone()))
-                    .child(row("Puffergröße", None, &t, self.buffer.clone()))
-                    .child(row(
-                        "Latenz",
-                        Some("aus Puffer und Rate"),
-                        &t,
-                        value(m.latency_text()),
-                    ))
-                    .child(row(
-                        "Gemessen",
-                        Some("Block und Ausgabe Latenz laut Treiber"),
-                        &t,
-                        value(m.timing_text()),
-                    ))
-                    .child(row("Aussetzer", None, &t, dropouts))
+                    .px(px(POPUP_PAD_X))
+                    .pb(px(POPUP_PAD_X))
                     .child(div().min_h(px(16.0)).children(status))
                     .child(
                         div()
@@ -545,6 +584,7 @@ impl Render for AudioSettings {
             .top_0()
             .left_0()
             .size_full()
+            .py(px(WINDOW_MARGIN))
             .flex()
             .items_center()
             .justify_center()
@@ -564,3 +604,7 @@ impl Render for AudioSettings {
             .child(panel)
     }
 }
+
+#[cfg(test)]
+#[path = "view_tests.rs"]
+mod tests;
