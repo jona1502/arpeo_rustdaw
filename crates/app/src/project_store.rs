@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustdaw_model::{ProjectDocument, Repair};
+use rustdaw_ui::midi_learn::MidiMap;
 use rustdaw_ui::persist::{
     AutosaveJob, Moved, Opened, ProjectStore, Recovery, Release, SaveRequest, Saved, Target,
 };
 
 use crate::backup;
+use crate::controller_file;
 use crate::project_dirs::{
     AUDIO_FILES, BACKUP, BOUNCED_FILES, CurrentProject, ProjectDirs, unix_now,
 };
@@ -446,6 +448,14 @@ impl ProjectStore for FileStore {
             release,
             moved,
         })
+    }
+
+    fn save_controllers(&self, file: &Path, map: &MidiMap) -> Result<(), String> {
+        controller_file::save(file, map).map_err(|e| e.to_string())
+    }
+
+    fn load_controllers(&self, file: &Path) -> (MidiMap, Option<String>) {
+        controller_file::load(file)
     }
 
     fn release(&self, release: &Release) {

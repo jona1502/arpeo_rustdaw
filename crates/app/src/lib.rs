@@ -19,6 +19,8 @@ pub mod clip_loader;
 pub mod clip_status;
 pub mod clip_sync;
 #[cfg(feature = "gui")]
+pub mod controller_file;
+#[cfg(feature = "gui")]
 pub mod decode_probe;
 pub mod export;
 pub mod freeze;
