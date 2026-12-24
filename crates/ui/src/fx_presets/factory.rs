@@ -276,9 +276,10 @@ const TUNE: [FactoryPreset; 3] = [
     preset("Harter Effekt", &[("Tempo", 0.0), ("Natürlich", 0.0)]),
 ];
 
+// Alle mit Ausgang 0 dB, sonst gingen sie über 0 dBFS.
 const SOFT_CLIP: [FactoryPreset; 4] = [
-    preset("Beat Master", &[("Schwelle", -4.0), ("Ausgang", 1.5)]),
-    preset("Drums", &[("Schwelle", -8.0), ("Ausgang", 2.5)]),
-    preset("808", &[("Schwelle", -12.0), ("Ausgang", 3.5)]),
-    preset("Sehr laut", &[("Schwelle", -18.0), ("Ausgang", 4.5)]),
+    preset("Beat Master", &[("Schwelle", -6.0)]),
+    preset("Drums", &[("Schwelle", -9.0)]),
+    preset("808", &[("Schwelle", -14.0)]),
+    preset("Sehr laut", &[("Schwelle", -20.0)]),
 ];
