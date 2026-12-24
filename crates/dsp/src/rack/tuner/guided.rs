@@ -519,3 +519,47 @@ fn melody_colour() {
         }
     }
 }
+
+/// Eine Melodie weit ueber der Stimme braucht viele Stuecke zugleich. Keines darf fehlen, sonst
+/// hat der Pegel Loecher.
+#[test]
+fn a_melody_far_above_the_voice_leaves_no_holes() {
+    let x = voice(SR, 1.2, |_| 110.0);
+    for (note, transpose) in [
+        (72, 0.0),
+        (74, 0.0),
+        (79, 0.0),
+        (96, 0.0),
+        (69, 12.0),
+        (76, 12.0),
+    ] {
+        for (hard, live) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut fx = build(hard, live, true);
+            fx.set_param(super::OCTAVE, 1.0);
+            fx.set_param(super::TRANSPOSE, transpose);
+            let step = [NoteStep {
+                at: 0,
+                notes: 1 << note,
+            }];
+            let y = play(&mut fx, &x, &step);
+            // Pegel je 10 ms: glatt, ohne Loecher.
+            let y = &y[24_000..52_800];
+            let least = y
+                .chunks(480)
+                .map(|c| f64::from(rms(c)))
+                .fold(f64::MAX, f64::min);
+            let hole = db(least / f64::from(rms(y)));
+            // Bis zwei Oktaven und eine Terz genau, darueber dieselbe Note in tieferer Oktave.
+            let mut goal = f64::from(note) + f64::from(transpose);
+            while goal - 45.0 > 28.0 {
+                goal -= 12.0;
+            }
+            let off = cents_off(y, SR, note_hz(goal));
+            println!(
+                "Note {note}{transpose:+}, Hart {hard}, Live {live}: {hole:.1} dB, {off:.1} Cent"
+            );
+            assert!(hole > -0.6, "{note}{transpose:+}: {hole:.1} dB");
+            assert!(off.abs() < 10.0, "{note}{transpose:+}: {off:.1} Cent");
+        }
+    }
+}
