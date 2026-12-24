@@ -37,6 +37,10 @@ pub enum Unit {
     Ms,
     /// Anteil 0 bis 1, angezeigt als Prozent.
     Percent,
+    /// Cent, angezeigt als "ct" ohne Nachkommastellen.
+    Cent,
+    /// Halbtöne, angezeigt als "HT".
+    Semitones,
 }
 
 /// Wegstrecke in Pixeln für den ganzen Bereich beim Ziehen.
@@ -144,6 +148,12 @@ impl KnobSpec {
             Unit::Ms if v >= 100.0 => format!("{} ms", decimal(v, 0, false)),
             Unit::Ms => format!("{} ms", decimal(v, 1, true)),
             Unit::Percent => format!("{} %", decimal(v * 100.0, 0, false)),
+            Unit::Cent => decimal(v, 2, false),
+            Unit::Semitones => {
+                // Ohne Vorzeichen vor der Null.
+                let r = (v * 10.0).round() / 10.0 + 0.0;
+                decimal(r, 2, false)
+            }
             Unit::None if v.abs() >= 10.0 => decimal(v, 1, false),
             Unit::None => decimal(v, 2, false),
         }
@@ -288,6 +298,18 @@ impl KnobState {
 
 /// Durchmesser des Reglers in Pixeln.
 const KNOB_SIZE: f32 = 38.0;
+/// Durchmesser eines Hauptreglers in Pixeln, siehe [`Knob::large`].
+const KNOB_LARGE: f32 = 54.0;
+/// Zeilenhöhe von Wert und Name und der Abstand darüber.
+const VALUE_H: f32 = 17.0;
+const LABEL_H: f32 = 15.0;
+const TEXT_GAP: f32 = 2.0;
+/// Höhe von Wert und Name unter der Scheibe.
+pub const KNOB_TEXT_H: f32 = VALUE_H + LABEL_H + 2.0 * TEXT_GAP;
+/// Höhe eines Reglers samt Wert und Name.
+pub const KNOB_H: f32 = KNOB_SIZE + KNOB_TEXT_H;
+/// Höhe eines Hauptreglers samt Wert und Name.
+pub const KNOB_LARGE_H: f32 = KNOB_LARGE + KNOB_TEXT_H;
 /// Breite eines Reglers samt Beschriftung in Pixeln.
 pub const KNOB_W: f32 = 64.0;
 /// Strichstärke der Bögen in Pixeln.
@@ -314,6 +336,10 @@ pub struct Knob {
     state: KnobState,
     label: SharedString,
     theme: Theme,
+    /// Durchmesser in Pixeln.
+    face: f32,
+    /// Höhe samt Wert und Name in Pixeln.
+    height: f32,
 }
 
 impl Knob {
@@ -323,7 +349,23 @@ impl Knob {
             state: KnobState::new(spec),
             label: label.into(),
             theme,
+            face: KNOB_SIZE,
+            height: KNOB_H,
         }
+    }
+
+    /// Derselbe Regler größer, für das Wichtigste eines Effekts.
+    pub fn large(mut self) -> Self {
+        self.face = KNOB_LARGE;
+        self.height = KNOB_LARGE_H;
+        self
+    }
+
+    /// Dehnt den Platz für die Scheibe, bis der Regler `height` hoch ist. So stehen neben einem
+    /// Hauptregler alle Scheiben auf einer Mittellinie und alle Namen auf einer Linie.
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.height = height.max(self.face + KNOB_TEXT_H);
+        self
     }
 
     /// Der aktuelle Wert.
@@ -442,8 +484,8 @@ impl Render for Knob {
         let track = Hsla::from(t.meter_bg);
         let accent = Hsla::from(t.accent);
         let pointer = Hsla::from(t.text);
-        let radius = (KNOB_SIZE - ARC_WIDTH) / 2.0;
-        let face = div().relative().flex_none().size(px(KNOB_SIZE)).child(
+        let radius = (self.face - ARC_WIDTH) / 2.0;
+        let face = div().relative().flex_none().size(px(self.face)).child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
@@ -485,8 +527,10 @@ impl Render for Knob {
             .flex_col()
             .flex_none()
             .items_center()
-            .gap(px(2.0))
-            .w(px(KNOB_W))
+            .gap(px(TEXT_GAP))
+            .h(px(self.height))
+            .min_w(px(KNOB_W))
+            .whitespace_nowrap()
             .cursor_ns_resize()
             .on_mouse_down(
                 MouseButton::Left,
@@ -495,9 +539,10 @@ impl Render for Knob {
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                 this.on_scroll(event.delta, event.modifiers.shift, cx);
             }))
-            .child(face)
+            .child(div().flex().flex_1().items_center().child(face))
             .child(
                 div()
+                    .line_height(px(VALUE_H))
                     .text_size(px(FONT_CHIP))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Hsla::from(t.text))
@@ -505,6 +550,7 @@ impl Render for Knob {
             )
             .child(
                 div()
+                    .line_height(px(LABEL_H))
                     .text_size(px(FONT_SMALL))
                     .text_color(Hsla::from(t.text_muted))
                     .child(self.label.clone()),
@@ -523,6 +569,17 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3 * (1.0 + b.abs())
+    }
+
+    #[test]
+    fn cents_and_semitones_show_whole_steps_without_decimals() {
+        let ct = KnobSpec::new(-100.0, 100.0, 0.0, Mapping::Linear, Unit::Cent);
+        assert_eq!(ct.format(8.0), "8 ct");
+        assert_eq!(ct.format(-0.3), "0 ct");
+        let ht = KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::Semitones);
+        assert_eq!(ht.format(-3.0), "-3 HT");
+        assert_eq!(ht.format(1.52), "1,5 HT");
+        assert_eq!(ht.format(-0.01), "0 HT");
     }
 
     #[test]
