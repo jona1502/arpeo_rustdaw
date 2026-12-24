@@ -4,7 +4,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
 use rustdaw_model::{KeyChange, KeyMode};
 
 use super::*;
-use crate::link::{PitchFrame, RecordingLink};
+use crate::link::{PitchFrame, RecordingLink, ToneFrame};
 use crate::mock::demo_rows;
 use crate::tune::TuneMap;
 
@@ -51,9 +51,11 @@ fn tick(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 
 fn sung() -> PitchFrame {
     PitchFrame {
-        pitch: 57.2,
-        target: 57.0,
-        cents: -20.0,
+        tone: Some(ToneFrame {
+            pitch: 57.2,
+            target: 57.0,
+            cents: -20.0,
+        }),
         key: Some((9, KeyMode::Minor)),
         certainty: 0.9,
         notes: 0xfff,

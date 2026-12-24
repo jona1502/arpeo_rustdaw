@@ -2020,9 +2020,11 @@ pub fn live_of(msg: rustdaw_ui::link::LiveMsg) -> LiveNote {
 fn pitch_frame(reading: &PitchReading) -> rustdaw_ui::link::PitchFrame {
     use rustdaw_model::KeyMode;
     rustdaw_ui::link::PitchFrame {
-        pitch: reading.pitch,
-        target: reading.target,
-        cents: reading.cents,
+        tone: reading.tone.map(|tone| rustdaw_ui::link::ToneFrame {
+            pitch: tone.pitch,
+            target: tone.target,
+            cents: tone.cents,
+        }),
         key: reading.key.map(|key| {
             let mode = if key.minor {
                 KeyMode::Minor
@@ -3699,9 +3701,11 @@ mod tests {
     fn a_pitch_reading_keeps_its_values_for_the_window() {
         use rustdaw_model::KeyMode;
         let reading = PitchReading {
-            pitch: 57.2,
-            target: 57.0,
-            cents: -20.0,
+            tone: Some(rustdaw_engine::PitchTone {
+                pitch: 57.2,
+                target: 57.0,
+                cents: -20.0,
+            }),
             key: Some(rustdaw_engine::PitchKey {
                 tonic: 9,
                 minor: true,
@@ -3711,8 +3715,14 @@ mod tests {
         };
         let frame = pitch_frame(&reading);
         assert_eq!(frame.key, Some((9, KeyMode::Minor)));
-        assert_eq!((frame.pitch, frame.target), (57.2, 57.0));
-        assert_eq!((frame.cents, frame.certainty), (-20.0, 0.8));
+        let tone = frame.tone.unwrap();
+        assert_eq!((tone.pitch, tone.target, tone.cents), (57.2, 57.0, -20.0));
+        assert_eq!(frame.certainty, 0.8);
+        let pause = pitch_frame(&PitchReading {
+            tone: None,
+            ..reading
+        });
+        assert_eq!((pause.tone, pause.key), (None, frame.key));
         assert_eq!(frame.notes, 0b101);
     }
 

@@ -75,18 +75,26 @@ pub struct LiveTake {
 /// Anzeige: nichts davon gelangt ins Projekt.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PitchFrame {
+    /// Der laufende Ton, `None` in Pausen und bei stimmlosen Lauten.
+    pub tone: Option<ToneFrame>,
+    /// Erkannte Tonart als Grundton (0 ist C) und Geschlecht, `None`, solange keine feststeht.
+    /// Sie bleibt in Pausen stehen.
+    pub key: Option<(u8, KeyMode)>,
+    /// Sicherheit der erkannten Tonart, 0 bis 1.
+    pub certainty: f32,
+    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
+    pub notes: u16,
+}
+
+/// Ein gesungener Ton und seine Korrektur, Teil von [`PitchFrame`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToneFrame {
     /// Gesungene Tonhöhe in Halbtönen (MIDI, 69 ist das A mit 440 Hz).
     pub pitch: f32,
     /// Zielnote in Halbtönen.
     pub target: f32,
     /// Was die Korrektur gerade hinzugibt, in Cent. Gesungen plus Korrektur ist der Ausgang.
     pub cents: f32,
-    /// Erkannte Tonart als Grundton (0 ist C) und Geschlecht, `None`, solange keine feststeht.
-    pub key: Option<(u8, KeyMode)>,
-    /// Sicherheit der erkannten Tonart, 0 bis 1.
-    pub certainty: f32,
-    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
-    pub notes: u16,
 }
 
 /// Ein Bild der Spektrum Anzeige eines Insert Platzes (ADR 0050). Nur Anzeige: nichts davon
@@ -186,8 +194,8 @@ pub trait EngineLink: 'static {
         0.0
     }
 
-    /// Was die Tonhöhen Korrektur im Insert Platz gerade hört (ADR 0070), `None` ohne Ton, im
-    /// Bypass und bei anderen Effekten. Wer nichts misst, ignoriert es (Voreinstellung).
+    /// Was die Tonhöhen Korrektur im Insert Platz gerade hört (ADR 0070), `None` im Bypass
+    /// und bei anderen Effekten. Wer nichts misst, ignoriert es (Voreinstellung).
     fn insert_pitch(&self, target: (InsertOwner, usize)) -> Option<PitchFrame> {
         let _ = target;
         None

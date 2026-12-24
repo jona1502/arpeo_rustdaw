@@ -165,18 +165,25 @@ impl Param {
 /// Was eine Tonhoehen Korrektur gerade hoert und tut, nur fuer die Anzeige.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PitchReading {
+    /// Der laufende Ton, `None` in Pausen und bei stimmlosen Lauten.
+    pub tone: Option<PitchTone>,
+    /// Erkannte Tonart, `None`, solange keine feststeht. Sie bleibt in Pausen stehen.
+    pub key: Option<PitchKey>,
+    /// Sicherheit der erkannten Tonart, 0 bis 1.
+    pub certainty: f32,
+    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
+    pub notes: u16,
+}
+
+/// Ein gesungener Ton und seine Korrektur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PitchTone {
     /// Gesungene Tonhoehe in Halbtoenen (MIDI, 69 ist A mit 440 Hz).
     pub pitch: f32,
     /// Zielnote in Halbtoenen.
     pub target: f32,
     /// Was die Korrektur gerade hinzugibt, in Cent. Gesungen plus Korrektur ist der Ausgang.
     pub cents: f32,
-    /// Erkannte Tonart, `None`, solange keine feststeht.
-    pub key: Option<PitchKey>,
-    /// Sicherheit der erkannten Tonart, 0 bis 1.
-    pub certainty: f32,
-    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
-    pub notes: u16,
 }
 
 /// Eine Tonart in Dur oder Moll.
@@ -214,8 +221,8 @@ pub trait RackEffect: Effect + Send {
         None
     }
 
-    /// Was der Effekt gerade hoert, nur fuer die Anzeige. `None` ohne erkannten Ton und bei
-    /// allen Arten, die keine Tonhoehe messen. Laeuft im Audio Thread nach jedem Stueck.
+    /// Was der Effekt gerade hoert, nur fuer die Anzeige. `None` nur bei Arten, die keine
+    /// Tonhoehe messen, ohne Ton ist allein `tone` leer. Laeuft im Audio Thread nach jedem Stueck.
     fn pitch_reading(&self) -> Option<PitchReading> {
         None
     }

@@ -10,7 +10,7 @@ use rustdaw_analysis::theory::ScaleKind;
 use rustdaw_model::KeyMode;
 
 use crate::fx_params::{Control, FxKind, FxParam};
-use crate::link::PitchFrame;
+use crate::link::{PitchFrame, ToneFrame};
 
 /// Namen der zwölf Noten ab C, wie die Regler des Effekts sie nennen.
 pub const NOTE_NAMES: [&str; 12] = [
@@ -355,10 +355,20 @@ impl Live {
     /// Nimmt nach `dt` Sekunden den Messwert der Engine auf. `true`, wenn sich die Anzeige ändert.
     pub fn tick(&mut self, frame: Option<PitchFrame>, dt: f32) -> bool {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let frame =
-            frame.filter(|f| f.pitch.is_finite() && f.target.is_finite() && f.cents.is_finite());
-        let moved = !self.points.is_empty() || frame.is_some();
-        let before = self.voice;
+        let before = (self.voice, self.detected);
+        // Ohne Messwert ruht der Effekt nur, dann bleibt die Tonart. Meldet er keine, ist sie weg.
+        if let Some(frame) = frame.as_ref().filter(|f| f.tone.is_some()) {
+            self.detected = frame.key.map(|(tonic, mode)| Detected {
+                tonic: tonic % 12,
+                mode,
+                // `as` macht aus NaN 0.
+                percent: (frame.certainty.clamp(0.0, 1.0) * 100.0).round() as u8,
+            });
+        }
+        let tone = frame
+            .and_then(|f| Some((f.tone?, f.notes)))
+            .filter(|(t, _)| t.pitch.is_finite() && t.target.is_finite() && t.cents.is_finite());
+        let moved = !self.points.is_empty() || tone.is_some();
         for point in &mut self.points {
             point.age += dt;
         }
@@ -366,8 +376,8 @@ impl Live {
         while self.points.get(1).is_some_and(|p| p.age > SPAN) || self.points.len() >= MAX_POINTS {
             self.points.pop_front();
         }
-        match frame {
-            Some(frame) => self.hear(&frame, dt),
+        match tone {
+            Some((tone, notes)) => self.hear(tone, notes, dt),
             None => {
                 self.quiet += dt;
                 if self.quiet >= HOLD {
@@ -384,13 +394,13 @@ impl Live {
                 }
             }
         }
-        moved || before != self.voice
+        moved || before != (self.voice, self.detected)
     }
 
-    fn hear(&mut self, frame: &PitchFrame, dt: f32) {
+    fn hear(&mut self, tone: ToneFrame, notes: u16, dt: f32) {
         self.quiet = 0.0;
-        let pitch = frame.pitch.clamp(0.0, 200.0);
-        let fixed = pitch + frame.cents / 100.0;
+        let pitch = tone.pitch.clamp(0.0, 200.0);
+        let fixed = pitch + tone.cents / 100.0;
         if self.points.is_empty() {
             self.centre = pitch.round();
         }
@@ -402,8 +412,8 @@ impl Live {
             voice: Some((pitch, fixed)),
         });
         // `as` sättigt, beide Werte sind endlich.
-        let target = frame.target.round() as i32;
-        let (off, fix) = ((pitch - frame.target) * 100.0, frame.cents);
+        let target = tone.target.round() as i32;
+        let (off, fix) = ((pitch - tone.target) * 100.0, tone.cents);
         let glide = 1.0 - (-dt / NEEDLE).exp();
         let (off, fix) = match self.voice {
             Some(v) if v.target == target => {
@@ -416,17 +426,8 @@ impl Live {
             target,
             off,
             fix,
-            notes: frame.notes & ALL_NOTES,
+            notes: notes & ALL_NOTES,
         });
-        if let Some((tonic, mode)) = frame.key {
-            // `as` macht aus NaN 0.
-            let percent = (frame.certainty.clamp(0.0, 1.0) * 100.0).round() as u8;
-            self.detected = Some(Detected {
-                tonic: tonic % 12,
-                mode,
-                percent,
-            });
-        }
     }
 
     /// Die Linien des Verlaufs, an Pausen und weiten Sprüngen getrennt, ältester Punkt zuerst.
@@ -514,9 +515,11 @@ mod tests {
 
     fn frame(pitch: f32, target: f32) -> PitchFrame {
         PitchFrame {
-            pitch,
-            target,
-            cents: (target - pitch) * 100.0,
+            tone: Some(ToneFrame {
+                pitch,
+                target,
+                cents: (target - pitch) * 100.0,
+            }),
             key: None,
             certainty: 0.0,
             notes: ALL_NOTES,
@@ -682,13 +685,35 @@ mod tests {
             ..frame(57.0, 57.0)
         };
         live.tick(Some(heard), 0.016);
+        let pause = PitchFrame {
+            tone: None,
+            ..heard
+        };
         for _ in 0..300 {
-            live.tick(None, 0.016);
+            live.tick(Some(pause), 0.016);
         }
+        assert!(live.voice().is_none() && live.strokes().is_empty());
+        assert!(!live.tick(Some(pause), 0.016), "nichts zu zeichnen");
+        // Der Effekt schläft, danach geht das Fenster zu.
+        live.tick(None, 0.016);
         live.clear();
         let d = live.detected().unwrap();
         assert_eq!((d.tonic, d.mode, d.percent), (9, KeyMode::Minor, 82));
         assert_eq!(key_name(d.tonic, d.mode), "A Moll");
+    }
+
+    #[test]
+    fn the_key_follows_the_effect_in_a_pause() {
+        let mut live = Live::default();
+        let pause = |key| PitchFrame {
+            tone: None,
+            key,
+            ..frame(0.0, 0.0)
+        };
+        assert!(live.tick(Some(pause(Some((0, KeyMode::Major)))), 0.016));
+        assert_eq!(live.detected().map(|d| d.tonic), Some(0));
+        assert!(live.tick(Some(pause(None)), 0.016), "zurückgesetzt");
+        assert_eq!(live.detected(), None);
     }
 
     #[test]

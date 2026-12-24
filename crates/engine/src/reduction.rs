@@ -10,14 +10,15 @@
 //! Innerhalb eines `render` zaehlt die groesste Absenkung aller Stuecke.
 //!
 //! Dieselbe Bank traegt die Messwerte der Tonhoehen Korrektur (ADR 0070), zwei `AtomicU64` je
-//! Platz: Tonhoehe, Ziel und Korrektur in einem, Tonart und Noten im anderen. Jedes Wort traegt
-//! seine Nummer und ist fuer sich nie halb geschrieben. Hier zaehlt der letzte Wert, und er gilt
-//! auch ohne Wiedergabe, damit das Mithoeren des Eingangs etwas zeigt.
+//! Platz: der Ton in einem, Tonart und Noten im anderen. Beide tragen eine laufende Nummer je
+//! Meldung. Der Leser nimmt sie nur zusammen, wenn die Nummern passen, und liest sonst neu. Hier
+//! zaehlt der letzte Wert, und er gilt auch ohne Wiedergabe, damit das Mithoeren des Eingangs
+//! etwas zeigt. In einer Pause fehlt nur der Ton, die Tonart bleibt.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use rustdaw_dsp::rack::{PitchKey, PitchReading};
+use rustdaw_dsp::rack::{PitchKey, PitchReading, PitchTone};
 
 use crate::insert::{INSERT_SLOTS, InsertTarget};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -26,7 +27,7 @@ use crate::plan_mix::PLAN_MIX_TRACKS;
 #[derive(Debug)]
 struct Bank {
     slots: Box<[AtomicU64]>,
-    /// Messwerte der Tonhoehen Korrektur je Platz, siehe [`pack_voice`] und [`pack_key`].
+    /// Messwerte der Tonhoehen Korrektur je Platz, siehe [`pack_tone`] und [`pack_key`].
     pitch: Box<[[AtomicU64; 2]]>,
     /// Anzahl der Spuren des Testmusters.
     tracks: usize,
@@ -72,39 +73,50 @@ impl ReductionReader {
         if fresh(stamp, block) { db } else { 0.0 }
     }
 
-    /// Was die Tonhoehen Korrektur im Platz im letzten `render` gehoert hat. `None` ohne Ton, im
-    /// Bypass, bei einem anderen Effekt und bei unbekanntem Ziel.
+    /// Was die Tonhoehen Korrektur im Platz im letzten `render` gehoert hat, Ton und Tonart aus
+    /// derselben Meldung. `None` im Bypass, bei einem anderen Effekt und bei unbekanntem Ziel.
     pub fn read_pitch(&self, target: InsertTarget, slot: usize) -> Option<PitchReading> {
         let bank = &self.bank;
         if slot >= INSERT_SLOTS {
             return None;
         }
-        let [voice, key] = bank.pitch.get(bank.base(target)? + slot)?;
+        let words = bank.pitch.get(bank.base(target)? + slot)?;
         let block = bank.block.load(Ordering::Acquire);
-        // Die Tonart wird zuletzt geschrieben: ist sie frisch, gehoert die Stimme dazu oder ist
-        // schon neuer.
-        let key = key.load(Ordering::Acquire);
-        let voice = voice.load(Ordering::Relaxed);
+        let (tone, key) = (0..READ_TRIES).find_map(|_| read_pair(words))?;
         let [stamp_high, stamp_low, notes, detected] = halves(key);
         let stamp = u32::from(stamp_high) << 16 | u32::from(stamp_low);
-        let [voice_stamp, pitch, target, cents] = halves(voice);
-        // `as` schneidet auf die unteren 16 Bit, so steht die Nummer im ersten Wort.
-        if !fresh(stamp, block) || voice_stamp.wrapping_sub(block as u16) > 2 {
+        if !fresh(stamp, block) {
             return None;
         }
+        let [_, pitch, target, cents] = halves(tone);
         let [tonic, certainty] = detected.to_be_bytes();
         Some(PitchReading {
-            pitch: f32::from(pitch) / SEMITONE,
-            target: f32::from(target) / SEMITONE,
-            cents: f32::from(cents.cast_signed()) / CENT,
-            key: tonic.checked_sub(1).map(|k| PitchKey {
+            tone: (pitch != SILENT).then(|| PitchTone {
+                pitch: f32::from(pitch) / SEMITONE,
+                target: f32::from(target) / SEMITONE,
+                cents: f32::from(cents.cast_signed()) / CENT,
+            }),
+            key: (tonic & KEY_BITS).checked_sub(1).map(|k| PitchKey {
                 tonic: k % 12,
                 minor: k >= 12,
             }),
             certainty: f32::from(certainty) / 255.0,
-            notes,
+            notes: notes & 0xfff,
         })
     }
+}
+
+/// So oft liest die Oberflaeche ein Paar neu, wenn der Audio Thread gerade schreibt.
+const READ_TRIES: usize = 64;
+
+/// Beide Worte eines Platzes aus derselben Meldung, `None`, wenn gerade eine entsteht.
+fn read_pair([tone, key]: &[AtomicU64; 2]) -> Option<(u64, u64)> {
+    let first = key.load(Ordering::Acquire);
+    let voice = tone.load(Ordering::Acquire);
+    // Unveraenderte Tonart heisst: der Ton ist von derselben Meldung oder genau eine weiter, und
+    // das zeigt seine Nummer.
+    let same = key.load(Ordering::Relaxed) == first;
+    (same || tone_number(voice) == key_number(first)).then_some((voice, first))
 }
 
 /// Schreibseite einer Insert Kette, gehoert dem Audio Thread.
@@ -132,15 +144,16 @@ impl ReductionWriter {
 
     /// Meldet nach einem Stueck, was die Tonhoehen Korrektur hoert. Zwei Stores.
     pub(crate) fn report_pitch(&self, slot: usize, reading: &PitchReading) {
-        let Some([voice, key]) = self.bank.pitch.get(self.base + slot) else {
+        let Some([tone, key]) = self.bank.pitch.get(self.base + slot) else {
             return; // wie in `report`
         };
-        if !(reading.pitch.is_finite() && reading.target.is_finite() && reading.cents.is_finite()) {
+        if reading.tone.is_none() {
             return;
         }
         let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
-        voice.store(pack_voice(stamp, reading), Ordering::Relaxed);
-        key.store(pack_key(stamp, reading), Ordering::Release);
+        let number = tone_number(tone.load(Ordering::Relaxed)).wrapping_add(1);
+        tone.store(pack_tone(number, reading.tone), Ordering::Release);
+        key.store(pack_key(stamp, number, reading), Ordering::Release);
     }
 }
 
@@ -173,26 +186,44 @@ const SEMITONE: f32 = 256.0;
 /// Schritte je Cent der Korrektur, das reicht fuer mehr als zwei Oktaven.
 const CENT: f32 = 10.0;
 
-/// Nummer (untere 16 Bit), gesungene Tonhoehe, Ziel und Korrektur. `as` saettigt bei `f32`.
-fn pack_voice(stamp: u32, r: &PitchReading) -> u64 {
-    let semis = |v: f32| u64::from((v * SEMITONE).round() as u16);
-    let cents = (r.cents * CENT).round() as i16;
-    u64::from(stamp as u16) << 48
-        | semis(r.pitch) << 32
-        | semis(r.target) << 16
-        | u64::from(cents.cast_unsigned())
+/// Steht statt der Tonhoehe, wenn gerade kein Ton klingt.
+const SILENT: u16 = u16::MAX;
+/// Bits der Tonart in ihrem Byte, darueber drei Bits der Nummer.
+const KEY_BITS: u8 = 0b1_1111;
+
+/// Nummer der Meldung (7 Bit), gesungene Tonhoehe, Ziel und Korrektur. `as` saettigt bei `f32`.
+fn pack_tone(number: u8, tone: Option<PitchTone>) -> u64 {
+    let tone = tone.filter(|t| t.pitch.is_finite() && t.target.is_finite() && t.cents.is_finite());
+    let semis = |v: f32| u64::from(((v * SEMITONE).round() as u16).min(SILENT - 1));
+    let (pitch, target, cents) = tone.map_or((u64::from(SILENT), 0, 0), |t| {
+        let cents = (t.cents * CENT).round() as i16;
+        (semis(t.pitch), semis(t.target), cents.cast_unsigned())
+    });
+    u64::from(number & 0x7f) << 48 | pitch << 32 | target << 16 | u64::from(cents)
 }
 
-/// Nummer (32 Bit), erlaubte Noten, Tonart (0 keine, ab 1 Dur, ab 13 Moll) und Sicherheit.
-fn pack_key(stamp: u32, r: &PitchReading) -> u64 {
+/// Nummer des `render` (32 Bit), Nummer der Meldung in den freien Bits (4 und 3), erlaubte Noten,
+/// Tonart (0 keine, ab 1 Dur, ab 13 Moll) und Sicherheit.
+fn pack_key(stamp: u32, number: u8, r: &PitchReading) -> u64 {
     let key = r
         .key
         .map_or(0, |k| 1 + k.tonic % 12 + if k.minor { 12 } else { 0 });
     let certainty = (r.certainty * 255.0).round() as u8;
     u64::from(stamp) << 32
+        | u64::from(number & 0xf) << 28
         | u64::from(r.notes & 0xfff) << 16
+        | u64::from(number >> 4 & 0b111) << 13
         | u64::from(key) << 8
         | u64::from(certainty)
+}
+
+/// Nummer der Meldung im Wort des Tons und im Wort der Tonart.
+fn tone_number(word: u64) -> u8 {
+    (word >> 48) as u8 & 0x7f
+}
+
+fn key_number(word: u64) -> u8 {
+    (word >> 28) as u8 & 0xf | ((word >> 13) as u8 & 0b111) << 4
 }
 
 /// Die vier Teile eines Worts zu 16 Bit, der oberste zuerst.
@@ -249,9 +280,11 @@ mod tests {
 
     fn reading() -> PitchReading {
         PitchReading {
-            pitch: 57.34,
-            target: 57.0,
-            cents: -31.5,
+            tone: Some(PitchTone {
+                pitch: 57.34,
+                target: 57.0,
+                cents: -31.5,
+            }),
             key: Some(PitchKey {
                 tonic: 9,
                 minor: true,
@@ -262,9 +295,12 @@ mod tests {
     }
 
     fn close(got: PitchReading, want: PitchReading) {
-        assert!((got.pitch - want.pitch).abs() < 0.005, "{got:?}");
-        assert!((got.target - want.target).abs() < 0.005, "{got:?}");
-        assert!((got.cents - want.cents).abs() < 0.06, "{got:?}");
+        assert_eq!(got.tone.is_some(), want.tone.is_some(), "{got:?}");
+        if let (Some(got), Some(want)) = (got.tone, want.tone) {
+            assert!((got.pitch - want.pitch).abs() < 0.005, "{got:?}");
+            assert!((got.target - want.target).abs() < 0.005, "{got:?}");
+            assert!((got.cents - want.cents).abs() < 0.06, "{got:?}");
+        }
         assert!((got.certainty - want.certainty).abs() < 0.005, "{got:?}");
         assert_eq!((got.key, got.notes), (want.key, want.notes));
     }
@@ -328,9 +364,11 @@ mod tests {
         let bank = reduction_bank(0);
         let writer = bank.writer(PLAN).unwrap();
         let wild = PitchReading {
-            pitch: -3.0,
-            target: 1.0e9,
-            cents: -1.0e9,
+            tone: Some(PitchTone {
+                pitch: -3.0,
+                target: 1.0e9,
+                cents: -1.0e9,
+            }),
             key: Some(PitchKey {
                 tonic: 200,
                 minor: false,
@@ -341,17 +379,77 @@ mod tests {
         writer.report_pitch(0, &wild);
         bank.finish_block(true);
         let got = bank.read_pitch(PLAN, 0).unwrap();
-        assert_eq!(got.pitch, 0.0);
-        assert!(got.target < 256.0 && got.cents >= -3_276.8);
+        let tone = got.tone.unwrap();
+        assert_eq!(tone.pitch, 0.0);
+        assert!(tone.target < 256.0 && tone.cents >= -3_276.8);
         assert_eq!((got.certainty, got.notes), (0.0, 0xfff));
         assert!(got.key.unwrap().tonic < 12);
         let broken = PitchReading {
-            pitch: f32::NAN,
+            tone: Some(PitchTone {
+                pitch: f32::NAN,
+                target: 57.0,
+                cents: 0.0,
+            }),
             ..reading()
         };
         writer.report_pitch(1, &broken);
         bank.finish_block(true);
-        assert_eq!(bank.read_pitch(PLAN, 1), None);
+        let got = bank.read_pitch(PLAN, 1).unwrap();
+        assert_eq!((got.tone, got.key), (None, reading().key));
+    }
+
+    #[test]
+    fn the_key_stays_in_a_pause_and_goes_when_the_effect_forgets_it() {
+        let bank = reduction_bank(0);
+        let pause = PitchReading {
+            tone: None,
+            ..reading()
+        };
+        let mut chain = chain(&bank, Fixed(Some(pause)));
+        for _ in 0..200 {
+            block(&mut chain, &bank);
+            close(bank.read_pitch(PLAN, 2).unwrap(), pause);
+        }
+        let writer = bank.writer(PLAN).unwrap();
+        let forgotten = PitchReading { key: None, ..pause };
+        writer.report_pitch(2, &forgotten);
+        bank.finish_block(false);
+        close(bank.read_pitch(PLAN, 2).unwrap(), forgotten);
+    }
+
+    #[test]
+    fn tone_and_key_always_come_from_the_same_report() {
+        let bank = reduction_bank(0);
+        let writer = bank.writer(PLAN).unwrap();
+        // Ton und Noten tragen denselben Zaehler, gemischte Staende fallen damit auf.
+        let report = |n: u16| PitchReading {
+            tone: Some(PitchTone {
+                pitch: f32::from(n % 128),
+                target: 0.0,
+                cents: 0.0,
+            }),
+            notes: n % 128,
+            ..reading()
+        };
+        writer.report_pitch(0, &report(0));
+        bank.finish_block(false);
+        let reader = bank.clone();
+        let reads = std::thread::spawn(move || {
+            let mut seen = 0;
+            for _ in 0..200_000 {
+                if let Some(got) = reader.read_pitch(PLAN, 0) {
+                    assert_eq!(got.tone.unwrap().pitch, f32::from(got.notes));
+                    seen += 1;
+                }
+            }
+            seen
+        });
+        let mut n = 0u16;
+        while !reads.is_finished() {
+            n = n.wrapping_add(1);
+            writer.report_pitch(0, &report(n));
+        }
+        assert!(reads.join().unwrap() > 0);
     }
 
     #[test]
