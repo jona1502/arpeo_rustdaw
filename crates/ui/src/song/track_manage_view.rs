@@ -150,7 +150,7 @@ pub fn swatch(track: &Track, cx: &mut Context<SongPage>) -> Stateful<Div> {
         )
 }
 
-/// Der Name der Spur: Text, den man greifen kann (Doppelklick ändert ihn), oder das Eingabefeld
+/// Der Name der Spur: Text, den man greifen kann, oder das Eingabefeld
 /// in gleicher Schrift und Größe.
 pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) -> AnyElement {
     let t = *t;
@@ -199,9 +199,8 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
-                    if event.click_count >= 2 {
-                        page.begin_rename(id, cx);
-                    } else {
+                    // Der Doppelklick gehört dem Einstellungsfenster, siehe `SongPage::row_click`.
+                    if event.click_count < 2 {
                         page.begin_drag(id, f32::from(event.position.y), cx);
                     }
                 }),
