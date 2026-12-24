@@ -3,7 +3,7 @@
 use super::{Map, RackEffect, Unit};
 use crate::testutil::{max_step, noise, sine};
 
-/// Prueft Tabelle, Regler an allen Grenzen, wilde Eingaben, `reset` und alle Abtastraten.
+/// Prueft Tabelle, Regler an allen Grenzen, wilde Eingaben, `reset`, Latenz und alle Abtastraten.
 pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
     let params = build(48_000.0).params();
     assert!(!params.is_empty() && params.len() <= 32);
@@ -15,6 +15,7 @@ pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
         assert!(p.map != Map::Log || p.min > 0.0, "{p:?}");
     }
     for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+        check_latency(&build, sr);
         for extreme in 0..4 {
             let mut fx = build(sr);
             assert_eq!(fx.latency_samples(), build(sr).latency_samples());
@@ -55,14 +56,36 @@ pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
     }
 }
 
+/// Nur ein Regler mit [`Param::latency`] aendert die Latenz, und nie ueber den Hoechstwert.
+///
+/// [`Param::latency`]: super::Param::latency
+fn check_latency(build: &impl Fn(f32) -> Box<dyn RackEffect>, sr: f32) {
+    let mut fx = build(sr);
+    let max = fx.max_latency_samples();
+    for (i, p) in fx.params().iter().enumerate() {
+        for value in [p.min, p.max, p.default] {
+            let before = fx.latency_samples();
+            fx.set_param(i, value);
+            let now = fx.latency_samples();
+            assert!(now == before || p.latency, "{} aendert die Latenz", p.name);
+            assert!(now <= max, "{}: {now} statt hoechstens {max}", p.name);
+            fx.process(&mut [0.1; 64], &mut [0.1; 64]);
+            fx.reset();
+            assert_eq!((fx.latency_samples(), fx.max_latency_samples()), (now, max));
+        }
+    }
+}
+
 /// Dreht jeden Regler mitten im Ton von unten nach oben und zurueck. Der Ausgang darf dabei weder
 /// springen noch viel lauter werden, als es alte und neue Stellung im Dauerton sind. Die Haelfte
 /// mehr ist erlaubt, weil Stellungen dazwischen selbst lauter sein koennen. Die Toene liegen bei
-/// 100 Hz und, bei Reglern in Hertz, auf beiden Enden des Reglers.
+/// 100 Hz und, bei Reglern in Hertz, auf beiden Enden des Reglers. Ein Regler, der die Latenz
+/// aendert, darf springen, das glaettet die Engine.
 pub fn turn_every_knob(build: impl Fn() -> Box<dyn RackEffect>) {
     const TURN: usize = 7_200;
     let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    for (index, p) in build().params().iter().enumerate() {
+    let params = build().params().iter().enumerate();
+    for (index, p) in params.filter(|(_, p)| !p.latency) {
         let mut freqs = vec![100.0];
         if p.unit == Unit::Hz && p.min >= 20.0 {
             freqs.extend([p.min.max(50.0), p.max.min(8_000.0)]);
