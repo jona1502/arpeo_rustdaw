@@ -654,6 +654,8 @@ impl ShellState {
 
 mod export;
 #[cfg(test)]
+mod insert_move_tests;
+#[cfg(test)]
 mod loop_record_tests;
 mod pads;
 mod presets;
