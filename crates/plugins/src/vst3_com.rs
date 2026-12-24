@@ -977,6 +977,28 @@ mod tests {
         assert!(changes.is_empty());
     }
 
+    fn synced(params: &Params) -> Vec<(u32, f64)> {
+        let mut out = Vec::new();
+        params.sync(|id, value| out.push((id, value)));
+        out
+    }
+
+    #[test]
+    fn a_held_parameter_is_synced_after_its_release() {
+        let params = Params::new([(7, 1.0, false, 0.0), (8, 1.0, false, 0.0)].into_iter());
+        let held = params.get(7).unwrap();
+        held.held.store(true, Ordering::Release);
+        params.processed(held, 0.5);
+        params.processed(params.get(8).unwrap(), 0.25);
+        assert_eq!(synced(&params), [(8, 0.25)]);
+        assert!(synced(&params).is_empty());
+        assert!(!held.settled(), "die Bedienung hinkt nach");
+        params.release_all();
+        assert_eq!(synced(&params), [(7, 0.5)]);
+        assert!(held.settled());
+        assert!(synced(&params).is_empty());
+    }
+
     #[test]
     fn a_message_carries_values_by_name() {
         let message = Message::default();

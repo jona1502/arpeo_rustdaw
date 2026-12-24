@@ -6,7 +6,8 @@
 //!   Tempos, beim Rechnen für einen Export plus 1. [`MODE`] hat vier Stufen, jede steht für 100
 //!   Frames Latenz. [`METER`] meldet der Prozessor. Die Bedienung stellt beim Öffnen des Fensters
 //!   den Gain auf 0.25 und zählt in [`TICKS`], wie oft ihr Zeitgeber kommt. [`PRESET`] stellt dort
-//!   den Gain auf 1, ohne es dem Host einzeln zu sagen.
+//!   den Gain auf 1, ohne es dem Host einzeln zu sagen. [`CC`] nimmt nur den MIDI Regler 1 entgegen.
+//!   Die neue Latenz steht erst nach dem Aktivieren fest.
 //! * `Test Synth`: Instrument aus einem Stück, hält den Anschlag der letzten Note. Mono, bis der
 //!   Host Stereo verlangt.
 
@@ -26,6 +27,7 @@ const MODE: u32 = 7;
 const METER: u32 = 8;
 const TICKS: u32 = 9;
 const PRESET: u32 = 10;
+const CC: u32 = 11;
 
 const GAIN_CID: TUID = uid(0x4172_7065, 0x6f54_6573, 0x7447_6169, 0x6e00_0001);
 const CONTROLLER_CID: TUID = uid(0x4172_7065, 0x6f54_6573, 0x7447_6169, 0x6e00_0002);
@@ -82,6 +84,7 @@ unsafe fn each_change(changes: *mut IParameterChanges, mut each: impl FnMut(u32,
 struct Gain {
     gain: AtomicU64,
     mode: AtomicU64,
+    latency: AtomicU32,
     offline: AtomicBool,
     active: AtomicBool,
 }
@@ -168,6 +171,8 @@ impl IComponentTrait for Gain {
     }
     unsafe fn setActive(&self, on: TBool) -> tresult {
         self.active.store(on != 0, Ordering::Relaxed);
+        let latency = (load(&self.mode) * 3.0).round() as u32 * 100;
+        self.latency.store(latency, Ordering::Relaxed);
         kResultOk
     }
     unsafe fn setState(&self, stream: *mut IBStream) -> tresult {
@@ -202,7 +207,7 @@ impl IAudioProcessorTrait for Gain {
         i32::from(size != SymbolicSampleSizes_::kSample32 as i32)
     }
     unsafe fn getLatencySamples(&self) -> u32 {
-        (load(&self.mode) * 3.0).round() as u32 * 100
+        self.latency.load(Ordering::Relaxed)
     }
     unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
         // SAFETY: Der Host übergibt eine gültige Beschreibung.
@@ -262,12 +267,12 @@ impl IAudioProcessorTrait for Gain {
 /// Die Bedienung und ihr Fenster in einem Objekt.
 #[derive(Default)]
 struct Controller {
-    values: [AtomicU64; 5],
+    values: [AtomicU64; 6],
     handler: RefCell<Option<ComPtr<IComponentHandler>>>,
     connected: Cell<bool>,
 }
 
-const IDS: [u32; 5] = [GAIN, MODE, METER, TICKS, PRESET];
+const IDS: [u32; 6] = [GAIN, MODE, METER, TICKS, PRESET, CC];
 
 impl Controller {
     fn value(&self, id: u32) -> Option<&AtomicU64> {
@@ -289,7 +294,27 @@ impl Controller {
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+}
+
+impl IMidiMappingTrait for Controller {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        _: i32,
+        _: i16,
+        number: i16,
+        id: *mut u32,
+    ) -> tresult {
+        // SAFETY: Der Host übergibt Platz. Regler 7 steuert den Gain, der bleibt sichtbar.
+        unsafe {
+            match number {
+                1 => *id = CC,
+                7 => *id = GAIN,
+                _ => return kResultFalse,
+            }
+        }
+        kResultOk
+    }
 }
 
 impl IPluginBaseTrait for Controller {
@@ -331,7 +356,7 @@ impl IEditControllerTrait for Controller {
     }
     unsafe fn getParameterCount(&self) -> i32 {
         // Ohne Verbindung zum Prozessor stimmt etwas mit dem Host nicht.
-        if self.connected.get() { 5 } else { 0 }
+        if self.connected.get() { 6 } else { 0 }
     }
     unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
         // SAFETY: Der Host übergibt Platz für die Beschreibung.
@@ -341,13 +366,19 @@ impl IEditControllerTrait for Controller {
             1 => ("Mode", 3, ParameterInfo_::ParameterFlags_::kCanAutomate),
             2 => ("Meter", 0, ParameterInfo_::ParameterFlags_::kIsReadOnly),
             3 => ("Ticks", 0, 0),
-            _ => ("Preset", 1, 0),
+            4 => ("Preset", 1, 0),
+            _ => ("MIDI CC 0|1", 0, 0),
         };
         info.id = IDS[index as usize];
         put_wide(name, &mut info.title);
         put_wide(if index == 0 { "x" } else { "" }, &mut info.units);
         info.stepCount = steps;
-        info.defaultNormalizedValue = if index == 0 { 0.5 } else { 0.0 };
+        info.defaultNormalizedValue = match index {
+            0 => 0.5,
+            // Auch das kommt vor.
+            2 => f64::NAN,
+            _ => 0.0,
+        };
         info.flags = flags;
         kResultOk
     }
@@ -740,6 +771,7 @@ impl IPluginFactoryTrait for Factory {
                 GAIN_CID => ComWrapper::new(Gain {
                     gain: AtomicU64::new(0.5f64.to_bits()),
                     mode: AtomicU64::default(),
+                    latency: AtomicU32::default(),
                     offline: AtomicBool::default(),
                     active: AtomicBool::default(),
                 })

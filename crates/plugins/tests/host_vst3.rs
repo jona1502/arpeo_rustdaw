@@ -18,6 +18,7 @@ const MODE: u32 = 7;
 const METER: u32 = 8;
 const TICKS: u32 = 9;
 const PRESET: u32 = 10;
+const CC: u32 = 11;
 
 fn block(audio: &mut PluginAudio, left: f32, right: f32) -> (Vec<f32>, Vec<f32>) {
     let (mut l, mut r) = (vec![9.0; 64], vec![9.0; 64]);
@@ -83,6 +84,11 @@ fn an_effect_processes_and_describes_its_parameters() {
         (3.0, true, "Stufe 0")
     );
     assert!(meter.hidden && !meter.automatable);
+    assert_eq!(meter.default, 0.0, "statt NaN");
+    assert!(
+        find(CC).hidden && !find(PRESET).hidden,
+        "MIDI Regler sind keine Knöpfe"
+    );
     assert_eq!(meter.value, 0.5, "vom Prozessor gemeldet");
 
     control.set_param(GAIN_ID, 1.0).unwrap();
