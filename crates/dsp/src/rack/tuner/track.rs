@@ -44,11 +44,11 @@ const DEEPER: f32 = 0.04;
 const MIDDLE: f32 = 1.3;
 /// Kosten, um einen Ton zu beginnen und zu beenden.
 const TOGGLE: (f32, f32) = (0.8, 0.35);
-/// Zuschlag je Oktave, um die ein Kandidat mehr als `REACH` Oktaven unter der gewohnten Lage der
-/// Stimme liegt. Die Lage bildet sich ueber `HABIT` Auswertungen. Nach oben gibt es keinen
-/// Zuschlag, sonst hielte sich eine zu tief begonnene Lage selbst.
+/// Zuschlag je Oktave, um die ein Kandidat mehr als `REACH` Oktaven unter oder ueber der
+/// gewohnten Lage der Stimme liegt. Die Lage bildet sich ueber `HABIT` Auswertungen. Nach oben
+/// ist mehr als eine Oktave frei, sonst hielte sich eine zu tief begonnene Lage selbst.
 const STRANGE: f32 = 0.3;
-const REACH: f32 = 0.7;
+const REACH: (f32, f32) = (0.7, 1.4);
 const HABIT: f32 = 1_000.0;
 /// Kosten eines Sprungs nach oben und unten, fuer einen jungen und einen gehaltenen Ton.
 const JUMP_UP: (f32, f32) = (0.3, 0.8);
@@ -422,7 +422,8 @@ impl Tracker {
                 // Hoehe des Scheitels, bei kurzen Perioden liegt er oft zwischen zwei Werten.
                 let deep = (b - 0.25 * (a - c) * away).max(0.0);
                 let height = (lag as f32).log2();
-                let strange = (height - self.habit.0 - REACH).max(0.0);
+                let off = height - self.habit.0;
+                let strange = (off - REACH.0).max(-off - REACH.1).max(0.0);
                 let known = (4.0 * self.habit.1 / HABIT).min(1.0);
                 let cost = deep + DEEPER * (height - lowest - MIDDLE) + STRANGE * known * strange;
                 // Der schlechteste Platz macht einem besseren Kandidaten Platz.
