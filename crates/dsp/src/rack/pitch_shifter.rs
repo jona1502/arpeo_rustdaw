@@ -1,7 +1,7 @@
 //! Tonhoehe und Formanten getrennt verschieben.
 //!
-//! Verfahren: STFT (64 ms Sinus Fenster, 75 % Ueberlappung), jede Spitze des Spektrums wandert mit ihrer
-//! Umgebung an die neue Stelle (Laroche und Dolson 1999). Das kommt ohne Annahme ueber die Quelle
+//! Verfahren: STFT (64 ms Sinus Fenster, 75 % Ueberlappung), jede Spitze des Spektrums wandert
+//! mit ihrer Umgebung an die neue Stelle (Laroche und Dolson 1999). Das kommt ohne Annahme ueber die Quelle
 //! aus und geht deshalb auch mit Akkorden, wo periodensynchrone Verfahren (PSOLA) versagen, und
 //! die Zeitachse bleibt stehen, Einsaetze verrutschen also nicht. Zwei Zusaetze machen es fuer
 //! Stimmen brauchbar:
@@ -18,6 +18,10 @@
 //!
 //! Grenze: Toene, die weniger als etwa 30 Hz auseinander liegen, verschmelzen zu einer Spitze.
 //! Dreiklaenge sind ab H2 (123 Hz) sauber, tiefer verlieren einzelne Toene Pegel und schweben.
+//!
+//! Stehen Halbtoene, Cent und Formant auf 0, kommt das verzoegerte Original bitgenau heraus. Beim
+//! Verlassen und Erreichen dieser Stellung wird 20 ms ueberblendet, beide Signale liegen dann
+//! aufeinander.
 //!
 //! Springt die Energie an, starten die Phasen neu, damit Anschlaege scharf bleiben. Beide Kanaele
 //! drehen gleich, das Stereobild bleibt.
@@ -67,6 +71,11 @@ const GAP: f32 = 1.0e-4;
 const MAX_SHAPE: f32 = 5.5;
 /// Anstieg der Leistung zwischen zwei Rahmen, ab dem die Phasen neu starten.
 const ONSET: f32 = 6.0;
+/// Blende zwischen Original und gerechnetem Signal.
+const FADE_SECS: f32 = 0.02;
+/// Unverschobene Rahmen, bis das gerechnete Signal wieder auf dem Original liegt: ein Fenster samt
+/// Wartezeit und dazu die Zeit, in der die Phasen auf 0 zurueckgehen.
+const SETTLED: u32 = 24;
 /// Groesster Betrag eines Eingangswerts.
 const MAX_INPUT: f32 = 1.0e4;
 
@@ -125,6 +134,10 @@ pub struct PitchShifter {
     tone: Option<f32>,
     /// Letzter Grundton, haelt die Huellkurve beim Ausblenden der Formanttreue.
     held: f32,
+    /// Anteil des gerechneten Signals, 0 ist das verzoegerte Original.
+    active: f32,
+    /// Rahmen ohne Verschiebung in Folge.
+    still: u32,
     /// Sicherheit von 0 bis 1, dass eine einzelne Stimme klingt.
     trust: f32,
 }
@@ -190,10 +203,17 @@ impl PitchShifter {
             last_total: 0.0,
             tone: None,
             held: 1.0,
+            active: 0.0,
+            still: 0,
             trust: 0.0,
         };
         fx.set_sample_rate(sr);
         fx
+    }
+
+    /// Alle Regler der Tonhoehe und der Formanten stehen auf 0.
+    fn is_neutral(&self) -> bool {
+        self.values[0] * 100.0 + self.values[1] == 0.0 && self.values[2] == 0.0
     }
 
     fn bins(&self) -> usize {
@@ -255,9 +275,10 @@ impl PitchShifter {
         let close = (CLOSE_HZ * self.size as f32 / self.sr) as usize;
         self.peak_count = 0;
         let mut from = 0;
-        for b in 2..bins - 2 {
+        for b in 0..bins - 2 {
             let v = p[b];
-            let top = v > p[b - 1] && v >= p[b + 1] && (b < close || v > p[b - 2] && v >= p[b + 2]);
+            let below = |n: usize| b.checked_sub(n).map_or(-1.0, |i| p[i]);
+            let top = v > below(1) && v >= p[b + 1] && (b < close || v > below(2) && v >= p[b + 2]);
             if !top || v <= floor {
                 continue;
             }
@@ -269,7 +290,8 @@ impl PitchShifter {
                 off
             } else {
                 let depth = |i: usize| -(p[i] + 1e-30).ln();
-                vertex(depth(b - 1), depth(b), depth(b + 1))
+                // Unter Bin 0 geht das Spektrum gespiegelt weiter.
+                vertex(depth(b.abs_diff(1)), depth(b), depth(b + 1))
             };
             let at = b as f32 + off;
             if let Some(before) = self.peaks[..self.peak_count].last_mut() {
@@ -291,6 +313,14 @@ impl PitchShifter {
                 at,
             };
             self.peak_count += 1;
+        }
+        if self.peak_count == 0 && total > 0.0 {
+            // Ein einzelner Klick hat ein flaches Spektrum ohne Spitze. Er bleibt, wie er ist.
+            self.peaks[0] = Peak {
+                to: bins,
+                ..Peak::default()
+            };
+            self.peak_count = 1;
         }
         self.refine_tone();
     }
@@ -385,9 +415,17 @@ impl PitchShifter {
     /// Setzt jede Spitze samt Umgebung an ihre neue Stelle.
     fn shift(&mut self) {
         let bins = self.bins();
-        let k = coef(0.03, self.sr / self.hop as f32);
-        let ratio = (self.pitch.next(k) / 12.0).exp2();
-        let formant = (self.formant.next(k) / 12.0).exp2();
+        let k = coef(0.05, self.sr / self.hop as f32);
+        let (pitch, formant) = (self.pitch.next(k), self.formant.next(k));
+        if self.is_neutral() && pitch.abs().max(formant.abs()) < 1e-3 {
+            self.pitch.snap();
+            self.formant.snap();
+            self.still = self.still.saturating_add(1);
+        } else {
+            self.still = 0;
+        }
+        let ratio = (self.pitch.get() / 12.0).exp2();
+        let formant = (self.formant.get() / 12.0).exp2();
         let plain = (ratio - 1.0).abs() < 1e-6;
         for side in &mut self.shifted {
             side[..bins].fill(Complex32::default());
@@ -478,6 +516,7 @@ impl Effect for PitchShifter {
         self.turn.fill(0.0);
         (self.pulse, self.last_total, self.peak_count) = (0.0, 0.0, 0);
         (self.tone, self.trust) = (None, 0.0);
+        (self.active, self.still) = (0.0, 0);
         self.mix.snap();
         self.pitch.snap();
         self.formant.snap();
@@ -505,7 +544,11 @@ impl Effect for PitchShifter {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.primed = true;
+        if !self.primed {
+            self.active = if self.is_neutral() { 0.0 } else { 1.0 };
+            self.primed = true;
+        }
+        let fade = 1.0 / (FADE_SECS * self.sr);
         let part = (self.hop / STAGES) as u64;
         let latency = self.latency_samples() as u64;
         let mask = self.output[0].len() - 1;
@@ -516,6 +559,13 @@ impl Effect for PitchShifter {
             }
             self.tracker.push(0.55 * x[0] + 0.45 * x[1]);
             let mix = self.mix.next(self.mix_coef);
+            // Erst wenn alle Rahmen im Ausgang unverschoben sind, liegt das Original deckungsgleich.
+            if !self.is_neutral() {
+                self.active = (self.active + fade).min(1.0);
+            } else if self.still > SETTLED {
+                self.active = (self.active - fade).max(0.0);
+            }
+            let mix = mix * self.active * self.active * (3.0 - 2.0 * self.active);
             let copy = self.now.wrapping_sub(latency);
             for ((v, out), line) in [l, r].into_iter().zip(&mut self.output).zip(&self.input) {
                 let slot = &mut out[self.now as usize & mask];
