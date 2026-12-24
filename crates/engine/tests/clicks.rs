@@ -3,11 +3,17 @@
 //!
 //! Ein Knackser ist ein Sprung im Signal oder in seiner Steigung, der aus dem Verlauf herausfaellt.
 //! Verglichen wird deshalb jede ms mit den 60 ms davor und danach: Obertoene, die ein Effekt in
-//! jeder Schwingung erzeugt, sind dort auch, ein einzelner Knackser nicht. Dass der Pruefer
-//! Knackser wirklich findet, prueft der erste Test.
+//! jeder Schwingung erzeugt, sind dort auch, ein einzelner Knackser nicht. Folgen sie dicht
+//! aufeinander, gelten sie dort aber selbst als Verlauf. Beim Drehen zaehlt deshalb auch der
+//! Vergleich mit demselben Klang bei stehendem Regler. Dass der Pruefer Knackser wirklich findet,
+//! pruefen die ersten beiden Tests.
+//!
+//! Die Toene sind krumm: 200 ms sind bei 40 oder 220 Hz ganze Schwingungen, ein Sprung um eine
+//! solche Zeit faellt dann nicht auf.
 
 use rustdaw_dsp::rack::{Map, RackKind};
 use rustdaw_engine::{InsertChain, InsertFx, InsertKind};
+use std::cell::OnceCell;
 use std::f64::consts::TAU;
 
 const SR: f32 = 48_000.0;
@@ -20,33 +26,70 @@ const AROUND: usize = 60;
 const RATIO: f32 = 4.0;
 const FLOOR: [f32; 2] = [0.014, 0.02];
 
-/// Staerkster Knackser: Stelle und Verhaeltnis zum Erlaubten, ab 1 zaehlt er.
-fn worst_click(y: &[f32]) -> (usize, f32) {
-    let mut worst = (0, 0.0);
+/// Groesste Spitze um das Stueck `part`.
+fn peak(y: &[f32], part: usize) -> f32 {
+    let end = ((part + 20) * PART).min(y.len());
+    y[part.saturating_sub(20) * PART..end]
+        .iter()
+        .fold(0.1, |a, v| a.max(v.abs()))
+}
+
+/// Je Stueck der groesste Sprung im Signal und in seiner Steigung.
+fn roughness(y: &[f32]) -> [Vec<f32>; 2] {
+    assert!(y.iter().all(|v| v.is_finite()), "kein endlicher Wert");
     let jump = |i: usize| (y[i + 2] - y[i + 1]).abs();
     let bend = |i: usize| (y[i + 2] - 2.0 * y[i + 1] + y[i]).abs();
     let measures: [&dyn Fn(usize) -> f32; 2] = [&jump, &bend];
-    let peak = |range: std::ops::Range<usize>| {
-        let end = (range.end * PART).min(y.len());
-        y[range.start * PART..end]
-            .iter()
-            .fold(0.1f32, |a, v| a.max(v.abs()))
-    };
-    for (measure, floor) in measures.iter().zip(FLOOR) {
-        let parts: Vec<f32> = (0..(y.len() - 2) / PART)
+    measures.map(|measure| {
+        (0..(y.len() - 2) / PART)
             .map(|p| (0..PART).map(|i| measure(p * PART + i)).fold(0.0, f32::max))
-            .collect();
+            .collect()
+    })
+}
+
+/// Groesstes Verhaeltnis zum Erlaubten, `usual` nennt den Verlauf je Mass und Stueck.
+fn worst(y: &[f32], usual: impl Fn(usize, usize, &[f32]) -> f32) -> (usize, f32) {
+    let mut worst = (0, 0.0);
+    for (m, (parts, floor)) in roughness(y).iter().zip(FLOOR).enumerate() {
         for (p, &here) in parts.iter().enumerate() {
-            let before = &parts[p.saturating_sub(AROUND)..p.saturating_sub(1)];
-            let after = &parts[(p + 2).min(parts.len())..(p + AROUND).min(parts.len())];
-            let usual = before.iter().chain(after).fold(0.0f32, |a, &b| a.max(b));
-            let share = here / (RATIO * usual + floor * peak(p.saturating_sub(20)..p + 20));
+            let share = here / (RATIO * usual(m, p, parts) + floor * peak(y, p));
             if share > worst.1 {
                 worst = (p * PART, share);
             }
         }
     }
     worst
+}
+
+fn most(parts: &[f32]) -> f32 {
+    parts.iter().fold(0.0, |a, &b| a.max(b))
+}
+
+/// Staerkster Knackser: Stelle und Verhaeltnis zum Erlaubten, ab 1 zaehlt er.
+fn worst_click(y: &[f32]) -> (usize, f32) {
+    worst(y, |_, p, parts| {
+        let before = &parts[p.saturating_sub(AROUND)..p.saturating_sub(1)];
+        let after = &parts[(p + 2).min(parts.len())..(p + AROUND).min(parts.len())];
+        most(before).max(most(after))
+    })
+}
+
+/// Wie [`worst_click`], der Verlauf kommt aber aus denselben 120 ms von `still`, dem Klang ohne
+/// Drehen bei verschiedenen Werten. So fallen auch dichte Folgen auf.
+fn worst_against(y: &[f32], still: impl FnOnce() -> Vec<Vec<f32>>) -> (usize, f32) {
+    // Was schon ohne Verlauf unter der Grenze liegt, braucht den Vergleich nicht.
+    let alone = worst(y, |_, _, _| 0.0);
+    if alone.1 <= 1.0 {
+        return alone;
+    }
+    let still: Vec<_> = still().iter().map(|y| roughness(y)).collect();
+    worst(y, |m, p, parts| {
+        let range = p.saturating_sub(AROUND)..(p + AROUND).min(parts.len());
+        still
+            .iter()
+            .map(|s| most(&s[m][range.clone()]))
+            .fold(0.0, f32::max)
+    })
 }
 
 /// Klang mit weichem Einsatz nach 100 ms und weichem Ende, danach Stille.
@@ -65,20 +108,20 @@ fn shaped(len: usize, tone: impl Fn(f64) -> f64) -> Vec<f32> {
 }
 
 fn sine(len: usize) -> Vec<f32> {
-    shaped(len, |t| 0.3 * (TAU * 220.0 * t).sin())
+    shaped(len, |t| 0.3 * (TAU * 223.7 * t).sin())
 }
 
 fn bass(len: usize) -> Vec<f32> {
-    shaped(len, |t| 0.4 * (TAU * 40.0 * t).sin())
+    shaped(len, |t| 0.4 * (TAU * 41.3 * t).sin())
 }
 
 /// Wie eine Stimme: Obertonreihe mit zwei Formanten und Vibrato.
 fn voice(len: usize) -> Vec<f32> {
     shaped(len, |t| {
-        let phase = 140.0 * t + 0.13 * (TAU * 5.0 * t).sin();
+        let phase = 141.7 * t + 0.13 * (TAU * 5.0 * t).sin();
         (1..=24)
             .map(|k| {
-                let hz = 140.0 * f64::from(k);
+                let hz = 141.7 * f64::from(k);
                 let near = |centre: f64, width: f64| (-((hz - centre) / width).powi(2)).exp();
                 let gain =
                     0.25 / f64::from(k) + 0.12 * near(600.0, 250.0) + 0.05 * near(2_400.0, 400.0);
@@ -280,11 +323,39 @@ fn chain(kind: InsertKind) -> InsertChain {
     chain
 }
 
-const LEN: usize = 72_000;
+const LEN: usize = 96_000;
 
-/// Dreht einen Regler: Sprung nach oben und nach unten, dann langsam nach oben.
+/// Stellungen des stehenden Reglers, mit denen der bewegte verglichen wird.
+const STILL: [f32; 3] = [0.0, 0.5, 1.0];
+
+/// Wie sich ein Regler bewegt, `at` geht von 0 bis 1.
+#[derive(Clone, Copy)]
+enum Move {
+    /// Sprung nach oben und nach unten, langsam nach oben, dann schnell hin und her.
+    Turn,
+    Still(f32),
+}
+
+impl Move {
+    /// Neue Stellung vor dem Block `n` zu 64 Frames.
+    fn at(self, n: usize) -> Option<f32> {
+        match (self, n) {
+            (Self::Still(at), 0) => Some(at),
+            (Self::Turn, 0 | 480) => Some(0.0),
+            // 0,4 und 0,64 s.
+            (Self::Turn, 300) => Some(1.0),
+            // 0,85 bis 1,2 s.
+            (Self::Turn, 640..=900) => Some((n - 640) as f32 / 260.0),
+            // 1,3 bis 1,7 s, von Block zu Block bis zu zwei Drittel des Wegs.
+            (Self::Turn, 975..=1_275) => Some((n as f32 * 0.7).sin().abs()),
+            _ => None,
+        }
+    }
+}
+
+/// Bewegt einen Regler.
 /// Die anderen stehen auf ihren Startwerten oder, mit `busy`, alle bei 70 %.
-fn turned(kind: InsertKind, index: u8, busy: bool, input: &[f32]) -> [Vec<f32>; 2] {
+fn turned(kind: InsertKind, index: u8, busy: bool, input: &[f32], way: Move) -> [Vec<f32>; 2] {
     let mut chain = chain(kind);
     let knobs = knobs(kind);
     let knob = knobs[usize::from(index)];
@@ -301,20 +372,14 @@ fn turned(kind: InsertKind, index: u8, busy: bool, input: &[f32]) -> [Vec<f32>; 
     if busy && kind == InsertKind::DeEsser && index != 5 {
         chain.set_param(0, 5, 5.0);
     }
-    chain.set_param(0, index, knob.at(0.0));
     let (mut l, mut r) = (
         input.to_vec(),
         input.iter().map(|v| v * 0.6).collect::<Vec<_>>(),
     );
     for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
-        match n {
-            // 0,4 und 0,64 s.
-            300 => chain.set_param(0, index, knob.at(1.0)),
-            480 => chain.set_param(0, index, knob.at(0.0)),
-            // 0,85 bis 1,2 s.
-            640..=900 => chain.set_param(0, index, knob.at((n - 640) as f32 / 260.0)),
-            _ => true,
-        };
+        if let Some(at) = way.at(n) {
+            chain.set_param(0, index, knob.at(at));
+        }
         chain.process(l, r);
     }
     [l, r]
@@ -336,15 +401,13 @@ const SHARES: usize = 4;
 fn check_all(
     share: usize,
     limit: f32,
-    run: impl Fn(InsertKind, usize, &[f32]) -> Vec<(String, Vec<f32>)>,
+    run: impl Fn(InsertKind, usize, &[f32]) -> Vec<(String, (usize, f32))>,
 ) {
     let sounds = sounds();
     let mut found = Vec::new();
     for kind in kinds().skip(share).step_by(SHARES) {
         for (index, (sound, x)) in sounds.iter().enumerate() {
-            for (what, y) in run(kind, index, x) {
-                assert!(y.iter().all(|v| v.is_finite()), "{kind:?} {what}");
-                let (at, size) = worst_click(&y);
+            for (what, (at, size)) in run(kind, index, x) {
                 if size > limit {
                     found.push(format!("{kind:?} {what} {sound}: {size:.2} bei {at}"));
                 }
@@ -399,6 +462,28 @@ fn the_check_finds_clicks_and_ignores_tones() {
     }
 }
 
+#[test]
+fn the_check_finds_clicks_in_quick_succession() {
+    for (name, x) in sounds() {
+        let same = worst_against(&x, || vec![x.clone()]);
+        assert!(same.1 < 0.7, "{name}: {same:?}");
+        let size = if name == "Stimme" { 0.15 } else { 0.05 };
+        let mut dense = x.clone();
+        for (n, part) in dense[30_000..60_000].chunks_mut(64).enumerate() {
+            let step = size * (n as f32 * 0.7).sin();
+            part.iter_mut().for_each(|v| *v += step);
+        }
+        let found = worst_against(&dense, || vec![x.clone()]);
+        assert!(found.1 > 1.0, "{name}: {found:?}");
+        if name != "Stimme" {
+            assert!(
+                worst_click(&dense).1 < 1.0,
+                "{name}: der eigene Verlauf reicht doch"
+            );
+        }
+    }
+}
+
 /// Dreht jeden Regler. Ohne `full` hoert jeder Lauf nur einen der drei Klaenge, reihum.
 fn turn_all(share: usize, full: bool) {
     check_all(share, 1.0, |kind, sound, x| {
@@ -412,8 +497,21 @@ fn turn_all(share: usize, full: bool) {
                 if !full && (index + usize::from(busy)) % 3 != sound {
                     continue;
                 }
-                for y in turned(kind, index as u8, busy, x) {
-                    runs.push((format!("Regler {index} {name}, belegt {busy}"), y));
+                let play = |way| turned(kind, index as u8, busy, x, way);
+                let still = OnceCell::new();
+                for (side, y) in play(Move::Turn).iter().enumerate() {
+                    let mut click = worst_click(y);
+                    if kind != InsertKind::Rack(RackKind::Tuner) {
+                        let still = || {
+                            let all = still.get_or_init(|| STILL.map(|at| play(Move::Still(at))));
+                            all.iter().map(|pair| pair[side].clone()).collect()
+                        };
+                        let other = worst_against(y, still);
+                        if other.1 > click.1 {
+                            click = other;
+                        }
+                    }
+                    runs.push((format!("Regler {index} {name}, belegt {busy}"), click));
                 }
             }
         }
@@ -490,7 +588,8 @@ fn bypass_does_not_click(share: usize) {
                     break;
                 }
             }
-            (format!("Bypass alle {every} Bloecke, {change:?}"), l)
+            let what = format!("Bypass alle {every} Bloecke, {change:?}");
+            (what, worst_click(&l))
         };
         let mut runs: Vec<_> = [2, 6, 31].map(|every| run(every, None)).into();
         for (i, change) in settings(kind, sound).into_iter().enumerate().skip(1) {
@@ -521,7 +620,8 @@ fn inserting_and_removing_does_not_click(share: usize) {
                 }
                 chain.process(l, r);
             }
-            (format!("Einsetzen und Entfernen, {change:?}"), l)
+            let what = format!("Einsetzen und Entfernen, {change:?}");
+            (what, worst_click(&l))
         };
         settings(kind, sound).into_iter().map(run).collect()
     });
