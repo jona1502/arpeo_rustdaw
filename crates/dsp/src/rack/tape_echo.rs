@@ -43,7 +43,7 @@ const GLIDE_SECS: f32 = 0.02;
 /// Zeitkonstante, mit der die Lesestelle einer neuen Zeit folgt, und ihr groesstes Tempo in
 /// Samples je Sample (0,5 ist eine Quinte nach oben oder eine Oktave nach unten).
 const SLEW_SECS: f32 = 0.12;
-const MAX_SLEW: f32 = 0.5;
+const MAX_SLEW: f64 = 0.5;
 /// Gleichlauf: Frequenz in Hz und groesster Weg in Sekunden.
 const WOW: (f32, f32) = (0.7, 0.001_6);
 const FLUTTER: (f32, f32) = (6.1, 0.000_08);
@@ -65,10 +65,10 @@ fn tape(x: f32, drive: f32, knee: f32) -> f32 {
 }
 
 /// Liest `delay` Samples vor `write` mit kubischer Interpolation (Hermite).
-fn read(line: &[f32], write: usize, delay: f32) -> f32 {
+fn read(line: &[f32], write: usize, delay: f64) -> f32 {
     let len = line.len();
     let whole = delay as usize;
-    let t = delay - whole as f32;
+    let t = (delay - whole as f64) as f32;
     // `delay` liegt zwischen 2 und len - 3, die Differenz bleibt positiv.
     let at = |back: usize| {
         let i = (write + len).saturating_sub(back);
@@ -95,10 +95,11 @@ pub struct TapeEcho {
     primed: bool,
     lines: [Vec<f32>; 2],
     write: usize,
-    /// Lesestelle und ihr Ziel in Samples.
-    delay: f32,
-    target: f32,
-    slew: f32,
+    /// Lesestelle und ihr Ziel in Samples. Doppelt genau, sonst gehen die kleinen Schritte kurz
+    /// vor dem Ziel in der Rundung verloren und die Lesestelle bleibt daneben stehen.
+    delay: f64,
+    target: f64,
+    slew: f64,
     phases: [f32; 2],
     feedback: Ramp,
     wow: Ramp,
@@ -150,7 +151,7 @@ impl TapeEcho {
 
     fn apply(&mut self) {
         let [time, feedback, high, low, wow, saturation, ping_pong, mix] = self.values;
-        self.target = time * 0.001 * self.sample_rate;
+        self.target = f64::from(time) * 0.001 * f64::from(self.sample_rate);
         self.feedback.set_target(feedback);
         self.wow.set_target(wow);
         self.drive.set_target(1.0 + 2.0 * saturation * saturation);
@@ -189,7 +190,7 @@ impl TapeEcho {
     }
 
     /// Lesestelle des naechsten Samples mit Gleichlauf.
-    fn next_delay(&mut self) -> f32 {
+    fn next_delay(&mut self) -> f64 {
         let step = (self.target - self.delay) * self.slew;
         self.delay += step.clamp(-MAX_SLEW, MAX_SLEW);
         if (self.target - self.delay).abs() < 0.01 {
@@ -203,10 +204,10 @@ impl TapeEcho {
                 if *phase >= 1.0 {
                     *phase -= 1.0;
                 }
-                delay += (*phase * TAU).sin() * way * amount;
+                delay += f64::from((*phase * TAU).sin() * way * amount);
             }
         }
-        let max = self.lines[0].len().saturating_sub(4) as f32;
+        let max = self.lines[0].len().saturating_sub(4) as f64;
         delay.clamp(2.0, max)
     }
 }
@@ -229,7 +230,7 @@ impl Effect for TapeEcho {
         }
         let sr = sr.min(self.max_sample_rate);
         self.sample_rate = sr;
-        self.slew = coef(SLEW_SECS, sr);
+        self.slew = f64::from(coef(SLEW_SECS, sr));
         for r in self.ramps() {
             *r = Ramp::new(r.target(), ramp_len(GLIDE_SECS, sr));
         }
@@ -301,7 +302,7 @@ impl RackEffect for TapeEcho {
 
     /// Die laengere von alter und neuer Zeit, solange die Lesestelle noch gleitet.
     fn silent_gap_ms(&self) -> f32 {
-        self.delay.max(self.target) * 1_000.0 / self.sample_rate + SPARE_MS
+        self.delay.max(self.target) as f32 * 1_000.0 / self.sample_rate + SPARE_MS
     }
 }
 
