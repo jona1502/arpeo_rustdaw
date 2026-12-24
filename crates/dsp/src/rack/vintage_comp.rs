@@ -1,4 +1,369 @@
-//! Platzhalter.
+//! Kompressor mit den Kennlinien alter Studiogeraete.
+//!
+//! Vier Bauarten teilen sich einen Rechenweg und unterscheiden sich in der Tabelle `MODELS`:
+//!
+//! * Opto: weites Knie, gemaechlicher Anstieg. Etwa die Haelfte der Absenkung geht schnell
+//!   zurueck, der Rest ueber Sekunden, und zwar nur, wenn vorher lange genug abgesenkt wurde.
+//! * FET: Spitzenpegel und sehr kurze Zeiten. "Alle" steht fuer alle Ratio Tasten zugleich:
+//!   fast ein Limiter ohne Knie, mit deutlich mehr Farbe.
+//! * Bus: Effektivwert, sanftes Knie, die Rueckstellung passt sich dem Material an.
+//! * Roehre: Das Verhaeltnis waechst mit dem Pegel ueber der Schwelle bis zum gewaehlten Wert.
+//!
+//! Die programmabhaengige Rueckstellung besteht aus zwei Speichern: Ein schneller folgt der
+//! Kennlinie, ein traeger laedt sich langsam auf einen Teil davon auf. Es gilt die groessere
+//! Absenkung. Beide Kanaele werden gleich abgesenkt, damit das Stereobild steht.
+//!
+//! Attack und Release laufen von 0 (schnell) bis 1 (langsam) im Bereich der Bauart. Die Farbe ist
+//! eine weiche Kennlinie nach der Absenkung (`Colour`). Mix mischt den um dieselbe Latenz
+//! verzoegerten Eingang dazu.
+
+use super::amp::{SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, store, valid_rate};
+use super::preamp73::{Colour, GlidingShaper, dc_coef};
+use super::{Param, RackEffect, Unit};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Smoothed, coef};
+use std::f32::consts::SQRT_2;
+
+/// Kleinster erkannter Pegel (-120 dB), schuetzt vor log10(0).
+const MIN_LEVEL: f32 = 1e-6;
+/// Faktor von dB auf den natuerlichen Logarithmus des Amplitudenfaktors.
+const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
+/// Weg in dB, ueber den die Roehre ihr volles Verhaeltnis erreicht.
+const GROW_DB: f32 = 12.0;
+
+/// Eigenschaften einer Bauart, Zeiten in Sekunden.
+#[derive(Clone, Copy)]
+struct Model {
+    attack: (f32, f32),
+    release: (f32, f32),
+    /// Fenster des Effektivwerts, sehr kurz heisst Spitzenpegel.
+    window: f32,
+    knee_db: f32,
+    /// Ob das Verhaeltnis mit dem Pegel waechst.
+    grows: bool,
+    /// Anteil der Absenkung, den der traege Speicher haelt, seine Ladezeit und Rueckstellung.
+    hold: f32,
+    charge: f32,
+    slow: f32,
+    /// Staerke und Unsymmetrie der Farbe.
+    colour: (f32, f32),
+}
+
+const PEAK: f32 = 1e-5;
+
+const MODELS: [Model; 4] = [
+    Model {
+        attack: (0.005, 0.03),
+        release: (0.04, 0.15),
+        window: 0.005,
+        knee_db: 14.0,
+        grows: false,
+        hold: 0.5,
+        charge: 0.4,
+        slow: 2.5,
+        colour: (1.5, 0.5),
+    },
+    Model {
+        attack: (0.000_02, 0.000_8),
+        release: (0.05, 1.1),
+        window: PEAK,
+        knee_db: 3.0,
+        grows: false,
+        hold: 0.0,
+        charge: 1.0,
+        slow: 1.0,
+        colour: (3.0, 0.2),
+    },
+    Model {
+        attack: (0.000_1, 0.03),
+        release: (0.08, 0.6),
+        window: 0.008,
+        knee_db: 8.0,
+        grows: false,
+        hold: 0.6,
+        charge: 0.8,
+        slow: 1.2,
+        colour: (1.0, 0.1),
+    },
+    Model {
+        attack: (0.000_4, 0.02),
+        release: (0.2, 2.0),
+        window: 0.002,
+        knee_db: 0.0,
+        grows: true,
+        hold: 0.3,
+        charge: 1.5,
+        slow: 5.0,
+        colour: (2.5, 0.8),
+    },
+];
+
+/// Verhaeltnisse der Wahl. Das letzte steht fuer alle Tasten zugleich.
+const RATIOS: [f32; 6] = [2.0, 4.0, 8.0, 12.0, 20.0, 100.0];
+const ALL_BUTTONS: f32 = 5.0;
+const FET: f32 = 1.0;
+/// Faktor auf die Farbe, wenn beim FET alle Tasten gedrueckt sind.
+const ALL_BUTTONS_COLOUR: f32 = 2.5;
+
+pub const PARAMS: [Param; 8] = [
+    Param::choice("Bauart", &["Opto", "FET", "Bus", "Röhre"], 2),
+    Param::linear("Schwelle", (-48.0, 0.0), -20.0, Unit::Db),
+    Param::choice("Ratio", &["2:1", "4:1", "8:1", "12:1", "20:1", "Alle"], 1),
+    Param::percent("Attack", 0.4),
+    Param::percent("Release", 0.3),
+    Param::percent("Farbe", 0.3),
+    Param::linear("Ausgleich", (-12.0, 24.0), 2.0, Unit::Db),
+    Param::percent("Mix", 1.0),
+];
+
+/// Zeitwert zwischen `lo` und `hi`, logarithmisch verteilt.
+fn between((lo, hi): (f32, f32), position: f32) -> f32 {
+    lo * (hi / lo).powf(position)
+}
+
+/// Kompressor mit vier Bauarten, siehe Moduldoku.
+pub struct VintageComp {
+    sr: f32,
+    values: [f32; PARAMS.len()],
+    primed: bool,
+    smooth_k: f32,
+    dc_k: f32,
+    attack_k: f32,
+    release_k: f32,
+    window_k: f32,
+    charge_k: f32,
+    slow_k: f32,
+    hold: f32,
+    threshold: Smoothed,
+    /// Anteil des Pegels ueber der Schwelle, der wegfaellt: 1 - 1 / Verhaeltnis.
+    slope: Smoothed,
+    knee: Smoothed,
+    /// 0 festes, 1 wachsendes Verhaeltnis.
+    grows: Smoothed,
+    makeup: Smoothed,
+    mix: Smoothed,
+    mean_square: f32,
+    /// Absenkung der beiden Speicher in dB, positiv.
+    fast: f32,
+    held: f32,
+    shaper: GlidingShaper,
+    colour: [Colour; 2],
+    dry: [DryLine; 2],
+}
+
+/// Haelt den Eingang um die Latenz der Farbe zurueck.
+struct DryLine {
+    buf: Vec<f32>,
+    pos: usize,
+}
+
+impl DryLine {
+    fn new(delay: usize) -> Self {
+        Self {
+            buf: vec![0.0; delay.max(1)],
+            pos: 0,
+        }
+    }
+
+    fn tick(&mut self, x: f32) -> f32 {
+        let old = std::mem::replace(&mut self.buf[self.pos], x);
+        self.pos = if self.pos + 1 < self.buf.len() {
+            self.pos + 1
+        } else {
+            0
+        };
+        old
+    }
+}
+
+impl VintageComp {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let colour = [Colour::new(), Colour::new()];
+        let latency = colour[0].latency();
+        let mut fx = Self {
+            sr,
+            values: defaults(&PARAMS),
+            primed: false,
+            smooth_k: 1.0,
+            dc_k: 0.0,
+            attack_k: 1.0,
+            release_k: 1.0,
+            window_k: 1.0,
+            charge_k: 1.0,
+            slow_k: 1.0,
+            hold: 0.0,
+            threshold: Smoothed::new(0.0),
+            slope: Smoothed::new(0.0),
+            knee: Smoothed::new(0.0),
+            grows: Smoothed::new(0.0),
+            makeup: Smoothed::new(1.0),
+            mix: Smoothed::new(1.0),
+            mean_square: 0.0,
+            fast: 0.0,
+            held: 0.0,
+            shaper: GlidingShaper::new(),
+            colour,
+            dry: [DryLine::new(latency), DryLine::new(latency)],
+        };
+        fx.update();
+        fx
+    }
+
+    /// Aktuelle Absenkung in dB als positive Zahl, fuer die Anzeige.
+    #[must_use]
+    pub fn gain_reduction_db(&self) -> f32 {
+        self.fast.max(self.held)
+    }
+
+    fn update(&mut self) {
+        let [kind, threshold, ratio, attack, release, colour, makeup, mix] = self.values;
+        let model = pick(&MODELS, kind);
+        let sr = self.sr;
+        let jump = !self.primed;
+        self.smooth_k = coef(SMOOTH_SECS, sr);
+        self.dc_k = dc_coef(sr);
+        self.attack_k = coef(between(model.attack, attack), sr);
+        self.release_k = coef(between(model.release, release), sr);
+        self.window_k = coef(model.window, sr);
+        self.charge_k = coef(model.charge, sr);
+        self.slow_k = coef(model.slow * (0.5 + release), sr);
+        self.hold = model.hold;
+        let all = kind == FET && ratio == ALL_BUTTONS;
+        self.threshold.set(threshold, -80.0, 0.0, jump);
+        self.slope
+            .set(1.0 - 1.0 / pick(&RATIOS, ratio), 0.0, 1.0, jump);
+        self.knee
+            .set(if all { 0.0 } else { model.knee_db }, 0.0, 48.0, jump);
+        self.grows
+            .set(if model.grows { 1.0 } else { 0.0 }, 0.0, 1.0, jump);
+        self.makeup.set(db_to_lin(makeup), 0.0, 100.0, jump);
+        self.mix.set(mix, 0.0, 1.0, jump);
+        let (strength, asymmetry) = model.colour;
+        let strength = strength * if all { ALL_BUTTONS_COLOUR } else { 1.0 };
+        self.shaper.set(strength * colour * 2.0, asymmetry, jump);
+    }
+
+    fn snap(&mut self) {
+        for s in [
+            &mut self.threshold,
+            &mut self.slope,
+            &mut self.knee,
+            &mut self.grows,
+            &mut self.makeup,
+            &mut self.mix,
+        ] {
+            s.snap();
+        }
+        self.shaper.snap();
+    }
+
+    /// Kennlinie: Absenkung in dB fuer `over` dB ueber der Schwelle.
+    fn curve(over: f32, slope: f32, knee: f32, grows: f32) -> f32 {
+        let fixed = if 2.0 * over <= -knee {
+            0.0
+        } else if 2.0 * over < knee {
+            (over + 0.5 * knee).powi(2) / (2.0 * knee)
+        } else {
+            over
+        };
+        let growing = if grows > 0.0 && over > 0.0 {
+            over - GROW_DB * (1.0 - (-over / GROW_DB).exp())
+        } else {
+            0.0
+        };
+        slope * (fixed + grows * (growing - fixed))
+    }
+
+    /// Verstaerkung fuer das naechste Sample beim gemeinsamen Spitzenwert `peak`.
+    fn gain(&mut self, peak: f32) -> f32 {
+        let k = self.smooth_k;
+        self.mean_square =
+            flush_denormal(self.mean_square + self.window_k * (peak * peak - self.mean_square));
+        // Ein Sinus zeigt auch als Effektivwert seinen Scheitelwert.
+        let level = if self.window_k >= 0.5 {
+            peak
+        } else {
+            self.mean_square.max(0.0).sqrt() * SQRT_2
+        };
+        let over = 20.0 * level.max(MIN_LEVEL).log10() - self.threshold.next(k);
+        let target = Self::curve(
+            over,
+            self.slope.next(k),
+            self.knee.next(k),
+            self.grows.next(k),
+        );
+        let fast_k = if target > self.fast {
+            self.attack_k
+        } else {
+            self.release_k
+        };
+        self.fast = flush_denormal(self.fast + fast_k * (target - self.fast));
+        let share = self.hold * self.fast;
+        let held_k = if share > self.held {
+            self.charge_k
+        } else {
+            self.slow_k
+        };
+        self.held = flush_denormal(self.held + held_k * (share - self.held));
+        (-self.fast.max(self.held) * DB_TO_NEPER).exp()
+    }
+}
+
+impl Effect for VintageComp {
+    fn reset(&mut self) {
+        (self.mean_square, self.fast, self.held) = (0.0, 0.0, 0.0);
+        self.colour.iter_mut().for_each(Colour::reset);
+        self.dry.iter_mut().for_each(|d| d.buf.fill(0.0));
+        self.primed = false;
+        self.snap();
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        let Some(sr) = valid_rate(sr) else { return };
+        self.sr = sr;
+        self.reset();
+        self.update();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let input = [clean_input(*l), clean_input(*r)];
+            let gain = self.gain(input[0].abs().max(input[1].abs()));
+            let makeup = self.makeup.next(self.smooth_k);
+            let mix = self.mix.next(self.smooth_k);
+            let shaper = self.shaper.next(self.smooth_k);
+            for (((out, x), colour), dry) in [l, r]
+                .into_iter()
+                .zip(input)
+                .zip(&mut self.colour)
+                .zip(&mut self.dry)
+            {
+                let wet = colour.tick(x * gain, shaper, self.dc_k) * makeup;
+                let dry = dry.tick(x);
+                *out = sanitize(dry + mix * (wet - dry));
+            }
+        }
+    }
+}
+
+impl RackEffect for VintageComp {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if store(&PARAMS, &mut self.values, index, value) {
+            self.update();
+        }
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.colour[0].latency()
+    }
+}
 
 #[cfg(test)]
 mod tests {
