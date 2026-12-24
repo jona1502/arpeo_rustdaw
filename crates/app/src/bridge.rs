@@ -3642,6 +3642,40 @@ mod tests {
         assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0);
     }
 
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_link_reads_the_reduction_of_a_track_and_of_the_master() {
+        use rustdaw_ui::link::EngineLink;
+        use rustdaw_ui::popup::effect_logic::InsertOwner;
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_master(limiter_on(0, 1).slots);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.set_insert_param(TrackId(4), 0, InsertKind::Limiter, 0, -20.0);
+        core.set_master_insert_param(1, InsertKind::Limiter, 0, -30.0);
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        let want = [
+            core.insert_reduction(Some(TrackId(4)), 0),
+            core.insert_reduction(None, 1),
+        ];
+        assert!(
+            want[0] > 3.0 && want[1] > 3.0 && want[0] != want[1],
+            "{want:?}"
+        );
+        let bridge = EngineBridge::silent();
+        *bridge.core.borrow_mut() = core;
+        let track = InsertOwner::Track(TrackId(4));
+        assert_eq!(bridge.insert_reduction((track, 0)), want[0]);
+        assert_eq!(bridge.insert_reduction((InsertOwner::Master, 1)), want[1]);
+        for other in [(track, 1), (InsertOwner::Master, 0)] {
+            assert_eq!(bridge.insert_reduction(other), 0.0, "{other:?}");
+        }
+    }
+
     #[test]
     fn a_new_engine_gets_the_inserts_and_knobs_again() {
         let (mut core, mut old) = BridgeCore::demo(SR);
