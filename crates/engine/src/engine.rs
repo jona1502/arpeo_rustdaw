@@ -17,6 +17,7 @@ use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
+use crate::reduction::{ReductionReader, reduction_bank};
 use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap_pair};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
@@ -445,6 +446,8 @@ pub struct Engine {
     probe: ProbeControl,
     /// Leseseite der Sonde, bis `take_analysis_tap` sie abholt.
     analysis_tap: Option<AnalysisTap>,
+    /// Absenkung der Dynamik Effekte je Platz (ADR 0067).
+    reductions: ReductionReader,
     /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
@@ -516,6 +519,7 @@ impl Engine {
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
+        let reductions = reduction_bank(n_tracks);
         Self {
             sample_rate,
             bpm: 120.0,
@@ -543,6 +547,7 @@ impl Engine {
             master_tap: Some(reader),
             probe,
             analysis_tap: Some(analysis_tap),
+            reductions,
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
             live_input: Some(live_in),
@@ -587,6 +592,12 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Absenkung der Dynamik Effekte je Insert Platz, lesbar aus jedem Thread (ADR 0067). Wie
+    /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn reductions(&self) -> ReductionReader {
+        self.reductions.clone()
     }
 
     /// Schreibseite und Schalter des Eingangs Monitorings (siehe `monitor`), genau einmal. Wie
