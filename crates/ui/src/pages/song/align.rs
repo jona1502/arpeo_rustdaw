@@ -24,7 +24,39 @@ pub struct AlignOutcome {
     pub unsure: usize,
 }
 
+/// Wo ein Clip lag, als eine Auswertung im Hintergrund begann.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipPlace {
+    clip: ClipId,
+    track: TrackId,
+    start: Tick,
+    offset: Tick,
+}
+
 impl SongPage {
+    /// Wo die Clips `clips` jetzt liegen, für [`SongPage::moved_since`].
+    pub fn clip_places(&self, clips: &[ClipId]) -> Vec<ClipPlace> {
+        let all = self.project.tracks.iter();
+        all.flat_map(|t| t.clips.iter().map(|c| (t.id, c)))
+            .filter(|(_, c)| clips.contains(&c.id))
+            .map(|(track, c)| ClipPlace {
+                clip: c.id,
+                track,
+                start: c.start,
+                offset: c.offset,
+            })
+            .collect()
+    }
+
+    /// Welche der Clips in `places` seitdem anders liegen (oder fehlen). Ihre Lage hat der Nutzer
+    /// bestimmt, ein spätes Ergebnis verschiebt sie nicht mehr.
+    pub fn moved_since(&self, places: &[ClipPlace]) -> Vec<ClipId> {
+        let clips: Vec<ClipId> = places.iter().map(|p| p.clip).collect();
+        let now = self.clip_places(&clips);
+        let moved = places.iter().filter(|p| !now.contains(p));
+        moved.map(|p| p.clip).collect()
+    }
+
     /// Die Clips des letzten Imports, die es noch gibt.
     pub fn imported_clips(&self) -> Vec<ClipId> {
         let assets = self.assets.borrow();
