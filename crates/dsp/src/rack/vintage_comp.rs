@@ -132,6 +132,8 @@ pub struct VintageComp {
     attack_k: f32,
     release_k: f32,
     window_k: f32,
+    /// Die Bauart hoert auf Spitzen statt auf den Effektivwert.
+    peaks: bool,
     charge_k: f32,
     slow_k: f32,
     hold: f32,
@@ -191,6 +193,7 @@ impl VintageComp {
             attack_k: 1.0,
             release_k: 1.0,
             window_k: 1.0,
+            peaks: false,
             charge_k: 1.0,
             slow_k: 1.0,
             hold: 0.0,
@@ -227,6 +230,7 @@ impl VintageComp {
         self.attack_k = coef(between(model.attack, attack), sr);
         self.release_k = coef(between(model.release, release), sr);
         self.window_k = coef(model.window, sr);
+        self.peaks = model.window == PEAK;
         self.charge_k = coef(model.charge, sr);
         self.slow_k = coef(model.slow * (0.5 + release), sr);
         self.hold = model.hold;
@@ -282,7 +286,7 @@ impl VintageComp {
         self.mean_square =
             flush_denormal(self.mean_square + self.window_k * (peak * peak - self.mean_square));
         // Ein Sinus zeigt auch als Effektivwert seinen Scheitelwert.
-        let level = if self.window_k >= 0.5 {
+        let level = if self.peaks {
             peak
         } else {
             self.mean_square.max(0.0).sqrt() * SQRT_2

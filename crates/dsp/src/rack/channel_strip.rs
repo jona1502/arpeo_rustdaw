@@ -20,6 +20,8 @@ use std::f32::consts::FRAC_1_SQRT_2;
 const LOW_CUT_HZ: (f32, f32) = (16.0, 400.0);
 const HIGH_CUT_HZ: (f32, f32) = (2_000.0, 22_000.0);
 const GATE_DB: (f32, f32) = (-80.0, 0.0);
+/// Laenge der Stuecke, in denen das Gate rechnet.
+const BLOCK: usize = 64;
 /// Tiefe des Gates, laesst einen Rest stehen und klingt so weniger abgehackt.
 const GATE_RANGE_DB: f32 = 40.0;
 const MID_Q: f32 = 0.9;
@@ -96,6 +98,8 @@ pub struct ChannelStrip {
     low_cut: Switched,
     high_cut: Switched,
     gate: Gate,
+    /// Anteil des Gates, 0 ist ausgeschaltet. Es blendet, statt schlagartig zu oeffnen.
+    gate_mix: Smoothed,
     /// Tiefen, zwei Mitten, Hoehen.
     eq: [StereoBiquad; 4],
     comp: Compressor,
@@ -110,6 +114,7 @@ impl ChannelStrip {
         gate.set_attack_ms(0.5);
         gate.set_hold_ms(40.0);
         gate.set_release_ms(200.0);
+        gate.set_range_db(GATE_RANGE_DB);
         let mut comp = Compressor::new(sr);
         comp.set_attack_ms(COMP_ATTACK_MS);
         comp.set_knee_db(COMP_KNEE_DB);
@@ -121,6 +126,7 @@ impl ChannelStrip {
             low_cut: Switched::new(sr, FilterKind::HighPass),
             high_cut: Switched::new(sr, FilterKind::LowPass),
             gate,
+            gate_mix: Smoothed::new(0.0),
             eq: [
                 band(FilterKind::LowShelf),
                 band(FilterKind::Peak),
@@ -156,9 +162,12 @@ impl ChannelStrip {
         self.smooth_k = coef(SMOOTH_SECS, self.sr);
         self.low_cut.set(low_cut, low_cut > LOW_CUT_HZ.0);
         self.high_cut.set(high_cut, high_cut < HIGH_CUT_HZ.1);
-        self.gate.set_threshold_db(gate);
-        let range = if gate > GATE_DB.0 { GATE_RANGE_DB } else { 0.0 };
-        self.gate.set_range_db(range);
+        let gated = gate > GATE_DB.0;
+        if gated {
+            self.gate.set_threshold_db(gate);
+        }
+        self.gate_mix
+            .set(if gated { 1.0 } else { 0.0 }, 0.0, 1.0, jump);
         let [a, b, c, d] = &mut self.eq;
         a.set_params(low_hz, FRAC_1_SQRT_2, low);
         b.set_params(mid1_hz, MID_Q, mid1);
@@ -177,8 +186,8 @@ impl ChannelStrip {
         self.low_cut.snap();
         self.high_cut.snap();
         self.eq.iter_mut().for_each(StereoBiquad::snap);
-        // Das Gate beginnt damit in seiner Ruhelage, ausgeschaltet also offen.
         self.gate.reset();
+        self.gate_mix.snap();
         self.output.snap();
     }
 }
@@ -213,7 +222,19 @@ impl Effect for ChannelStrip {
             let x = self.low_cut.tick([clean_input(*l), clean_input(*r)]);
             [*l, *r] = self.high_cut.tick(x);
         }
-        self.gate.process(left, right);
+        for (l, r) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)) {
+            let (mut gl, mut gr) = ([0.0; BLOCK], [0.0; BLOCK]);
+            let (gl, gr) = (&mut gl[..l.len()], &mut gr[..r.len()]);
+            gl.copy_from_slice(l);
+            gr.copy_from_slice(r);
+            self.gate.process(gl, gr);
+            let wet = gl.iter().zip(gr.iter());
+            for ((l, r), (gl, gr)) in l.iter_mut().zip(r.iter_mut()).zip(wet) {
+                let mix = self.gate_mix.next(self.smooth_k);
+                *l += mix * (gl - *l);
+                *r += mix * (gr - *r);
+            }
+        }
         for f in &mut self.eq {
             f.process(left, right);
         }
