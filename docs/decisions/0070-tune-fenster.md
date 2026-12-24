@@ -27,6 +27,7 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 * **Tonart.** "Übernehmen" stellt die erkannte Tonart fest ein, "Aus Projekt" die des Projekts an der Abspielstelle. Beides ist ein Undo Schritt, der nur die geänderten Regler zurücknimmt. Eine Wahl in Grundton oder Tonleiter schaltet die Automatik ab.
 * **Klaviatur.** Sie zeigt die erlaubten Noten. Ein Klick macht aus einer Tonleiter oder der Automatik die Tonleiter "Eigene" mit denselben Noten bis auf die geklickte, auch das ist ein Undo Schritt. Danach schaltet jeder Klick nur noch seine Note.
 * **Wirkungslose Regler.** Im Modus "Hart" sind Tempo, Flex, Übergang, Toleranz, Natürlich und Vibrato blass, aber bedienbar.
+* **Live.** Der Schalter neben der Hauptwahl stellt den Regler "Live" (Aus, An). Er steht in beiden Ansichten und fehlt, solange die Tabelle den Regler nicht kennt. Die Zahl daneben ist die Verzögerung, die der Effekt nach jedem Stück über die Bank aus ADR 0067 meldet. Nach dem Umschalten bleibt sie leer, bis der Effekt wieder rechnet. Werkspresets lassen Live stehen.
 * **Regler um die Mitte.** Vibrato, Formant und Transponieren zeichnen ihren Bogen von der Null aus und zeigen ein Vorzeichen.
 
 * **Werkspresets.** Sie lassen Tonart, Grundton, Tonleiter, Stimmung und Stimmlage stehen.
