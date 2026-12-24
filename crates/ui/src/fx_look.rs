@@ -1176,6 +1176,7 @@ mod tests {
             ("Tiefen", "Tiefen +", "Anheben"),
             ("Höhen senken", "Höhen -", "Absenken"),
             ("Ausgang", "Ausgang", "Ausgang"),
+            ("Vibrato", "Vibrato", "Vibrato"),
             ("Ausgang", "Output", "Ausgang"),
             ("Regler", "Tiefen Freq", "Tiefen Freq"),
         ] {
