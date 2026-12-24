@@ -1231,9 +1231,13 @@ mod tests {
     }
 
     #[test]
-    fn the_clipper_has_two_large_knobs_and_its_curve() {
+    fn the_clipper_has_three_large_knobs_and_its_curve() {
         let plan = Plan::of(FxKind::from_name("Soft Clip").unwrap());
-        assert_eq!(titles("Soft Clip"), [vec![(ALL, 1), (OUTPUT, 1)]]);
+        assert_eq!(titles("Soft Clip"), [vec![("Clipper", 1), (OUTPUT, 1)]]);
+        let order: Vec<_> = cards(&plan)
+            .flat_map(|c| c.lines.iter().flatten())
+            .collect();
+        assert_eq!(order.iter().map(|i| i.index).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(plan.display_height(), CURVE_H);
         let mut items = cards(&plan).flat_map(|c| c.lines.iter().flatten());
         assert!(items.all(|i| i.shape == Shape::Main));

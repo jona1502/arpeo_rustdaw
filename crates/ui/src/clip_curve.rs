@@ -27,8 +27,10 @@ fn shape(x: f32, threshold: f32) -> f32 {
     }
 }
 
-/// `count` Punkte (Eingang, Ausgang) von 0 bis [`CLIP_MAX_IN`], mindestens 2.
-pub fn curve(threshold_db: f32, count: usize) -> Vec<(f32, f32)> {
+/// `count` Punkte (Eingang, Ausgang) mit dem Regler Eingang `input_db`, der Eingang läuft von 0 bis [`CLIP_MAX_IN`], mindestens 2.
+pub fn curve(input_db: f32, threshold_db: f32, count: usize) -> Vec<(f32, f32)> {
+    // Noch ohne Wirkung.
+    let _ = input_db;
     let threshold = linear(threshold_db);
     let last = count.max(2) - 1;
     (0..=last)
@@ -43,7 +45,7 @@ mod tests {
 
     #[test]
     fn straight_up_to_the_threshold_then_below_the_ceiling() {
-        let points = curve(-6.0, 161);
+        let points = curve(0.0, -6.0, 161);
         assert_eq!(points.len(), 161);
         for &(x, y) in &points {
             assert!(if x <= 0.5 { y == x } else { y < x && y < 1.0 }, "{x} {y}");
@@ -54,8 +56,17 @@ mod tests {
     #[test]
     fn without_room_it_is_a_hard_limit_and_broken_values_are_safe() {
         for db in [0.0, 6.0, f32::NAN, f32::INFINITY] {
-            let points = curve(db, 0);
+            let points = curve(0.0, db, 0);
             assert_eq!(points, [(0.0, 0.0), (CLIP_MAX_IN, 1.0)], "{db}");
         }
+    }
+
+    #[test]
+    fn the_input_makes_the_curve_steeper_but_keeps_the_ceiling() {
+        let (calm, driven) = (curve(0.0, -6.0, 81), curve(6.0, -6.0, 81));
+        assert!((driven[10].1 / calm[10].1 - linear(-6.0).recip()).abs() < 1e-3);
+        assert!(driven.iter().all(|p| p.1 < 1.0));
+        assert!(driven.iter().zip(&calm).skip(1).all(|(d, c)| d.1 > c.1));
+        assert_eq!(curve(f32::NAN, -6.0, 81), calm);
     }
 }

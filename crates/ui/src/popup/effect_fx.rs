@@ -671,7 +671,7 @@ fn comp_curve_view(shape: CompShape, theme: &Theme) -> AnyElement {
 
 /// Kopf des Clippers: links die Kennlinie, rechts die Absenkung.
 fn clipper_head(values: &[f32], meter: Option<&Entity<GrMeter>>, theme: &Theme) -> AnyElement {
-    let threshold = values.first().copied().unwrap_or(0.0);
+    let threshold = values.get(1).copied().unwrap_or(0.0);
     div()
         .flex()
         .items_center()
@@ -703,7 +703,7 @@ fn clip_curve_view(threshold_db: f32, theme: &Theme) -> AnyElement {
             window.paint_quad(fill(top, grid));
             let corner = [(0.0, 0.0), (CLIP_TOP, CLIP_TOP)];
             paint_line(window, corner.map(|(x, y)| (x_of(x), y_of(y))), grid);
-            let curve = clip_curve::curve(threshold_db, SHAPE_POINTS);
+            let curve = clip_curve::curve(0.0, threshold_db, SHAPE_POINTS);
             paint_line(
                 window,
                 curve.into_iter().map(|(x, y)| (x_of(x), y_of(y))),

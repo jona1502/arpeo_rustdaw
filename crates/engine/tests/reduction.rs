@@ -95,7 +95,7 @@ fn dynamic_effects_show_something_and_an_eq_nothing() {
         (InsertKind::Gate, &[(0, -1.0)]),
         (InsertKind::Rack(RackKind::VintageComp), &[]),
         (InsertKind::Rack(RackKind::Maximizer), &[(0, -18.0)]),
-        (InsertKind::Rack(RackKind::SoftClip), &[(0, -18.0)]),
+        (InsertKind::Rack(RackKind::SoftClip), &[(1, -18.0)]),
         (InsertKind::Eq, &[]),
     ];
     for (kind, params) in settings {
@@ -121,7 +121,7 @@ fn the_soft_clipper_works_on_a_track_and_on_the_master() {
             tx.send(Command::SetInsertParam {
                 target,
                 slot: 0,
-                param: 0,
+                param: 1,
                 value: -18.0,
             })
             .unwrap();

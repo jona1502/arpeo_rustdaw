@@ -1214,6 +1214,10 @@ const RACK: [(&str, &[FxParam]); 35] = [
         "Soft Clip",
         &[
             knob(
+                "Eingang",
+                KnobSpec::new(0.0, 18.0, 0.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
                 "Schwelle",
                 KnobSpec::new(-24.0, 0.0, -4.0, Mapping::Linear, Unit::Db),
             ),

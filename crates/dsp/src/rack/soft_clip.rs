@@ -19,11 +19,13 @@ use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 use crate::smooth::Ramp;
 
-const THRESHOLD: usize = 0;
-const OUTPUT: usize = 1;
+const INPUT: usize = 0;
+const THRESHOLD: usize = 1;
+const OUTPUT: usize = 2;
 
 /// Regler von [`SoftClip`], die Reihenfolge ist Teil der Projektdatei.
-pub const PARAMS: [Param; 2] = [
+pub const PARAMS: [Param; 3] = [
+    Param::linear("Eingang", (0.0, 18.0), 0.0, Unit::Db),
     Param::linear("Schwelle", (-24.0, 0.0), -4.0, Unit::Db),
     Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
 ];
@@ -93,7 +95,7 @@ impl Channel {
 pub struct SoftClip {
     sr: f32,
     steps: Steps,
-    knobs: Knobs<2>,
+    knobs: Knobs<3>,
     threshold: Ramp,
     output: Ramp,
     channels: [Channel; 2],
@@ -326,6 +328,27 @@ mod tests {
     }
 
     #[test]
+    fn the_input_drives_into_the_ceiling() {
+        // Wie ein um 9 dB lauteres Signal, die Decke bleibt.
+        let mut fx = clip(-6.0, 0.0);
+        fx.set_param(INPUT, 9.0);
+        let x = scaled(&noise(4_800, 8), 0.7);
+        let out = render(&mut fx, &x);
+        let louder = render(&mut clip(-6.0, 0.0), &scaled(&x, db_gain(9.0)));
+        let off = out.iter().zip(&louder).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-4);
+        assert!(peak(&out) <= 1.0);
+        // Die Anzeige nennt nur, was der Clipper wegnimmt, nicht die Anhebung.
+        let mut fx = clip(-6.0, 0.0);
+        fx.set_param(INPUT, 12.0);
+        render(&mut fx, &scaled(&sine(1_000.0, 480), 0.1));
+        assert_eq!(fx.reduction_db(), Some(0.0));
+        render(&mut fx, &scaled(&sine(1_000.0, 480), db_gain(-12.0)));
+        let db = fx.reduction_db().unwrap();
+        assert!((db - 2.5).abs() < 0.05, "{db}");
+    }
+
+    #[test]
     fn channels_do_not_touch_each_other() {
         let quiet = scaled(&sine(300.0, 9_600), 0.2);
         let (mut l, mut r) = (scaled(&sine(80.0, 9_600), 2.0), quiet.clone());
@@ -425,7 +448,11 @@ mod tests {
         // Mitten im lauten Ton: kein Schritt groesser als in beiden Ruhelagen.
         let x = scaled(&sine(60.0, 28_800), 2.0);
         let steepest = |x: &[f32]| crate::testutil::max_step(x);
-        for (index, values) in [(THRESHOLD, [-24.0, 0.0]), (OUTPUT, [-12.0, 12.0])] {
+        for (index, values) in [
+            (INPUT, [0.0, 18.0]),
+            (THRESHOLD, [-24.0, 0.0]),
+            (OUTPUT, [-12.0, 12.0]),
+        ] {
             for (from, to) in [(values[0], values[1]), (values[1], values[0])] {
                 for at in [14_400, 14_500, 14_623] {
                     let mut fx = SoftClip::new(SR);
@@ -488,6 +515,38 @@ mod tests {
                 save(&format!("clip_{drive}_{threshold}"), &out);
                 save(&format!("maxi_{drive}_{threshold}"), &other);
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "Messung: Eingang und Schwelle aus CLIP_SET, etwa 2.5/-4,6.5/-6"]
+    fn drive_settings() {
+        let (beat, tone) = (beat(), sine(100.0, 9_600));
+        for set in std::env::var("CLIP_SET").unwrap_or_default().split(',') {
+            let Some((input, threshold)) = set.split_once('/') else {
+                continue;
+            };
+            let build = || {
+                let mut fx = clip(threshold.parse().unwrap(), 0.0);
+                fx.set_param(INPUT, input.parse().unwrap());
+                fx
+            };
+            let out = render(&mut build(), &beat);
+            if let Ok(dir) = std::env::var("CLIP_OUT") {
+                let bytes: Vec<u8> = out.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::fs::write(format!("{dir}/set_{input}_{threshold}.f32"), bytes).unwrap();
+            }
+            let out_tone = render(&mut build(), &tone);
+            let tail = &out_tone[4_800..];
+            let sum: f32 = (2..40)
+                .map(|n| power_at(tail, 100.0 * n as f32) / power_at(tail, 100.0))
+                .sum();
+            println!(
+                "Eingang {input}, Schwelle {threshold}: Spitze {:.2} dBFS, RMS {:+.2} dB, Klirr {:.1} %",
+                to_db(peak(&out)),
+                to_db(rms(&out) / rms(&beat)),
+                100.0 * sum.sqrt()
+            );
         }
     }
 
