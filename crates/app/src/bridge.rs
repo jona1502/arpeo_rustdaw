@@ -2359,6 +2359,8 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     }
 }
 
+#[cfg(test)]
+mod loudness_tests;
 #[cfg(all(test, feature = "gui"))]
 mod midiwait_tests;
 #[cfg(all(test, feature = "gui"))]
