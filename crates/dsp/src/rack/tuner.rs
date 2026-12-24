@@ -1076,14 +1076,73 @@ mod tests {
     }
 
     #[test]
-    fn tempo_zero_without_tolerance_is_as_hard_as_the_hard_mode() {
-        let knobs = [
-            (TEMPO, 0.0),
-            (CHANGE, 0.0),
-            (NATURAL, 0.0),
-            (TOLERANCE, 0.0),
-        ];
-        assert!(leftover(&knobs) < 3.0);
+    fn tempo_goes_from_hard_to_barely_there() {
+        let rest = [0.0, 25.0, 100.0].map(|ms| leftover(&[(TEMPO, ms), (NATURAL, 0.0)]));
+        println!("Vibrato 35 Cent bei Tempo 0, 25 und 100 ms: {rest:.1?} Cent");
+        assert!(rest[0] < 3.0, "{rest:?}");
+        assert!(
+            (12.0..28.0).contains(&rest[1]) && rest[2] > 28.0,
+            "{rest:?}"
+        );
+        // Auch mit "Natuerlich" bleibt 0 ms hart.
+        assert!(leftover(&[(TEMPO, 0.0), (NATURAL, 1.0)]) < 3.0);
+    }
+
+    /// Rest einer falschen Tonhoehe in Cent, in den 60 ms ab `at` Sekunden nach dem Einsatz eines
+    /// 40 Cent zu hohen Tons.
+    fn miss_after(at: f32, knobs: &[(usize, f32)]) -> f64 {
+        let mut fx = build(knobs);
+        let x = voice(SR, 1.0, |t| {
+            // Ab 0.45 s sinkt der Ton um 40 Cent, vorher sitzt er zu hoch.
+            note_hz(if t < 0.45 { 57.4 } else { 57.0 })
+        });
+        let (l, _) = run(&mut fx, &x);
+        let from = (at * SR) as usize + fx.latency_samples();
+        cents_off(&l[from..from + 2_880], SR, note_hz(57.0))
+    }
+
+    #[test]
+    fn natural_slows_held_tones_and_leaves_short_ones_at_the_set_tempo() {
+        let strict = [(TEMPO, 25.0), (CHANGE, 25.0), (NATURAL, 0.0)];
+        let loose = [(TEMPO, 25.0), (CHANGE, 25.0), (NATURAL, 1.0)];
+        // Kurz nach dem Einsatz gleich schnell, auf dem gehaltenen Ton deutlich langsamer.
+        let early = (miss_after(0.06, &strict), miss_after(0.06, &loose));
+        let late = (miss_after(0.55, &strict), miss_after(0.55, &loose));
+        println!("Einsatz {early:.1?}, gehalten {late:.1?} Cent (streng, locker)");
+        assert!((early.0 - early.1).abs() < 3.0, "{early:?}");
+        assert!(late.0.abs() < 4.0 && late.1 < -12.0, "{late:?}");
+    }
+
+    #[test]
+    fn flex_only_catches_what_is_close_to_a_note() {
+        let flex = |sung: f64, amount: f32| held(sung, &[(FLEX, amount), (TOLERANCE, 0.0)]);
+        // Nahe an der Note immer korrigiert, weit weg nur ohne Flex.
+        assert!(flex(57.08, 1.0).abs() < 1.5);
+        assert!(flex(57.42, 0.0).abs() < 1.5);
+        assert!((flex(57.42, 1.0) - 42.0).abs() < 1.5);
+        // Der Uebergang ist weich und geht immer in eine Richtung.
+        let steps: Vec<f64> = (0..=5).map(|i| flex(57.42, i as f32 * 0.2)).collect();
+        println!("Flex 0 bis 100 % bei 42 Cent: {steps:.1?}");
+        assert!(steps.windows(2).all(|w| w[1] >= w[0] - 1.0), "{steps:?}");
+        assert!((held(57.42, &[HARD, (FLEX, 1.0)])).abs() < 1.5);
+    }
+
+    #[test]
+    fn vibrato_scales_what_is_sung_and_keeps_the_middle() {
+        // Langes Tempo, damit die Korrektur selbst das Vibrato stehen laesst.
+        let sung = |amount: f32, wave: f64| {
+            let x = voice(SR, 2.5, |t| note_hz(69.0 + wave * (TAU * 5.5 * t).sin()));
+            let (l, _) = run(&mut build(&[(TEMPO, 200.0), (SUNG, amount)]), &x);
+            let tail = &l[48_000..];
+            (fine_depth(tail, 440.0), cents_off(tail, SR, 440.0))
+        };
+        let [gone, same, double] = [-12.0, 0.0, 12.0].map(|v| sung(v, 0.35));
+        println!("Vibrato -12, 0, +12: {gone:.1?} {same:.1?} {double:.1?}");
+        assert!(gone.0 < 6.0 && double.0 > 1.7 * same.0 && double.0 < 2.3 * same.0);
+        assert!([gone, same, double].iter().all(|v| v.1.abs() < 6.0));
+        let still = sung(12.0, 0.0);
+        assert!(still.0 < 1.0 && still.1.abs() < 1.0, "{still:?}");
+        assert!(leftover(&[HARD, (SUNG, 12.0)]) < 3.0);
     }
 
     /// Verstimmung eines gehaltenen Tons nach der Korrektur.
