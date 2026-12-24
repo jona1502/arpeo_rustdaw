@@ -288,6 +288,7 @@ mod tests {
         Slot::Plugin {
             name: name.into(),
             bypass: false,
+            external: None,
         }
     }
 

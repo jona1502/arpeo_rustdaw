@@ -21,6 +21,7 @@ use rustdaw_model::{AssetId, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
 use crate::plan_build::{AssetTiming, build_plan};
+use crate::plugin_rack::{NamedPlugin, OfflinePlugins, PluginRack};
 
 /// Pegel der beiden Render Spuren: 2 hoch minus 4, damit das Zurückrechnen exakt ist.
 const RENDER_GAIN: f32 = 1.0 / 16.0;
@@ -46,6 +47,8 @@ pub struct InsertSetting {
     pub bypass: bool,
     /// Werte aller Parameter in der Reihenfolge der Engine Indizes.
     pub values: Vec<f32>,
+    /// Das Plugin des Systems, dann gelten `kind` und `values` nicht.
+    pub plugin: Option<NamedPlugin>,
 }
 
 /// Die Insert Plätze der Spur aus dem Modell. `resolve(Platz, Name)` liefert die Art der Engine
@@ -59,7 +62,9 @@ pub fn insert_settings(
     let t = project.track(track).ok_or("Spur nicht gefunden")?;
     let mut out = Vec::new();
     for (slot, s) in t.inserts.iter().enumerate().take(INSERT_SLOTS) {
-        if let Slot::Plugin { name, bypass } = s {
+        if let (Some(plugin), Slot::Plugin { bypass, .. }) = (NamedPlugin::of(s), s) {
+            out.push(plugin.setting(slot, *bypass));
+        } else if let Slot::Plugin { name, bypass, .. } = s {
             let (kind, values) = resolve(slot, name).ok_or_else(|| {
                 format!("Plugin „{name}“ wird offline nicht gerendert, daher nicht einfrierbar")
             })?;
@@ -68,6 +73,7 @@ pub fn insert_settings(
                 kind,
                 bypass: *bypass,
                 values,
+                plugin: None,
             });
         }
     }
@@ -76,7 +82,7 @@ pub fn insert_settings(
 
 /// Rendert die Spur `track` des Projekts vor Fader und Pan, ab Tick 0 bis zum Ende der Clips und
 /// dem Ausklang der Inserts, bei der Rate `sample_rate`. `audio` liefert die Puffer der
-/// Audio Clips (im Speicher, nie als Strom), `progress` bekommt Werte von 0 bis 1.
+/// Audio Clips (im Speicher, nie als Strom), `rack` die Plugins, `progress` bekommt Werte von 0 bis 1.
 ///
 /// Ein Plan ohne Inhalt ist ein Fehler: es gäbe nichts einzufrieren.
 pub fn render_track(
@@ -84,7 +90,7 @@ pub fn render_track(
     track: TrackId,
     sample_rate: u32,
     assets: &[AssetTiming],
-    inserts: &[InsertSetting],
+    (inserts, rack): (&[InsertSetting], Option<&PluginRack>),
     audio: impl FnMut(AssetId) -> Option<Source>,
     progress: &dyn Fn(f32),
 ) -> Result<AudioBuffer, String> {
@@ -124,9 +130,18 @@ pub fn render_track(
     tx.set_plan(Box::new(plan))
         .map_err(|_| "Plan Warteschlange voll".to_owned())?;
     let full = |_| "Befehlswarteschlange voll".to_owned();
+    let mut plugins = OfflinePlugins::new(rack, sample_rate);
     for chain in 0..2 {
         let target = InsertTarget::Plan(chain);
         for i in inserts {
+            if let Some(plugin) = &i.plugin {
+                // Jede Kopie der Spur hat ihre eigene Instanz.
+                if let Some(fx) = plugins.start(plugin, i.bypass)? {
+                    engine.render(&mut []);
+                    tx.install_external(target, i.slot, fx).map_err(full)?;
+                }
+                continue;
+            }
             tx.send(Command::SetInsertKind {
                 target,
                 slot: i.slot,
@@ -189,6 +204,7 @@ pub fn render_track(
             break;
         }
     }
+    plugins.check()?;
     // Hinter dem letzten hörbaren Frame ist nur Stille, aber mindestens bis zum Ende der Clips.
     let keep = (last_audible + 1).max(song_end).min(out_l.len());
     out_l.truncate(keep);
@@ -229,6 +245,7 @@ pub use port::FileFreezer;
 #[cfg(feature = "gui")]
 mod port {
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use rustdaw_io::{WavFormat, write_wav};
@@ -240,28 +257,43 @@ mod port {
     use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
     use crate::insert_model::insert_kind;
     use crate::plan_build::AssetTiming;
+    use crate::plugin_rack::{PluginRack, REFRESH};
     use crate::stretch_file::{FALLBACK_RATE, engine_rate};
 
     /// So lange wartet das Einfrieren auf das Laden der Dateien einer Spur.
     const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
     /// Einfrieren der Oberfläche: schreibt in den Ordner `dir` (siehe [`super::frozen_dir`]).
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     pub struct FileFreezer {
         /// Fester Ordner, `None` folgt dem laufenden Projekt.
         dir: Option<PathBuf>,
+        /// Die Plugins des Projekts.
+        rack: Option<Arc<PluginRack>>,
     }
 
     impl FileFreezer {
         /// Einfrieren mit festem Ausgabeordner `dir`.
         pub fn new(dir: PathBuf) -> Self {
-            Self { dir: Some(dir) }
+            Self {
+                dir: Some(dir),
+                rack: None,
+            }
         }
 
         /// In den Ordner des laufenden Projekts ([`default_dir`], bei jedem Einfrieren neu
         /// gefragt), `None` ohne `HOME` und `XDG_DATA_HOME`.
         pub fn for_user() -> Option<Self> {
-            default_dir().map(|_| Self { dir: None })
+            default_dir().map(|_| Self {
+                dir: None,
+                rack: None,
+            })
+        }
+
+        /// Friert auch Spuren mit Plugins aus `rack` ein.
+        pub fn with_rack(mut self, rack: Arc<PluginRack>) -> Self {
+            self.rack = Some(rack);
+            self
         }
     }
 
@@ -272,6 +304,9 @@ mod port {
             progress: &FreezeProgress,
         ) -> Result<FrozenFile, String> {
             let rate = engine_rate().unwrap_or(FALLBACK_RATE);
+            if let Some(rack) = &self.rack {
+                rack.refresh(REFRESH);
+            }
             let project = &*request.project;
             let track = project.track(request.track).ok_or("Spur nicht gefunden")?;
             let inserts = insert_settings(project, request.track, |slot, name| {
@@ -324,7 +359,7 @@ mod port {
                 request.track,
                 rate,
                 &timings,
-                &inserts,
+                (&inserts, self.rack.as_deref()),
                 |a| loader.source(a),
                 &|f| progress.set(f),
             )?;
@@ -385,12 +420,14 @@ mod tests {
                 bypass: false,
                 // Zeit 120 ms, Rückkopplung 0.5, Mischung 0.4, kein Ping Pong, Dämpfung 8 kHz
                 values: vec![120.0, 0.5, 0.4, 0.0, 8_000.0],
+                plugin: None,
             },
             InsertSetting {
                 slot: 3,
                 kind: InsertKind::Chorus,
                 bypass: false,
                 values: vec![0.8, 0.5, 12.0, 0.0, 0.5, 1.0, 3.0],
+                plugin: None,
             },
         ]
     }
@@ -446,10 +483,12 @@ mod tests {
         p.tracks[0].inserts[0] = Slot::Plugin {
             name: "Delay".into(),
             bypass: false,
+            external: None,
         };
         p.tracks[0].inserts[3] = Slot::Plugin {
             name: "Chorus".into(),
             bypass: false,
+            external: None,
         };
         p
     }
@@ -494,8 +533,8 @@ mod tests {
         assert!(peak(&live) > 0.02, "der Test braucht Signal");
 
         // Eingefroren: Datei rendern, dann nur die Datei durch dieselben Fader und Pan.
-        let rendered =
-            render_track(&p, TrackId(0), SR, &timing(), &ins, source, &|_| {}).expect("Render");
+        let rendered = render_track(&p, TrackId(0), SR, &timing(), (&ins, None), source, &|_| {})
+            .expect("Render");
         assert!(rendered.left.len() >= 4 * SR as usize);
         let file = Arc::new(ClipAudio::new(
             rendered.left.clone(),
@@ -523,6 +562,7 @@ mod tests {
             kind: InsertKind::Denoise,
             bypass: false,
             values: vec![0.0, 0.0],
+            plugin: None,
         }]
     }
 
@@ -531,9 +571,11 @@ mod tests {
         let mut p = song();
         p.tracks[0].inserts = std::array::from_fn(|_| Slot::Empty);
         p.tracks[0].clips.truncate(1);
-        let plain = render_track(&p, TrackId(0), SR, &timing(), &[], source, &|_| {}).unwrap();
+        let plain =
+            render_track(&p, TrackId(0), SR, &timing(), (&[], None), source, &|_| {}).unwrap();
         let ins = pure_delay();
-        let latent = render_track(&p, TrackId(0), SR, &timing(), &ins, source, &|_| {}).unwrap();
+        let latent =
+            render_track(&p, TrackId(0), SR, &timing(), (&ins, None), source, &|_| {}).unwrap();
         assert!(peak(&plain) > 0.1, "der Test braucht Signal");
         assert_eq!(latent.left.len(), plain.left.len());
         let diff = max_diff(&plain, &latent);
@@ -554,7 +596,8 @@ mod tests {
         let mut p = song();
         p.tracks[0].inserts = std::array::from_fn(|_| Slot::Empty);
         p.tracks[0].clips.truncate(1);
-        let out = render_track(&p, TrackId(0), SR, &timing(), &[], source, &|_| {}).unwrap();
+        let out =
+            render_track(&p, TrackId(0), SR, &timing(), (&[], None), source, &|_| {}).unwrap();
         let src = material();
         let gain = 10.0f32.powf(-3.0 / 20.0);
         let at = SR as usize / 2;
@@ -575,7 +618,8 @@ mod tests {
         let mut p = song();
         p.tracks[0].clips.truncate(1);
         let ins = delay_and_eq();
-        let out = render_track(&p, TrackId(0), SR, &timing(), &ins, source, &|_| {}).unwrap();
+        let out =
+            render_track(&p, TrackId(0), SR, &timing(), (&ins, None), source, &|_| {}).unwrap();
         // Der Clip endet bei Tick 4800 (2,5 s). Das Echo (Rückkopplung 0,5) klingt danach aus.
         let end = 5 * SR as usize / 2;
         assert!(out.left.len() > end + 4_800, "Ausklang dabei");
@@ -597,7 +641,7 @@ mod tests {
     fn midi_clips_render_through_the_built_in_instrument() {
         let mut p = project(120.0);
         add_midi_clip(&mut p, 0, (960, 1_920, 0), &[(0, 960, 60, 100)]);
-        let out = render_track(&p, TrackId(0), SR, &[], &[], |_| None, &|_| {}).unwrap();
+        let out = render_track(&p, TrackId(0), SR, &[], (&[], None), |_| None, &|_| {}).unwrap();
         assert!(out.left[..SR as usize / 2].iter().all(|s| s.abs() < 1e-7));
         assert!(out.left[SR as usize / 2..].iter().any(|s| s.abs() > 0.01));
     }
@@ -607,7 +651,7 @@ mod tests {
         let p = song();
         let seen = std::cell::RefCell::new(Vec::new());
         let ins = delay_and_eq();
-        render_track(&p, TrackId(0), SR, &timing(), &ins, source, &|f| {
+        render_track(&p, TrackId(0), SR, &timing(), (&ins, None), source, &|f| {
             seen.borrow_mut().push(f)
         })
         .unwrap();
@@ -617,8 +661,10 @@ mod tests {
         assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)));
         assert!(*seen.last().unwrap() > 0.9);
         let empty = project(120.0);
-        assert!(render_track(&empty, TrackId(0), SR, &[], &[], |_| None, &|_| {}).is_err());
-        assert!(render_track(&p, TrackId(42), SR, &timing(), &[], source, &|_| {}).is_err());
+        assert!(render_track(&empty, TrackId(0), SR, &[], (&[], None), |_| None, &|_| {}).is_err());
+        assert!(
+            render_track(&p, TrackId(42), SR, &timing(), (&[], None), source, &|_| {}).is_err()
+        );
     }
 
     #[test]
@@ -636,6 +682,7 @@ mod tests {
         p.tracks[0].inserts[5] = Slot::Plugin {
             name: "Surge".into(),
             bypass: true,
+            external: None,
         };
         let err = insert_settings(&p, TrackId(0), resolve).unwrap_err();
         assert!(err.contains("Surge"));
@@ -678,6 +725,7 @@ mod ui_tests {
         t.inserts[2] = Slot::Plugin {
             name: "Reverb".into(),
             bypass: false,
+            external: None,
         };
         p
     }
@@ -837,6 +885,7 @@ mod ui_tests {
         p.tracks[0].inserts[0] = Slot::Plugin {
             name: "Delay".into(),
             bypass: false,
+            external: None,
         };
         let request = FreezeRequest {
             project: Arc::new(p.clone()),
@@ -875,6 +924,7 @@ mod ui_tests {
         q.tracks[0].inserts[1] = Slot::Plugin {
             name: "Surge XT".into(),
             bypass: false,
+            external: None,
         };
         let bad = FreezeRequest {
             project: Arc::new(q),

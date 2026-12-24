@@ -40,6 +40,7 @@ fn delay() -> InsertSetting {
         kind: InsertKind::Delay,
         bypass: false,
         values: vec![120.0, 0.5, 0.4, 0.0, 8_000.0],
+        plugin: None,
     }
 }
 
@@ -49,6 +50,7 @@ fn eq() -> InsertSetting {
         kind: InsertKind::Eq,
         bypass: false,
         values: Vec::new(),
+        plugin: None,
     }
 }
 
@@ -102,6 +104,7 @@ fn job<'a>(
         inserts,
         master_inserts: master,
         master_gain: gain,
+        rack: None,
     }
 }
 
@@ -352,6 +355,7 @@ fn pure_delay() -> InsertSetting {
         kind: InsertKind::Denoise,
         bypass: false,
         values: vec![0.0, 0.0],
+        plugin: None,
     }
 }
 
@@ -443,6 +447,7 @@ fn many_tracks_with_many_parameters_do_not_overflow_the_command_ring() {
             kind: InsertKind::Delay,
             bypass: true,
             values: vec![120.0, 0.5, 0.4, 0.0, 8_000.0],
+            plugin: None,
         })
         .collect();
     let ins: Vec<_> = p.tracks.iter().map(|t| (t.id, ten.clone())).collect();

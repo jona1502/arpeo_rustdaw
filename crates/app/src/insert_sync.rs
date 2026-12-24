@@ -32,7 +32,11 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
-/// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz.
+use crate::plugin_rack::PluginRack;
+
+/// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz. Bei einem Plugin trägt
+/// `InsertKind::External` hier die Kennung aus dem Modell (`PluginRef::instance`), erst der
+/// Abgleich macht daraus die der laufenden Instanz ([`crate::plugin_rack`]).
 pub type SlotState = Option<(InsertKind, bool)>;
 
 /// Die Insert Plätze einer Spur, wie das Modell sie trägt.
@@ -75,6 +79,8 @@ pub struct InsertMirror {
     engine_owner: Vec<Option<TrackId>>,
     /// Ob es etwas abzugleichen geben kann.
     dirty: bool,
+    /// Stand des Racks beim letzten Abgleich.
+    rack_revision: u64,
 }
 
 impl Default for InsertMirror {
@@ -96,6 +102,7 @@ impl InsertMirror {
                 .collect(),
             engine_owner: vec![None; PLAN_MIX_TRACKS],
             dirty: false,
+            rack_revision: 0,
         }
     }
 
@@ -250,10 +257,14 @@ impl InsertMirror {
     /// Schickt den Unterschied zwischen Soll und Ist an die Engine, siehe Moduldoku. Kehrt ohne
     /// Arbeit sofort zurück, wenn sich seit dem letzten vollständigen Abgleich nichts geändert
     /// hat.
-    pub fn reconcile(&mut self, tx: &mut CommandSender) {
-        if !self.dirty {
+    ///
+    /// Plugins kommen aus `rack`. Ohne Rack bleiben ihre Plätze leer.
+    pub fn reconcile(&mut self, tx: &mut CommandSender, rack: Option<&PluginRack>) {
+        let revision = rack.map_or(0, PluginRack::revision);
+        if !self.dirty && self.rack_revision == revision {
             return;
         }
+        self.rack_revision = revision;
         let mut complete = true;
         for (chain, ((owner, sent), built_for)) in self
             .owners
@@ -273,7 +284,15 @@ impl InsertMirror {
             for (slot, sent) in sent.iter_mut().enumerate() {
                 let want = model.and_then(|slots| slots.get(slot).copied().flatten());
                 let params = owner.and_then(|t| self.params.get(&(t, slot)));
-                if !sync_slot(tx, InsertTarget::Plan(chain), slot, want, params, sent) {
+                if !sync_slot(
+                    tx,
+                    rack,
+                    InsertTarget::Plan(chain),
+                    slot,
+                    want,
+                    params,
+                    sent,
+                ) {
                     complete = false;
                 }
             }
@@ -302,27 +321,53 @@ fn clear_chain(tx: &mut CommandSender, chain: usize, sent: &mut [Sent]) -> bool 
     true
 }
 
+/// Die Art, die in der Engine stecken soll: bei einem Plugin die laufende Instanz.
+pub(crate) fn resolve(rack: Option<&PluginRack>, kind: InsertKind) -> Option<InsertKind> {
+    match kind {
+        InsertKind::External(instance) => rack?.kind(instance),
+        built_in => Some(built_in),
+    }
+}
+
+/// Setzt `kind` (aus [`resolve`]) in den Platz, `model` ist die Art im Modell. `false`, wenn der
+/// Befehl nicht in den Ring passte oder die Instanz des Plugins gerade nicht zu haben ist.
+pub(crate) fn install(
+    tx: &mut CommandSender,
+    rack: Option<&PluginRack>,
+    target: InsertTarget,
+    slot: usize,
+    model: Option<InsertKind>,
+    kind: Option<InsertKind>,
+) -> bool {
+    match (model, kind) {
+        (Some(InsertKind::External(instance)), Some(kind)) => rack
+            .and_then(|r| r.take(instance, kind))
+            .is_some_and(|fx| tx.install_external(target, slot, fx).is_ok()),
+        _ => tx
+            .send(Command::SetInsertKind { target, slot, kind })
+            .is_ok(),
+    }
+}
+
 /// Gleicht einen Platz ab. `false`, wenn ein Befehl nicht in den Ring passte.
 fn sync_slot(
     tx: &mut CommandSender,
+    rack: Option<&PluginRack>,
     target: InsertTarget,
     slot: usize,
     want: SlotState,
     params: Option<&Knobs>,
     sent: &mut Sent,
 ) -> bool {
-    let kind = want.map(|(k, _)| k);
+    let kind = want.and_then(|(k, _)| resolve(rack, k));
     if sent.kind != kind {
-        if tx
-            .send(Command::SetInsertKind { target, slot, kind })
-            .is_err()
-        {
+        if !install(tx, rack, target, slot, want.map(|(k, _)| k), kind) {
             return false;
         }
         sent.kind = kind;
         sent.params.clear();
     }
-    let Some((kind, bypass)) = want else {
+    let (Some(kind), Some((_, bypass))) = (kind, want) else {
         return true;
     };
     if sent.bypass != bypass {
@@ -462,7 +507,7 @@ mod tests {
         assert_eq!(p.tracks[1].inserts, Some(c));
         assert_eq!(p.tracks[0].inserts, m.chain_of(TrackId(9)));
         assert_ne!(p.tracks[0].inserts, Some(c));
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(
             text(&received(&mut rx)),
             [
@@ -471,7 +516,7 @@ mod tests {
                 bypass(c, 7, true),
             ]
         );
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert!(received(&mut rx).is_empty(), "nichts doppelt");
     }
 
@@ -483,10 +528,10 @@ mod tests {
         let c = m.chain_of(TrackId(2)).expect("Kette");
         // Der Regler kommt vor dem Modell: erst mit der Art geht er hinaus.
         m.set_param(TrackId(2), 3, InsertKind::Reverb, 3, 0.7);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert!(received(&mut rx).is_empty());
         m.set_model(vec![model(2, &[(3, InsertKind::Reverb, false)])]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(
             text(&received(&mut rx)),
             [kind(c, 3, Some(InsertKind::Reverb)), param(c, 3, 3, 0.7)]
@@ -495,17 +540,17 @@ mod tests {
         m.set_param(TrackId(2), 3, InsertKind::Reverb, 3, 0.2);
         m.set_param(TrackId(2), 3, InsertKind::Reverb, 99, 0.2);
         m.set_param(TrackId(2), 3, InsertKind::Reverb, 0, f32::NAN);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(text(&received(&mut rx)), [param(c, 3, 3, 0.2)]);
         // Eine andere Art im Platz: die alten Werte gelten nicht mehr.
         m.set_model(vec![model(2, &[(3, InsertKind::Delay, false)])]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(
             text(&received(&mut rx)),
             [kind(c, 3, Some(InsertKind::Delay))]
         );
         m.set_param(TrackId(2), 3, InsertKind::Delay, 0, 250.0);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(text(&received(&mut rx)), [param(c, 3, 0, 250.0)]);
     }
 
@@ -519,12 +564,12 @@ mod tests {
         ]);
         let _ = deliver(&mut m, &[1, 2]);
         m.set_param(TrackId(1), 0, InsertKind::Eq, 2, 6.0);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let (a, b) = (m.chain_of(TrackId(1)), m.chain_of(TrackId(2)));
         assert_eq!(received(&mut rx).len(), 3);
         // Umsortiert und eine neue Spur dazwischen: keine Befehle, dieselben Ketten.
         let p = deliver(&mut m, &[2, 7, 1]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert!(received(&mut rx).is_empty(), "der Zustand bleibt");
         assert_eq!(p.tracks[0].inserts, b);
         assert_eq!(p.tracks[2].inserts, a);
@@ -538,19 +583,19 @@ mod tests {
         let mut m = InsertMirror::new();
         m.set_model(vec![model(1, &[(4, InsertKind::Chorus, true)])]);
         let _ = deliver(&mut m, &[1]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let a = m.chain_of(TrackId(1)).expect("Kette");
         received(&mut rx);
         m.set_model(Vec::new());
         let _ = deliver(&mut m, &[]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(text(&received(&mut rx)), [kind(a, 4, None)]);
         assert_eq!(m.chain_of(TrackId(1)), None);
         // Eine neue Spur bekommt die Kette wieder, ohne alten Inhalt. Der Bypass der Engine
         // steht noch, er wird mit der neuen Art passend gesetzt.
         m.set_model(vec![model(8, &[(4, InsertKind::Eq, false)])]);
         let _ = deliver(&mut m, &[8]);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let d = m.chain_of(TrackId(8)).expect("Kette");
         let cmds = text(&received(&mut rx));
         if d == a {
@@ -570,13 +615,13 @@ mod tests {
         m.set_model(vec![model(3, &[(9, InsertKind::Compressor, true)])]);
         let _ = deliver(&mut m, &[3]);
         m.set_param(TrackId(3), 9, InsertKind::Compressor, 0, -30.0);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let first = text(&received(&mut rx));
         assert_eq!(first.len(), 3);
         // Neue Engine, neue Warteschlange: alles noch einmal, in derselben Reihenfolge.
         let (mut tx, mut rx) = command_queue(44_100.0);
         m.engine_reset();
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(text(&received(&mut rx)), first);
     }
 
@@ -589,9 +634,9 @@ mod tests {
         for _ in 0..COMMAND_CAPACITY {
             tx.send(Command::Play).unwrap();
         }
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(received(&mut rx).len(), COMMAND_CAPACITY);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let c = m.chain_of(TrackId(1)).expect("Kette");
         assert_eq!(
             text(&received(&mut rx)),
@@ -611,7 +656,7 @@ mod tests {
         m.set_model(vec![model(5, &[(2, InsertKind::Delay, false)])]);
         let _ = deliver(&mut m, &all);
         m.set_param(TrackId(5), 2, InsertKind::Delay, 0, 900.0);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let c = m.chain_of(TrackId(5)).expect("Kette");
         received(&mut rx);
         // Eine Spur, die es in `all` nicht gibt, egal wie gross der Mixer ist.
@@ -624,9 +669,9 @@ mod tests {
         for _ in 0..COMMAND_CAPACITY {
             tx.send(Command::Play).unwrap();
         }
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         received(&mut rx);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         assert_eq!(
             text(&received(&mut rx)),
             [kind(c, 2, None), kind(c, 2, Some(InsertKind::Delay))],

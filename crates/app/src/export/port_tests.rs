@@ -114,6 +114,7 @@ fn the_file_holds_the_offline_render_sample_for_sample() {
         inserts: &[],
         master_inserts: &[],
         master_gain: 0.5,
+        rack: None,
     };
     let want = render(
         &job,
@@ -236,6 +237,7 @@ fn a_cancelled_or_refused_export_leaves_nothing() {
     p.tracks[0].inserts[0] = Slot::Plugin {
         name: "Surge XT".into(),
         bypass: false,
+        external: None,
     };
     let bad = ExportRequest {
         project: Arc::new(p),

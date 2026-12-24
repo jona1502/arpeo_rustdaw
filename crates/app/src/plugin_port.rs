@@ -1,25 +1,30 @@
 //! Der Port der Einstellungen für die Plugin Suche: [`UiPluginPort`] setzt
-//! `rustdaw_ui::plugin_settings::PluginPort` über [`ScannedCatalog`] um.
+//! `rustdaw_ui::plugin_settings::PluginPort` über [`ScannedCatalog`] um. Die laufenden Instanzen
+//! gibt [`UiPluginInstances`] über dem [`PluginRack`] an die Oberfläche.
 //!
 //! Der Scan blockiert (er startet je Datei einen Scanner Prozess), deshalb läuft er auf einem
 //! eigenen Thread. Weder der Oberflächen Thread noch der Audio Thread warten darauf: die
 //! Oberfläche fragt mit `poll` nach dem Ergebnis.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rustdaw_model::{PluginRef, PluginState, Project};
+use rustdaw_ui::plugin_instances::{PluginHealth, PluginInstances, PluginParam, PluginView};
 use rustdaw_ui::plugin_settings::{
     BlockedEntry, EntryFormat, EntryKind, PluginEntry, PluginPort, ScanReport,
 };
 
 use crate::plugin_catalog::{PluginCatalog, PluginFormat, PluginInfo, PluginKind, ScannedCatalog};
+use crate::plugin_rack::{Health, Look, PluginRack, REFRESH};
 
 /// Der Katalog als Port der Oberfläche.
 pub struct UiPluginPort {
     catalog: Arc<ScannedCatalog>,
     running: Arc<AtomicBool>,
     done: Arc<Mutex<Option<ScanReport>>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl UiPluginPort {
@@ -29,6 +34,7 @@ impl UiPluginPort {
             catalog,
             running: Arc::new(AtomicBool::new(false)),
             done: Arc::new(Mutex::new(None)),
+            revision: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -51,6 +57,7 @@ fn entry(info: PluginInfo) -> PluginEntry {
         format: match info.format {
             PluginFormat::Clap => EntryFormat::Clap,
         },
+        id: info.id,
         name: info.name,
         vendor: info.vendor,
         path: info.path,
@@ -82,10 +89,13 @@ impl PluginPort for UiPluginPort {
         if self.running.swap(true, Ordering::AcqRel) {
             return;
         }
+        // Das Ergebnis des Scans beim Start hat vielleicht niemand abgeholt.
+        self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.catalog.set_custom_dirs(custom);
         let catalog = self.catalog.clone();
         let running = self.running.clone();
         let done = self.done.clone();
+        let revision = self.revision.clone();
         let spawned = std::thread::Builder::new()
             .name("plugin-scan".into())
             .spawn(move || {
@@ -96,6 +106,7 @@ impl PluginPort for UiPluginPort {
                     blocked: report.newly_blocked.len(),
                     failed: report.not_scanned.len(),
                 };
+                revision.fetch_add(1, Ordering::Release);
                 *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(summary);
                 running.store(false, Ordering::Release);
             });
@@ -108,6 +119,98 @@ impl PluginPort for UiPluginPort {
 
     fn poll(&self) -> Option<ScanReport> {
         self.done.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+}
+
+/// Das Rack als Port der Oberfläche.
+pub struct UiPluginInstances(Arc<PluginRack>);
+
+impl UiPluginInstances {
+    /// Über dem Rack, das auch Engine, Export und Einfrieren nutzen.
+    pub fn new(rack: Arc<PluginRack>) -> Self {
+        Self(rack)
+    }
+}
+
+fn view(look: Look) -> PluginView {
+    PluginView {
+        health: match look.health {
+            Health::Loading => PluginHealth::Loading,
+            Health::Ready => PluginHealth::Ready,
+            Health::Failed(why) => PluginHealth::Failed(why),
+            Health::Dead => PluginHealth::Dead,
+            Health::Resting => PluginHealth::Resting,
+        },
+        has_window: look.caps.gui,
+        window_open: look.gui_open,
+        params: look
+            .params
+            .iter()
+            .map(|p| PluginParam {
+                id: p.id,
+                name: p.name.clone(),
+                min: p.min,
+                max: p.max,
+                default: p.default,
+                value: p.value,
+                stepped: p.stepped,
+                text: p.text.clone(),
+            })
+            .collect(),
+        latency: look.latency,
+        misses: look.misses,
+        note: look.note,
+    }
+}
+
+impl PluginInstances for UiPluginInstances {
+    fn revision(&self) -> u64 {
+        self.0.look_revision()
+    }
+
+    fn state_revision(&self) -> u64 {
+        self.0.state_revision()
+    }
+
+    fn view(&self, instance: u64) -> Option<PluginView> {
+        self.0.look(instance).map(view)
+    }
+
+    fn set_param(&self, instance: u64, id: u32, value: f64) {
+        self.0.set_param(instance, id, value);
+    }
+
+    fn open_window(&self, instance: u64, title: &str) {
+        self.0.open_gui(instance, title.to_owned());
+    }
+
+    fn close_window(&self, instance: u64) {
+        self.0.close_gui(instance);
+    }
+
+    fn reload(&self, instance: u64) {
+        self.0.reload(instance);
+    }
+
+    fn states(&self) -> Vec<PluginState> {
+        self.0.states()
+    }
+
+    fn refresher(&self) -> Box<dyn FnOnce() + Send> {
+        let rack = self.0.clone();
+        Box::new(move || rack.refresh(REFRESH))
+    }
+
+    fn replace(&self, project: &Project, states: &[PluginState]) {
+        self.0.replace_states(project, states);
+    }
+
+    fn copy_state(&self, from: u64, to: &PluginRef) {
+        self.0.copy_state(from, to);
     }
 }
 

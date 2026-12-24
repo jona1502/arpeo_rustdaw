@@ -35,12 +35,15 @@ use rustdaw_app::decode_probe::AnyProbe;
 use rustdaw_app::export::FileExporter;
 use rustdaw_app::freeze::FileFreezer;
 use rustdaw_app::plan_link::plan_channel;
-use rustdaw_app::plugin_port::UiPluginPort;
+use rustdaw_app::plugin_catalog::{PluginCatalog, ScannedCatalog};
+use rustdaw_app::plugin_port::{UiPluginInstances, UiPluginPort};
+use rustdaw_app::plugin_rack::PluginRack;
 use rustdaw_app::project_store::FileStore;
 use rustdaw_app::song_port;
 use rustdaw_app::stretch_file::{self, FileStretcher};
 use rustdaw_app::tempo_decode::{AnalysisDetector, AnalysisTransients};
 use rustdaw_app::ui_conf::{self, FilePreferences};
+use rustdaw_plugins::client::HostCommand;
 use rustdaw_ui::Ports;
 use rustdaw_ui::audio_settings::{AudioDevices, mock::MockDevices};
 use rustdaw_ui::chords::{ChordAnalyzer, NoAnalyzer};
@@ -48,6 +51,7 @@ use rustdaw_ui::chrome::AudioInfo;
 use rustdaw_ui::link::EngineLink;
 use rustdaw_ui::master_loudness::{MasterLoudness, NoLoudness};
 use rustdaw_ui::mock::{MockEngine, demo_rows};
+use rustdaw_ui::plugin_instances::{NoInstances, PluginInstances};
 use rustdaw_ui::plugin_settings::{NoPlugins, PluginPort};
 use rustdaw_ui::prefs::{MemoryPreferences, Preferences};
 use rustdaw_ui::song::clip_load::{ClipLoadPort, NoLoads};
@@ -98,13 +102,14 @@ fn mock() -> Started {
 /// Empfänger für den Stand des Songs: ein eigener Thread mit dem Clip Lader für die Rate der
 /// Engine, der den Plan baut und über die Brücke an die Engine schickt, dazu sein Ladezustand
 /// für die Oberfläche. Ohne Gerät (Rate 0) oder wenn er nicht startet, lädt die app nichts.
-fn song_sink(bridge: &EngineBridge, sample_rate: u32) -> Song {
+fn song_sink(bridge: &EngineBridge, sample_rate: u32, rack: Arc<PluginRack>) -> Song {
     if sample_rate == 0 {
         return no_song();
     }
     let (outbox, mut inbox) = plan_channel();
     let status = LoadStatus::new();
-    match song_port::spawn_with_status(sample_rate, outbox, status.clone()) {
+    inbox.use_rack(rack.clone());
+    match song_port::spawn_with_status(sample_rate, outbox, status.clone(), Some(rack.clone())) {
         // Der Thread endet von selbst, wenn Oberfläche und Brücke ihre Sender fallen lassen.
         Ok((sink, _thread)) => {
             // Die gedehnten Dateien bekommen die Rate der laufenden Engine.
@@ -136,7 +141,10 @@ fn audio_info(bridge: &EngineBridge) -> AudioInfo {
 }
 
 /// Startet die echte Engine mit der gemerkten Auswahl und baut die Steuerung dazu.
-fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::error::Error>> {
+fn real(
+    conf_path: Option<std::path::PathBuf>,
+    rack: Arc<PluginRack>,
+) -> Result<Started, Box<dyn std::error::Error>> {
     let loaded = conf_path
         .as_deref()
         .map(audio_conf::load)
@@ -156,7 +164,7 @@ fn real(conf_path: Option<std::path::PathBuf>) -> Result<Started, Box<dyn std::e
         })
         .collect();
     let audio = audio_info(&bridge);
-    let song = song_sink(&bridge, audio.sample_rate);
+    let song = song_sink(&bridge, audio.sample_rate, rack);
     let devices: Rc<dyn AudioDevices> = match (bridge.parts(), bridge.opened()) {
         (Some(parts), Some(opened)) => {
             let controller = AudioController::new(parts, opened, &loaded.conf, conf_path, notices);
@@ -177,11 +185,21 @@ fn main() {
     // Vor jedem weiteren Thread: das Ziel für PipeWire anlegen, das der Stream Thread später
     // beim Wechsel des Geräts setzt.
     rustdaw_app::stream_host::prepare_target();
+    // Die installierten Plugins und die laufenden des Projekts (ADR 0057). Ein Plugin, das an einem
+    // anderen Ort liegt als im Projekt, findet der Katalog an seiner Kennung.
+    let catalog = Arc::new(ScannedCatalog::for_user());
+    let rack = Arc::new(PluginRack::new(HostCommand::locate(), {
+        let catalog = catalog.clone();
+        Box::new(move |wanted| {
+            let mut known = catalog.plugins().into_iter();
+            known.find(|p| p.id == wanted.id).map(|p| p.path)
+        })
+    }));
     let (link, rows, audio, devices, (song, clip_loads), loudness): Started = if mock_requested() {
         eprintln!("arpeo: Mock Engine (kein Audio), angefordert");
         mock()
     } else {
-        match real(audio_conf::default_path()) {
+        match real(audio_conf::default_path(), rack.clone()) {
             Ok(started) => started,
             Err(err) => {
                 eprintln!("arpeo: kein Audio ({err}), die Oberflaeche nutzt die Mock Engine");
@@ -228,21 +246,26 @@ fn main() {
     };
     // Eingefrorene Spuren liegen ebenfalls im Datenordner. Ohne ihn friert nichts ein.
     let freezer: Arc<dyn TrackFreezer> = match FileFreezer::for_user() {
-        Some(f) => Arc::new(f),
+        Some(f) => Arc::new(f.with_rack(rack.clone())),
         None => Arc::new(NoFreezer),
     };
     // Export (ADR 0054). Die Mock Engine dekodiert nichts und exportiert nicht.
     let exporter: Arc<dyn Exporter> = if mock_requested() {
         Arc::new(NoExporter)
     } else {
-        Arc::new(FileExporter::for_user())
+        Arc::new(FileExporter::for_user().with_rack(rack.clone()))
     };
     // Die Suche nach Plugins liest nur den Cache und scannt auf Wunsch im Hintergrund. Die Mock
     // Engine legt keinen Cache an und scannt nichts.
     let plugins: Rc<dyn PluginPort> = if mock_requested() {
         Rc::new(NoPlugins)
     } else {
-        Rc::new(UiPluginPort::for_user())
+        Rc::new(UiPluginPort::new(catalog))
+    };
+    let plugin_instances: Rc<dyn PluginInstances> = if mock_requested() {
+        Rc::new(NoInstances)
+    } else {
+        Rc::new(UiPluginInstances::new(rack))
     };
     // Speichern und Öffnen. Mit der Mock Engine gibt es keine Sitzungen, gespeichert wird nur, wo
     // der Nutzer es wählt.
@@ -276,6 +299,7 @@ fn main() {
             freezer,
             exporter,
             plugins,
+            plugin_instances,
         },
     );
 }

@@ -16,7 +16,8 @@
 
 use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
-use crate::insert_sync::SlotState;
+use crate::insert_sync::{SlotState, install, resolve};
+use crate::plugin_rack::PluginRack;
 
 /// Soll aller Master Plätze (A bis J), je Platz Art und Bypass wie bei den Spuren.
 pub type MasterSlots = [SlotState; INSERT_SLOTS];
@@ -193,14 +194,16 @@ impl MasterMirror {
 
     /// Die Befehle, die der nächste Abgleich schicken würde, in seiner Reihenfolge: je Platz
     /// erst die Art, dann der Bypass. Ein leerer Platz braucht keinen Bypass.
-    pub fn pending(&self) -> Vec<MasterChange> {
+    /// Plugins kommen aus `rack`, ohne Rack bleiben ihre Plätze leer.
+    pub fn pending(&self, rack: Option<&PluginRack>) -> Vec<MasterChange> {
         let mut out = Vec::new();
         for (slot, (want, sent)) in self.model.iter().zip(&self.engine).enumerate() {
-            let kind = want.map(|(k, _)| k);
+            let kind = want.and_then(|(k, _)| resolve(rack, k));
             if sent.kind != kind {
                 out.push(MasterChange::Kind { slot, kind });
             }
             if let Some((_, bypass)) = *want
+                && kind.is_some()
                 && sent.bypass != bypass
             {
                 out.push(MasterChange::Bypass { slot, bypass });
@@ -230,10 +233,23 @@ impl MasterMirror {
 
     /// Schickt den Unterschied zwischen Soll und Ist an die Engine. Ist der Befehlsring voll,
     /// bleibt der Rest für den nächsten Abgleich.
-    pub fn reconcile(&mut self, tx: &mut CommandSender) {
-        for change in self.pending() {
-            if tx.send(change.command()).is_err() {
-                return;
+    pub fn reconcile(&mut self, tx: &mut CommandSender, rack: Option<&PluginRack>) {
+        // Ein Plugin, das gerade nicht zu haben ist, hält die anderen Plätze nicht auf.
+        let mut waiting = None;
+        for change in self.pending(rack) {
+            if waiting == Some(change.slot()) {
+                continue;
+            }
+            let sent = match change {
+                MasterChange::Kind { slot, kind } => {
+                    let model = self.model.get(slot).copied().flatten().map(|(k, _)| k);
+                    install(tx, rack, InsertTarget::Master, slot, model, kind)
+                }
+                _ => tx.send(change.command()).is_ok(),
+            };
+            if !sent {
+                waiting = Some(change.slot());
+                continue;
             }
             if let Some(sent) = self.engine.get_mut(change.slot()) {
                 change.apply_to(sent);
@@ -268,7 +284,7 @@ mod tests {
             (0, InsertKind::Eq, false),
             (9, InsertKind::Limiter, true),
         ]));
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         engine.render(&mut [0.0; 128]);
         assert_eq!(
             engine.insert_kind(InsertTarget::Master, 0),
@@ -282,7 +298,7 @@ mod tests {
 
         // Leeren und eine andere Art: die Engine folgt.
         m.set_model(slots(&[(9, InsertKind::Reverb, false)]));
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         engine.render(&mut [0.0; 128]);
         assert_eq!(engine.insert_kind(InsertTarget::Master, 0), None);
         assert_eq!(
@@ -297,26 +313,26 @@ mod tests {
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(3, InsertKind::Limiter, false)]));
         m.set_param(3, InsertKind::Limiter, 0, -12.0);
-        m.reconcile(&mut tx);
-        assert_eq!(m.pending(), Vec::new());
+        m.reconcile(&mut tx, None);
+        assert_eq!(m.pending(None), Vec::new());
         // Bekannter Wert: nur er geht noch einmal an die Engine.
         m.restore_param(3, 0, true);
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![MasterChange::Param {
                 slot: 3,
                 param: 0,
                 value: -12.0
             }]
         );
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         // Unbekannter Wert: nur ohne `rebuild` bleibt alles stehen, sonst kommt eine frische
         // Instanz mit dem bekannten Wert.
         m.restore_param(3, 1, false);
-        assert_eq!(m.pending(), Vec::new());
+        assert_eq!(m.pending(None), Vec::new());
         m.restore_param(3, 1, true);
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![
                 MasterChange::Kind {
                     slot: 3,
@@ -339,20 +355,20 @@ mod tests {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
         m.set_model([None; INSERT_SLOTS]);
-        assert_eq!(m.pending(), Vec::new(), "leer gegen leer");
+        assert_eq!(m.pending(None), Vec::new(), "leer gegen leer");
         m.set_model(slots(&[(2, InsertKind::Gate, false)]));
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![MasterChange::Kind {
                 slot: 2,
                 kind: Some(InsertKind::Gate),
             }]
         );
-        m.reconcile(&mut tx);
-        assert_eq!(m.pending(), Vec::new(), "schon gesendet");
+        m.reconcile(&mut tx, None);
+        assert_eq!(m.pending(None), Vec::new(), "schon gesendet");
         m.set_model(slots(&[(2, InsertKind::Gate, true)]));
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![MasterChange::Bypass {
                 slot: 2,
                 bypass: true,
@@ -365,10 +381,10 @@ mod tests {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(4, InsertKind::Delay, true)]));
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         m.engine_reset();
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![
                 MasterChange::Kind {
                     slot: 4,
@@ -425,14 +441,14 @@ mod tests {
         let (mut plain, mut tx) = dc_engine(0.5);
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let before = last_frame(&mut plain);
 
         let (mut tuned, mut tx) = dc_engine(0.5);
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(9, InsertKind::Limiter, false)]));
         m.set_param(9, InsertKind::Limiter, 0, -20.0);
-        m.reconcile(&mut tx);
+        m.reconcile(&mut tx, None);
         let after = last_frame(&mut tuned);
         assert!(after[0] <= 0.11 && after[1] <= 0.11, "{after:?}");
         assert!(before[0] > 0.2, "{before:?}");
@@ -448,7 +464,7 @@ mod tests {
         m.set_param(1, InsertKind::Limiter, 1, f32::NAN);
         m.set_param(10, InsertKind::Limiter, 0, 1.0);
         assert_eq!(
-            m.pending(),
+            m.pending(None),
             vec![
                 MasterChange::Kind {
                     slot: 1,
@@ -461,13 +477,13 @@ mod tests {
                 },
             ]
         );
-        m.reconcile(&mut tx);
-        assert_eq!(m.pending(), Vec::new(), "schon gesendet");
+        m.reconcile(&mut tx, None);
+        assert_eq!(m.pending(None), Vec::new(), "schon gesendet");
         m.set_param(1, InsertKind::Limiter, 0, -6.0);
-        assert_eq!(m.pending().len(), 1, "nur der geänderte Wert");
+        assert_eq!(m.pending(None).len(), 1, "nur der geänderte Wert");
         m.engine_reset();
-        assert_eq!(m.pending().len(), 2, "Art und Wert für die neue Engine");
+        assert_eq!(m.pending(None).len(), 2, "Art und Wert für die neue Engine");
         m.set_model(slots(&[(1, InsertKind::Gate, false)]));
-        assert_eq!(m.pending().len(), 1, "Werte der alten Art sind weg");
+        assert_eq!(m.pending(None).len(), 1, "Werte der alten Art sind weg");
     }
 }

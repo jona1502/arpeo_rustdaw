@@ -369,6 +369,7 @@ mod tests {
         new.tracks[1].inserts[3] = rustdaw_model::Slot::Plugin {
             name: "EQ".into(),
             bypass: true,
+            external: None,
         };
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
         new.tracks[0].pan = 0.5;
@@ -480,6 +481,7 @@ mod tests {
         new.master_inserts[0] = rustdaw_model::Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
         new.tracks[1].pan = 0.5;
@@ -502,6 +504,7 @@ mod tests {
         old.tracks[0].inserts[2] = Slot::Plugin {
             name: "Limiter".into(),
             bypass: false,
+            external: None,
         };
         // Ohne Lanes sind Stumm und Effektwechsel Live Sache.
         let mut muted = old.clone();
@@ -510,6 +513,7 @@ mod tests {
         swapped.tracks[0].inserts[2] = Slot::Plugin {
             name: "Comp".into(),
             bypass: false,
+            external: None,
         };
         assert!(mix_changes(&old, &muted).is_some());
         assert!(mix_changes(&old, &swapped).is_some());
@@ -537,6 +541,7 @@ mod tests {
         bypass.tracks[0].inserts[2] = Slot::Plugin {
             name: "Limiter".into(),
             bypass: true,
+            external: None,
         };
         bypass.tracks[0].sends[1].level_db = -3.0;
         assert!(mix_changes(&old, &bypass).is_some());
@@ -557,12 +562,14 @@ mod tests {
         master_new.master_inserts[4] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         assert_eq!(mix_changes(&master_old, &master_new), None);
         master_new.master_inserts[4] = Slot::Empty;
         master_new.master_inserts[1] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         assert!(mix_changes(&master_old, &master_new).is_some());
     }

@@ -28,6 +28,7 @@ use rustdaw_model::{AssetId, Project, TrackId};
 use crate::clip_loader::Source;
 use crate::freeze::{InsertSetting, MAX_TAIL_SECONDS};
 use crate::plan_build::{AssetTiming, build_plan};
+use crate::plugin_rack::{OfflinePlugins, PluginRack};
 
 /// Verworfene Frames vor dem Song, ein Vielfaches der Blockgröße, damit die Stücke der Engine
 /// wie beim Abspielen liegen.
@@ -42,7 +43,7 @@ const AUDIBLE: f32 = 1e-5;
 const CUT_FADE: u64 = 64;
 
 /// Alles, was den Klang des Exports bestimmt.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ExportJob<'a> {
     /// Das Projekt, wie die laufende Engine es bekommt (eingefrorene Spuren ersetzt).
     pub project: &'a Project,
@@ -56,6 +57,8 @@ pub struct ExportJob<'a> {
     pub master_inserts: &'a [InsertSetting],
     /// Master Lautstärke der Oberfläche als linearer Faktor.
     pub master_gain: f32,
+    /// Die Plugins des Projekts. Zum Rendern starten eigene Instanzen mit deren Zustand.
+    pub rack: Option<&'a PluginRack>,
 }
 
 /// Wie lang die Datei wird.
@@ -291,9 +294,21 @@ fn push_inserts(
     engine: &mut Engine,
     target: InsertTarget,
     inserts: &[InsertSetting],
+    plugins: &mut OfflinePlugins<'_>,
 ) -> Result<(), RenderError> {
     for i in inserts.iter().filter(|i| i.slot < INSERT_SLOTS) {
         let slot = i.slot;
+        if let Some(plugin) = &i.plugin {
+            if let Some(fx) = plugins
+                .start(plugin, i.bypass)
+                .map_err(RenderError::Failed)?
+            {
+                engine.render(&mut []);
+                tx.install_external(target, slot, fx)
+                    .map_err(|_| RenderError::Failed("Befehlswarteschlange voll".to_owned()))?;
+            }
+            continue;
+        }
         let kind = Some(i.kind);
         push(tx, engine, Command::SetInsertKind { target, slot, kind })?;
         for (param, &value) in i.values.iter().enumerate() {
@@ -372,9 +387,16 @@ pub fn render(
     let mut engine = Engine::new(rate, rx, Vec::new());
     tx.set_plan(Box::new(plan))
         .map_err(|_| RenderError::Failed("Plan Warteschlange voll".to_owned()))?;
+    let mut plugins = OfflinePlugins::new(job.rack, job.sample_rate);
     for &(i, set) in &chains {
         if used.get(i) == Some(&true) {
-            push_inserts(&mut tx, &mut engine, InsertTarget::Plan(i), set)?;
+            push_inserts(
+                &mut tx,
+                &mut engine,
+                InsertTarget::Plan(i),
+                set,
+                &mut plugins,
+            )?;
         }
     }
     if stem.is_none() {
@@ -383,6 +405,7 @@ pub fn render(
             &mut engine,
             InsertTarget::Master,
             job.master_inserts,
+            &mut plugins,
         )?;
     }
     push(&mut tx, &mut engine, Command::Play)?;
@@ -424,6 +447,7 @@ pub fn render(
             break;
         }
     }
+    plugins.check().map_err(RenderError::Failed)?;
     let keep = match length {
         Length::Exact(n) => n,
         Length::Tail => heard.max(body),

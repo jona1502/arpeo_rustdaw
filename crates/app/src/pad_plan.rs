@@ -350,7 +350,7 @@ mod tests {
                 p.tracks[0].id,
                 SR,
                 &[],
-                &[],
+                (&[], None),
                 |_| Some(Source::Memory(Arc::clone(&a))),
                 &|_| {},
             )
