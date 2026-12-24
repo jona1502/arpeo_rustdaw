@@ -75,9 +75,12 @@ fn worst_click(y: &[f32]) -> (usize, f32) {
 }
 
 /// Wie [`worst_click`], der Verlauf kommt aber aus denselben 120 ms von `still`, dem Klang ohne
-/// Drehen bei verschiedenen Werten. So fallen auch dichte Folgen auf.
+/// Drehen bei verschiedenen Werten. So fallen auch dichte Folgen auf. Das gilt, solange der Ton
+/// klingt ([`TAIL`]): danach dreht niemand mehr, und die Fahne eines Echos klingt je nach frueherer
+/// Stellung zu anderen Zeiten. Dort bleibt [`worst_click`].
 fn worst_against(y: &[f32], still: impl FnOnce() -> Vec<Vec<f32>>) -> (usize, f32) {
     // Was schon ohne Verlauf unter der Grenze liegt, braucht den Vergleich nicht.
+    let y = &y[..y.len() - TAIL];
     let alone = worst(y, |_, _, _| 0.0);
     if alone.1 <= 1.0 {
         return alone;
@@ -92,9 +95,12 @@ fn worst_against(y: &[f32], still: impl FnOnce() -> Vec<Vec<f32>>) -> (usize, f3
     })
 }
 
+/// Stille am Ende jedes Klangs.
+const TAIL: usize = 9_600;
+
 /// Klang mit weichem Einsatz nach 100 ms und weichem Ende, danach Stille.
 fn shaped(len: usize, tone: impl Fn(f64) -> f64) -> Vec<f32> {
-    let end = len - 9_600;
+    let end = len - TAIL;
     (0..len)
         .map(|i| {
             let edge = |d: usize| {
@@ -501,15 +507,13 @@ fn turn_all(share: usize, full: bool) {
                 let still = OnceCell::new();
                 for (side, y) in play(Move::Turn).iter().enumerate() {
                     let mut click = worst_click(y);
-                    if kind != InsertKind::Rack(RackKind::Tuner) {
-                        let still = || {
-                            let all = still.get_or_init(|| STILL.map(|at| play(Move::Still(at))));
-                            all.iter().map(|pair| pair[side].clone()).collect()
-                        };
-                        let other = worst_against(y, still);
-                        if other.1 > click.1 {
-                            click = other;
-                        }
+                    let still = || {
+                        let all = still.get_or_init(|| STILL.map(|at| play(Move::Still(at))));
+                        all.iter().map(|pair| pair[side].clone()).collect()
+                    };
+                    let other = worst_against(y, still);
+                    if other.1 > click.1 {
+                        click = other;
                     }
                     runs.push((format!("Regler {index} {name}, belegt {busy}"), click));
                 }
