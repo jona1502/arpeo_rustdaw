@@ -544,11 +544,13 @@ impl Reader {
 /// Text einer Datei: UTF-8, sonst Latin-1, wie es ältere Programme schreiben.
 fn decode_text(data: &[u8]) -> String {
     // Mehr als das braucht ein Name nie, ein Zeichen hat höchstens vier Byte.
-    let data = data.get(..MAX_NAME_CHARS * 8).unwrap_or(data);
+    let cut = data.get(..MAX_NAME_CHARS * 8);
+    let data = cut.unwrap_or(data);
     match std::str::from_utf8(data) {
         Ok(text) => text.to_owned(),
-        // Nur das letzte Zeichen ist zerschnitten.
-        Err(e) if e.error_len().is_none() => {
+        // Nur das letzte Zeichen ist zerschnitten, durch die Kürzung hier. Ungekürzt ist dasselbe
+        // Bild ein Buchstabe in Latin-1 am Ende, etwa in "Café".
+        Err(e) if cut.is_some() && e.error_len().is_none() => {
             String::from_utf8_lossy(&data[..e.valid_up_to()]).into()
         }
         Err(_) => data.iter().map(|&b| char::from(b)).collect(),
