@@ -1,4 +1,1044 @@
 //! Raumhall durch Faltung mit berechneten Raeumen.
+//!
+//! Verfahren: Jeder Raum ist ein Quader mit einer Quelle und zwei Mikrofonen. Der Konstruktor
+//! rechnet dazu die Liste der ersten rund 120 Reflexionen je Mikrofon (Spiegelquellen) und ihre
+//! Laufzeiten. Danach geht der Raum in ein dichtes Rauschen ueber, dessen Staerke aus dem Volumen
+//! folgt und das in jeder Frequenz mit eigener Zeit abklingt. Alles ist deterministisch, es gibt
+//! keine Dateien.
+//!
+//! Die Raumantwort selbst (bis 5 s) entsteht aus diesen Listen erst beim Abspielen, in kleinen
+//! Portionen und sechzehnmal schneller als noetig. Nach dem Start oder `reset` kann ein Echo nach
+//! t Sekunden erst klingen, wenn das Signal t Sekunden alt ist, die Antwort ist also immer weit
+//! genug fertig. So sind Groesse, Laenge und Daempfung stetig waehlbar, ein Bau kostet fast
+//! nichts, und der Speicher haengt nicht an der Zahl der Raeume. Bei einer Aenderung waechst die
+//! neue Antwort neben der alten heran und wird ueberblendet, die ersten Reflexionen zuerst.
+//!
+//! Faltung: Partitionen in drei Groessen (Modul `conv`), die langen Stuecke werden ueber viele
+//! kurze Schritte verteilt gerechnet. Die kleinste Partition dauert unter 3 ms. So frueh trifft
+//! nach dem Direktschall keine Reflexion ein, deshalb hat auch der Hall keine zusaetzliche
+//! Verzoegerung und das Trockensignal laeuft unveraendert durch.
+//!
+//! Pegel: Die Antwort ist auf gleiche Energie gebracht, Raum, Groesse und Laenge aendern den
+//! Pegel von Dauerklaengen im Mittel nicht. Mix wie bei der Hallplatte: Bis zur Haelfte bleibt
+//! das Trockensignal voll, danach sinkt es.
+//!
+//! Grenzen: Oberhalb von 20 kHz ist der Hall leer. Nachhallzeiten enden bei 5 s.
+
+use super::tuner::track::Line;
+use super::util::smoothstep;
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::{Effect, prefaulted_line};
+use crate::sanitize::sanitize;
+use crate::smooth::{Ramp, ramp_len};
+use conv::Convolver;
+use realfft::num_complex::Complex32;
+use realfft::{ComplexToReal, RealFftPlanner};
+use std::f32::consts::{LN_10, PI, TAU};
+use std::sync::Arc;
+
+const MAX_PREDELAY_MS: f32 = 200.0;
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 8] = [
+    Param::choice("Raum", &["Kammer", "Studio", "Saal", "Kirche"], 1),
+    Param::linear("Größe", (0.5, 1.5), 1.0, Unit::Percent),
+    Param::linear("Länge", (0.3, 1.5), 1.0, Unit::Percent),
+    Param::linear("Vorverz.", (0.0, MAX_PREDELAY_MS), 0.0, Unit::Ms),
+    Param::percent("Dämpfung", 0.4),
+    Param::log("Hochpass", (20.0, 1_000.0), 80.0, Unit::Hz),
+    Param::percent("Breite", 1.0),
+    Param::percent("Mix", 0.25),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+const BUTTER2_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const INPUT_LIMIT: f32 = 1_000.0;
+/// Laengste Raumantwort in Sekunden.
+const MAX_SECS: f32 = 5.0;
+/// Laengste Dauer der kleinsten Partition und Abstand der fruehesten Reflexion zum Direktschall.
+const BLOCK_SECS: f32 = 0.003;
+const LEAD_SECS: f32 = 0.003_2;
+/// Partitionen als Vielfache der kleinsten und die Anzahl der ersten beiden Stufen.
+const SCALES: [usize; 3] = [1, 8, 64];
+const PARTS: [usize; 2] = [15, 14];
+/// Die Antwort entsteht in Spruengen aus so vielen kleinsten Partitionen.
+const HOP: usize = 4;
+/// Spruenge, die die ersten beiden Stufen fuellen, und Spruenge je Partition der dritten.
+const SHORT_HOPS: usize = 32;
+const LONG_HOPS: usize = 16;
+/// Spruenge je Rechenschritt. Ein Viertel davon hielte schon mit dem Signal Schritt.
+const HOPS_PER_STEP: usize = 4;
+/// Schall in Metern je Sekunde.
+const SOUND: f32 = 343.0;
+/// Zahl der Reflexionen, nach denen nur noch Rauschen klingt.
+const IMAGES: f32 = 120.0;
+/// Ab diesem Teil der fruehen Zeit setzt das Rauschen ein.
+const NOISE_FROM: f32 = 0.15;
+/// Oberhalb klingt der Hall aus und ist dann leer.
+const BAND_HZ: (f32, f32) = (17_000.0, 20_500.0);
+/// Darueber rechnet die Faltung nicht, das spart bei hohen Abtastraten Speicher und Zeit.
+const TOP_HZ: f32 = 24_000.0;
+/// Pegel des Halls gegen ein dauerndes Rauschen am Eingang.
+const WET_LEVEL: f32 = 0.7;
+/// Anteile der eigenen und der anderen Seite am Eingang jeder Faltung, zusammen Leistung 1.
+const FEED: (f32, f32) = (0.85, 0.526_8);
+/// Lage der Quelle und der Mikrofone als Anteil der Masse.
+const SOURCE: [f32; 3] = [0.27, 0.44, 0.41];
+const EARS: [[f32; 3]; 2] = [[0.66, 0.51, 0.46], [0.66, 0.61, 0.46]];
+
+/// Schnelle Faltung in Partitionen mit verteilter Rechnung und Ueberblendung der Filter.
+pub(super) mod conv {
+    use super::super::tuner::track::Line;
+    use crate::effect::prefaulted_line;
+    use realfft::num_complex::Complex32;
+    use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+    use std::sync::Arc;
+
+    /// Schritte am Rand eines Stuecks: zwei FFT hin, vier zurueck. Dazwischen liegen die Produkte.
+    const EDGE_STEPS: usize = 6;
+    /// Rechenschritte, ueber die ein Filterwechsel mindestens blendet.
+    const FADE_STEPS: usize = 8;
+
+    /// Groesste Zweierpotenz an Samples, die in `secs` passt, mindestens 16.
+    pub fn block_len(sr: f32, secs: f32) -> usize {
+        let len = (sr * secs) as usize;
+        (len / 2 + 1).next_power_of_two().max(16)
+    }
+
+    /// Ein Teil der Antwort in gleich grossen Partitionen.
+    struct Level {
+        /// Groesse als Vielfaches des Blocks, zugleich die Zahl der Schritte je Partition.
+        scale: usize,
+        size: usize,
+        parts: usize,
+        bins: usize,
+        forward: Arc<dyn RealToComplex<f32>>,
+        inverse: Arc<dyn ComplexToReal<f32>>,
+        /// Spektren der letzten Eingangsstuecke je Kanal, im Kreis.
+        history: [Vec<Complex32>; 2],
+        /// Spektren der Antwort je Satz und Kanal.
+        filters: [[Vec<Complex32>; 2]; 2],
+        loaded: [usize; 2],
+        /// Der naechste Satz ist in dieser Stufe vollstaendig.
+        ready: bool,
+        /// Klingender Satz und Fortschritt der Blende zum anderen.
+        slot: usize,
+        fade: Option<usize>,
+        /// Nummer des Eingangsstuecks, das gerade gerechnet wird.
+        piece: usize,
+        sums: [[Vec<Complex32>; 2]; 2],
+        work: [[Vec<f32>; 2]; 2],
+        play: [[Vec<f32>; 2]; 2],
+        /// Anteil des neuen Satzes am Anfang und Ende des Stuecks.
+        work_mix: [f32; 2],
+        play_mix: [f32; 2],
+    }
+
+    /// Gemeinsamer Arbeitsspeicher der FFT.
+    struct Bench {
+        time: Vec<f32>,
+        spec: Vec<Complex32>,
+        scratch: Vec<Complex32>,
+    }
+
+    /// Faltet zwei Kanaele mit je einer Antwort.
+    ///
+    /// Das erste Sample der Antwort klingt eine Blocklaenge nach dem Eingang. Zwei Saetze von
+    /// Filtern haben Platz: einer klingt, der andere kann nebenher gefuellt werden. Jede Stufe
+    /// blendet fuer sich ueber, sobald ihr Teil des neuen Satzes fertig ist.
+    pub struct Convolver {
+        block: usize,
+        levels: Vec<Level>,
+        input: [Line; 2],
+        out: [Vec<f32>; 2],
+        bench: Bench,
+        pos: usize,
+        count: usize,
+        front: usize,
+        next: Option<usize>,
+    }
+
+    impl Level {
+        fn new(
+            planner: &mut RealFftPlanner<f32>,
+            size: usize,
+            scale: usize,
+            parts: usize,
+            top: f32,
+        ) -> Self {
+            let parts = parts.max(1);
+            let bins = ((top * 2.0 * size as f32).ceil() as usize + 1).min(size + 1);
+            let spectra = || [0, 1].map(|_| prefaulted_line(parts * bins));
+            let blocks = || [0, 1].map(|_| [0, 1].map(|_| prefaulted_line(size)));
+            Self {
+                scale,
+                size,
+                parts,
+                bins,
+                forward: planner.plan_fft_forward(2 * size),
+                inverse: planner.plan_fft_inverse(2 * size),
+                history: spectra(),
+                filters: [spectra(), spectra()],
+                loaded: [0; 2],
+                ready: false,
+                slot: 0,
+                fade: None,
+                piece: 0,
+                sums: [0, 1].map(|_| [0, 1].map(|_| prefaulted_line(bins))),
+                work: blocks(),
+                play: blocks(),
+                work_mix: [0.0; 2],
+                play_mix: [0.0; 2],
+            }
+        }
+
+        fn reset(&mut self) {
+            self.loaded = [0; 2];
+            self.ready = false;
+            self.slot = 0;
+            self.fade = None;
+            self.piece = 0;
+            for line in self.work.iter_mut().chain(&mut self.play).flatten() {
+                line.fill(0.0);
+            }
+            self.work_mix = [0.0; 2];
+            self.play_mix = [0.0; 2];
+        }
+
+        /// Beginnt ein neues Stueck.
+        fn start(&mut self, piece: usize, next: Option<usize>) {
+            self.piece = piece;
+            let len = (FADE_STEPS / self.scale).max(1);
+            if self.fade == Some(len) {
+                self.slot = 1 - self.slot;
+                self.fade = None;
+            }
+            if self.fade.is_none() && self.ready && next.is_some_and(|n| n != self.slot) {
+                self.fade = Some(0);
+            }
+            self.work_mix = [0.0; 2];
+            if let Some(done) = &mut self.fade {
+                self.work_mix = [*done, *done + 1].map(|n| n as f32 / len as f32);
+                *done += 1;
+            }
+            for sum in self.sums.iter_mut().flatten() {
+                sum.fill(Complex32::default());
+            }
+        }
+
+        /// Legt das fertige Stueck zum Abspielen bereit.
+        fn publish(&mut self) {
+            std::mem::swap(&mut self.work, &mut self.play);
+            self.play_mix = self.work_mix;
+        }
+
+        /// Spektrum der letzten beiden Eingangsstuecke eines Kanals.
+        fn analyse(&mut self, side: usize, input: &Line, bench: &mut Bench) {
+            let end = ((self.piece + 1) * self.size) as u64;
+            let len = 2 * self.size;
+            bench.time[..len].copy_from_slice(input.window(end.wrapping_sub(len as u64), len));
+            let done = self.forward.process_with_scratch(
+                &mut bench.time[..len],
+                &mut bench.spec[..=self.size],
+                &mut bench.scratch,
+            );
+            let at = self.piece % self.parts * self.bins;
+            let slot = &mut self.history[side][at..at + self.bins];
+            if done.is_ok() {
+                slot.copy_from_slice(&bench.spec[..self.bins]);
+            } else {
+                slot.fill(Complex32::default());
+            }
+        }
+
+        /// Ein Teil `part` von `of` der Produkte aus Eingang und Antwort.
+        fn multiply(&mut self, part: usize, of: usize) {
+            let all = 4 * self.parts;
+            for item in all * part / of..all * (part + 1) / of {
+                let (k, side, layer) = (item / 4, item / 2 % 2, item % 2);
+                let slot = self.slot ^ layer;
+                let fading = self.work_mix[1] > 0.0;
+                if k > self.piece || k >= self.loaded[slot] || (layer == 1 && !fading) {
+                    continue;
+                }
+                let at = (self.piece - k) % self.parts * self.bins;
+                let x = &self.history[side][at..at + self.bins];
+                let h = &self.filters[slot][side][k * self.bins..(k + 1) * self.bins];
+                for ((sum, x), h) in self.sums[layer][side].iter_mut().zip(x).zip(h) {
+                    sum.re += x.re * h.re - x.im * h.im;
+                    sum.im += x.re * h.im + x.im * h.re;
+                }
+            }
+        }
+
+        fn synthesise(&mut self, side: usize, layer: usize, bench: &mut Bench) {
+            let work = &mut self.work[layer][side];
+            if layer == 1 && self.work_mix[1] == 0.0 {
+                return;
+            }
+            let spec = &mut bench.spec[..=self.size];
+            spec[..self.bins].copy_from_slice(&self.sums[layer][side]);
+            spec[self.bins..].fill(Complex32::default());
+            spec[0].im = 0.0;
+            spec[self.size].im = 0.0;
+            let time = &mut bench.time[..2 * self.size];
+            let done = self
+                .inverse
+                .process_with_scratch(spec, time, &mut bench.scratch);
+            if done.is_ok() {
+                work.copy_from_slice(&time[self.size..]);
+            } else {
+                work.fill(0.0);
+            }
+        }
+
+        /// Schritt `step` von `scale` des laufenden Stuecks.
+        fn run(&mut self, step: usize, input: &[Line; 2], bench: &mut Bench) {
+            if self.scale <= EDGE_STEPS {
+                if step == 0 {
+                    (0..2).for_each(|side| self.analyse(side, &input[side], bench));
+                    self.multiply(0, 1);
+                    (0..4).for_each(|i| self.synthesise(i % 2, i / 2, bench));
+                }
+            } else if step < 2 {
+                self.analyse(step, &input[step], bench);
+            } else if step < self.scale - 4 {
+                self.multiply(step - 2, self.scale - EDGE_STEPS);
+            } else {
+                let i = step + 4 - self.scale;
+                self.synthesise(i % 2, i / 2, bench);
+            }
+        }
+    }
+
+    impl Convolver {
+        /// `levels` sind Groesse (als Vielfaches von `block`) und Anzahl der Partitionen je
+        /// Stufe. Die erste hat Groesse 1, jede weitere mindestens 8 und beginnt in der Antwort
+        /// zwei ihrer Partitionen nach dem Block. Oberhalb von `top` (Anteil der Abtastrate) wird
+        /// nicht gerechnet.
+        pub fn new(block: usize, levels: &[(usize, usize)], top: f32) -> Self {
+            let mut planner = RealFftPlanner::new();
+            let levels: Vec<Level> = levels
+                .iter()
+                .map(|&(scale, parts)| Level::new(&mut planner, block * scale, scale, parts, top))
+                .collect();
+            let largest = levels.iter().map(|l| l.size).max().unwrap_or(block);
+            let scratch = levels.iter().map(|l| {
+                let forward = l.forward.get_scratch_len();
+                forward.max(l.inverse.get_scratch_len())
+            });
+            Self {
+                block,
+                input: [0, 1].map(|_| Line::new(4 * largest)),
+                out: [0, 1].map(|_| prefaulted_line(block)),
+                bench: Bench {
+                    time: prefaulted_line(2 * largest),
+                    spec: prefaulted_line(largest + 1),
+                    scratch: prefaulted_line(scratch.max().unwrap_or(0)),
+                },
+                levels,
+                pos: 0,
+                count: 0,
+                front: 0,
+                next: None,
+            }
+        }
+
+        /// Loescht den Klang und beide Saetze. Danach wird in Satz 0 geladen.
+        pub fn reset(&mut self) {
+            self.input.iter_mut().for_each(Line::clear);
+            self.out.iter_mut().for_each(|o| o.fill(0.0));
+            self.levels.iter_mut().for_each(Level::reset);
+            (self.pos, self.count, self.front, self.next) = (0, 0, 0, None);
+        }
+
+        /// Ein Sample hinein und eines heraus. Wahr, wenn ein Block voll ist, dann muss
+        /// [`Convolver::step`] folgen.
+        pub fn tick(&mut self, x: [f32; 2]) -> ([f32; 2], bool) {
+            let at = (self.count * self.block + self.pos) as u64;
+            let mut y = [0.0; 2];
+            for ((line, out), (x, y)) in self
+                .input
+                .iter_mut()
+                .zip(&self.out)
+                .zip(x.into_iter().zip(&mut y))
+            {
+                line.put(at, x);
+                *y = out[self.pos];
+            }
+            self.pos += 1;
+            let full = self.pos == self.block;
+            if full {
+                self.pos = 0;
+                self.count += 1;
+            }
+            (y, full)
+        }
+
+        /// Kein Wechsel im Gang, der zweite Satz ist frei.
+        pub fn is_idle(&self) -> bool {
+            self.next.is_none()
+        }
+
+        /// Der klingende Satz.
+        pub fn front(&self) -> usize {
+            self.front
+        }
+
+        /// Gibt den zweiten Satz zum Fuellen frei. Nur, wenn [`Convolver::is_idle`] gilt.
+        pub fn begin_next(&mut self) -> usize {
+            let slot = 1 - self.front;
+            self.next = Some(slot);
+            for level in &mut self.levels {
+                level.loaded[slot] = 0;
+                level.ready = false;
+            }
+            slot
+        }
+
+        /// Laedt eine Partition der Antwort, zuerst links, dann rechts, in der Reihenfolge der
+        /// Zeit.
+        pub fn load(&mut self, slot: usize, level: usize, part: usize, side: usize, x: &[f32]) {
+            let Some(level) = self.levels.get_mut(level) else {
+                return;
+            };
+            if part >= level.parts || x.len() != level.size {
+                return;
+            }
+            let bench = &mut self.bench;
+            let time = &mut bench.time[..2 * level.size];
+            let scale = 0.5 / level.size as f32;
+            for (t, x) in time.iter_mut().zip(x) {
+                *t = x * scale;
+            }
+            time[level.size..].fill(0.0);
+            let spec = &mut bench.spec[..=level.size];
+            let done = level
+                .forward
+                .process_with_scratch(time, spec, &mut bench.scratch);
+            let filter = &mut level.filters[slot][side][part * level.bins..(part + 1) * level.bins];
+            if done.is_ok() {
+                filter.copy_from_slice(&spec[..level.bins]);
+            } else {
+                filter.fill(Complex32::default());
+            }
+            if side == 1 {
+                level.loaded[slot] = part + 1;
+            }
+        }
+
+        /// Der neue Satz ist in dieser Stufe fertig, sie darf ueberblenden.
+        pub fn finish(&mut self, level: usize) {
+            if let Some(level) = self.levels.get_mut(level) {
+                level.ready = true;
+            }
+        }
+
+        /// Rechnet nach jedem vollen Block einen Schritt.
+        pub fn step(&mut self) {
+            for level in &mut self.levels {
+                let step = self.count % level.scale;
+                let piece = self.count / level.scale;
+                if step == 0 && level.scale > 1 {
+                    level.publish();
+                }
+                if step == 0 && piece > 0 {
+                    level.start(piece - 1, self.next);
+                }
+                if piece > 0 {
+                    level.run(step, &self.input, &mut self.bench);
+                }
+                if level.scale == 1 {
+                    level.publish();
+                }
+            }
+            for (side, out) in self.out.iter_mut().enumerate() {
+                out.fill(0.0);
+                for level in &self.levels {
+                    let at = self.count % level.scale * self.block;
+                    let [old, new] = [0, 1].map(|i| &level.play[i][side][at..at + self.block]);
+                    let [from, to] = level.play_mix;
+                    if to == 0.0 {
+                        out.iter_mut().zip(old).for_each(|(o, x)| *o += x);
+                        continue;
+                    }
+                    let slope = (to - from) / level.size as f32;
+                    for (i, (o, (old, new))) in out.iter_mut().zip(old.iter().zip(new)).enumerate()
+                    {
+                        let mix = from + slope * (at + i) as f32;
+                        *o += old + (new - old) * mix;
+                    }
+                }
+            }
+            if let Some(slot) = self.next
+                && self.levels.iter().all(|l| l.slot == slot)
+            {
+                self.front = slot;
+                self.next = None;
+            }
+        }
+    }
+}
+
+/// Masse, Nachhallzeit und Verhalten in den Tiefen eines Raums.
+struct Shape {
+    metres: [f32; 3],
+    decay: f32,
+    /// Um diesen Anteil klingen die Tiefen langsamer ab.
+    bass: f32,
+}
+
+const SHAPES: [Shape; 4] = [
+    Shape {
+        metres: [4.1, 3.3, 2.6],
+        decay: 0.35,
+        bass: 0.0,
+    },
+    Shape {
+        metres: [9.1, 6.7, 3.9],
+        decay: 0.7,
+        bass: 0.05,
+    },
+    Shape {
+        metres: [31.0, 21.0, 13.0],
+        decay: 2.0,
+        bass: 0.15,
+    },
+    Shape {
+        metres: [53.0, 23.0, 19.0],
+        decay: 3.8,
+        bass: 0.2,
+    },
+];
+
+/// Eine Spiegelquelle.
+struct Image {
+    /// Weg in Metern.
+    metres: f32,
+    bounces: u32,
+}
+
+/// Fruehe Reflexionen eines Raums in Originalgroesse.
+struct Model {
+    images: [Vec<Image>; 2],
+    /// Weg des Direktschalls in Metern.
+    direct: f32,
+    /// Weg, bis zu dem die Liste vollstaendig ist.
+    reach: f32,
+    volume: f32,
+}
+
+impl Model {
+    fn new(shape: &Shape) -> Self {
+        let size = shape.metres;
+        let volume: f32 = size.iter().product();
+        let reach = (IMAGES * volume * 0.75 / PI).cbrt();
+        // Lagen der Spiegelquellen je Achse gegen das Mikrofon: Abstand zum Quadrat, Wandtreffer.
+        let axis = |ear: [f32; 3], i: usize| -> Vec<(f32, u32)> {
+            let far = (reach / (2.0 * size[i])).ceil() as i32 + 1;
+            (-far..=far)
+                .flat_map(|n| [(n, 0), (n, 1)])
+                .map(|(n, flip)| {
+                    let source = if flip == 0 { SOURCE[i] } else { -SOURCE[i] };
+                    let gap = (2.0 * n as f32 + source - ear[i]) * size[i];
+                    (gap * gap, n.unsigned_abs() + (n - flip).unsigned_abs())
+                })
+                .filter(|(gap, _)| *gap < reach * reach)
+                .collect()
+        };
+        let mut direct = reach;
+        let images = EARS.map(|ear| {
+            let [xs, ys, zs] = [0, 1, 2].map(|i| axis(ear, i));
+            let mut images = Vec::new();
+            for (x, nx) in &xs {
+                for (y, ny) in &ys {
+                    for (z, nz) in &zs {
+                        let metres = (x + y + z).sqrt();
+                        let bounces = nx + ny + nz;
+                        if bounces == 0 {
+                            direct = metres.min(direct);
+                        } else if metres < reach {
+                            images.push(Image { metres, bounces });
+                        }
+                    }
+                }
+            }
+            images
+        });
+        Self {
+            images,
+            direct,
+            reach,
+            volume,
+        }
+    }
+}
+
+/// Einstellung, aus der eine Raumantwort folgt.
+#[derive(Clone, Copy, PartialEq)]
+struct Spec {
+    room: usize,
+    size: f32,
+    length: f32,
+    damping: f32,
+}
+
+impl Spec {
+    fn shape(&self) -> &'static Shape {
+        SHAPES.get(self.room).unwrap_or(&SHAPES[0])
+    }
+
+    /// Nachhallzeit der Mitten ohne Daempfung.
+    fn decay(&self) -> f32 {
+        let shape = self.shape();
+        let longest = MAX_SECS * (1.0 - shape.bass);
+        (shape.decay * self.size * self.length).min(longest)
+    }
+
+    /// Zeit in Sekunden, in der `hz` um 60 dB abklingt.
+    fn decay_at(&self, hz: f32) -> f32 {
+        let low = 1.0 - self.shape().bass / (1.0 + (hz / 250.0).powi(2));
+        // Waende schlucken Hoehen, die Luft erst recht.
+        let x = hz / 4_000.0;
+        let walls = 1.0 + 2.5 * self.damping * x * x.sqrt();
+        1.0 / (low * walls / self.decay() + 1.0e-8 * hz * hz)
+    }
+}
+
+/// Schreibt Raumantworten Stueck fuer Stueck in den Falter.
+struct Writer {
+    sr: f32,
+    block: usize,
+    inverse: Arc<dyn ComplexToReal<f32>>,
+    window: Vec<f32>,
+    spec: Vec<Complex32>,
+    frame: Vec<f32>,
+    scratch: Vec<Complex32>,
+    /// Halbes Fenster des letzten Rahmens je Kanal.
+    tails: [Vec<f32>; 2],
+    hop: Vec<f32>,
+    /// Gesammelte Spruenge fuer eine lange Partition je Kanal.
+    parts: [Vec<f32>; 2],
+    /// Betrag des Rauschens je Bin und sein Verlust je Sprung.
+    level: Vec<f32>,
+    loss: Vec<f32>,
+    seeds: [u32; 2],
+    slot: usize,
+    settings: Option<Spec>,
+    /// Naechster Auftrag, zwei je Sprung, und das Ende.
+    job: usize,
+    jobs: usize,
+    max_hops: usize,
+    /// Verstaerkung der Reflexionen und Zeit, ab der nur noch Rauschen klingt.
+    gain: f32,
+    mixed: f32,
+}
+
+fn long_parts(sr: f32, block: usize) -> usize {
+    let rest = (MAX_SECS * sr) as usize;
+    let short = SHORT_HOPS * HOP * block;
+    rest.saturating_sub(short)
+        .div_ceil(SCALES[2] * block)
+        .max(1)
+}
+
+impl Writer {
+    fn new(sr: f32, block: usize) -> Self {
+        let hop = HOP * block;
+        let inverse = RealFftPlanner::new().plan_fft_inverse(2 * hop);
+        let bins = ((BAND_HZ.1 * 2.0 * hop as f32 / sr) as usize).min(hop - 1) + 1;
+        Self {
+            sr,
+            block,
+            window: (0..2 * hop)
+                .map(|i| ((i as f32 + 0.5) * PI / (2 * hop) as f32).sin())
+                .collect(),
+            spec: prefaulted_line(hop + 1),
+            frame: prefaulted_line(2 * hop),
+            scratch: prefaulted_line(inverse.get_scratch_len()),
+            inverse,
+            tails: [0, 1].map(|_| prefaulted_line(hop)),
+            hop: prefaulted_line(hop),
+            parts: [0, 1].map(|_| prefaulted_line(LONG_HOPS * hop)),
+            level: prefaulted_line(bins),
+            loss: prefaulted_line(bins),
+            seeds: [1, 2],
+            slot: 0,
+            settings: None,
+            job: 0,
+            jobs: 0,
+            max_hops: SHORT_HOPS + LONG_HOPS * long_parts(sr, block),
+            gain: 0.0,
+            mixed: 1.0,
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.job < self.jobs
+    }
+
+    fn start(&mut self, slot: usize, settings: Spec, model: &Model) {
+        self.slot = slot;
+        self.settings = Some(settings);
+        self.seeds = [0x9E37_79B9, 0x7F4A_7C15];
+        self.tails.iter_mut().for_each(|t| t.fill(0.0));
+        // Spiegelquellen bringen je Sekunde im Mittel diese Energie, unabhaengig von der Zeit.
+        let density = 4.0 * PI * SOUND / (model.volume * settings.size.powi(3));
+        // Mittlere Nachhallzeit ueber die Oktaven von 100 Hz bis 10 kHz.
+        let decay = (0..16)
+            .map(|i| settings.decay_at(100.0 * 100.0f32.powf(i as f32 / 15.0)))
+            .sum::<f32>()
+            / 16.0;
+        self.gain = WET_LEVEL / (density * decay / (6.0 * LN_10)).sqrt();
+        self.mixed = (model.reach - model.direct) * settings.size / SOUND;
+        let hop = (HOP * self.block) as f32;
+        // Zufallszahlen von -1 bis 1 haben je Teil die Leistung 1/3, die FFT summiert `2 * hop`.
+        let start = self.gain * (density / self.sr * 1.5 / (2.0 * hop)).sqrt();
+        let hz = self.sr / (2.0 * hop);
+        for (i, (level, loss)) in self.level.iter_mut().zip(&mut self.loss).enumerate() {
+            let f = i as f32 * hz;
+            let edge = ((BAND_HZ.1 - f) / (BAND_HZ.1 - BAND_HZ.0)).clamp(0.0, 1.0);
+            *loss = (-3.0 * LN_10 * hop / self.sr / settings.decay_at(f)).exp();
+            *level = if i == 0 { 0.0 } else { start * edge };
+        }
+        let longest = settings.decay_at(0.0).max(settings.decay_at(200.0));
+        let hops = (longest * 1.1 * self.sr / hop).ceil() as usize;
+        let long = hops.saturating_sub(SHORT_HOPS).div_ceil(LONG_HOPS);
+        self.job = 0;
+        self.jobs = 2 * (SHORT_HOPS + LONG_HOPS * long).min(self.max_hops);
+    }
+
+    /// Anteil des Rauschens an der Leistung zur Zeit `t`.
+    fn noise_share(&self, t: f32) -> f32 {
+        smoothstep((t / self.mixed - NOISE_FROM) / (1.0 - NOISE_FROM))
+    }
+
+    /// Ein Sprung der Antwort eines Kanals.
+    fn write_hop(&mut self, hop: usize, side: usize, model: &Model, settings: Spec) {
+        let len = HOP * self.block;
+        if side == 0 {
+            for (level, loss) in self.level.iter_mut().zip(&self.loss) {
+                *level *= loss;
+                if *level < 1e-20 {
+                    *level = 0.0;
+                }
+            }
+        }
+        let mut x = self.seeds[side];
+        for (s, level) in self.spec.iter_mut().zip(&self.level) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let scale = level / 32_768.0;
+            *s = Complex32::new(
+                f32::from(x as u16 as i16) * scale,
+                f32::from((x >> 16) as u16 as i16) * scale,
+            );
+        }
+        self.seeds[side] = x;
+        self.spec[self.level.len()..].fill(Complex32::default());
+        let last = 2 * (hop + 1) == self.jobs;
+        let done =
+            self.inverse
+                .process_with_scratch(&mut self.spec, &mut self.frame, &mut self.scratch);
+        // Der letzte Rahmen entfaellt, die Antwort endet so mit einem halben Fenster.
+        if done.is_err() || last {
+            self.frame.fill(0.0);
+        }
+        for (f, w) in self.frame.iter_mut().zip(&self.window) {
+            *f *= w;
+        }
+        let (rise, fall) = self.frame.split_at(len);
+        let tail = &mut self.tails[side];
+        for ((out, tail), (rise, fall)) in self.hop.iter_mut().zip(tail).zip(rise.iter().zip(fall))
+        {
+            *out = *tail + rise;
+            *tail = *fall;
+        }
+
+        let from = (hop * len) as f32;
+        if from / self.sr >= self.mixed + LEAD_SECS {
+            return;
+        }
+        for i in 0..len {
+            let share = self.noise_share((from + i as f32) / self.sr - LEAD_SECS);
+            self.hop[i] *= share.sqrt();
+        }
+        let decay = settings.decay();
+        let blur = (4.0 + 20.0 * settings.damping) * 1e-6;
+        for image in &model.images[side] {
+            let secs = (image.metres - model.direct) * settings.size / SOUND;
+            let at = (secs + LEAD_SECS) * self.sr - from;
+            // Jeder Wandtreffer macht den Impuls breiter, also dunkler.
+            let n = image.bounces as f32;
+            let width = (6.4e-11 + n * blur * blur).sqrt() * self.sr;
+            let width = width.max(0.45);
+            let (first, end) = ((at - 4.0 * width).ceil(), (at + 4.0 * width).floor());
+            if end < 0.0 || first >= len as f32 {
+                continue;
+            }
+            let share = 1.0 - self.noise_share(secs);
+            let sign = if image.bounces % 2 == 0 { 1.0 } else { -1.0 };
+            // Wechselnde Vorzeichen: sonst addierten sich alle Reflexionen in den Tiefen.
+            let gain = sign * self.gain * share.sqrt() / (image.metres * settings.size)
+                * (-3.0 * LN_10 * secs / decay).exp()
+                / (width * TAU.sqrt());
+            let range = first.max(0.0) as usize..(end as usize + 1).min(len);
+            for (i, out) in self.hop[range.clone()].iter_mut().enumerate() {
+                let x = ((range.start + i) as f32 - at) / width;
+                *out += gain * (-0.5 * x * x).exp();
+            }
+        }
+    }
+
+    /// Der naechste Sprung eines Kanals samt den Partitionen, die er vollendet.
+    fn advance(&mut self, models: &[Model; 4], conv: &mut Convolver) {
+        let (Some(settings), true) = (self.settings, self.is_busy()) else {
+            return;
+        };
+        let (hop, side) = (self.job / 2, self.job % 2);
+        let model = models.get(settings.room).unwrap_or(&models[0]);
+        self.write_hop(hop, side, model, settings);
+        self.job += 1;
+        let len = HOP * self.block;
+        if hop < HOP {
+            for (i, x) in self.hop.chunks_exact(self.block).enumerate() {
+                // Der allererste Block ist leer, dort steht noch keine Reflexion.
+                if let Some(part) = (hop * HOP + i).checked_sub(1) {
+                    conv.load(self.slot, 0, part, side, x);
+                }
+            }
+        } else {
+            let (level, first, count) = if hop < SHORT_HOPS {
+                (1, HOP, SCALES[1] / HOP)
+            } else {
+                (2, SHORT_HOPS, LONG_HOPS)
+            };
+            let (part, at) = ((hop - first) / count, (hop - first) % count);
+            let parts = &mut self.parts[side];
+            parts[at * len..(at + 1) * len].copy_from_slice(&self.hop);
+            if at + 1 == count {
+                conv.load(self.slot, level, part, side, &parts[..count * len]);
+            }
+        }
+        if side == 1 {
+            if hop + 1 == HOP {
+                conv.finish(0);
+            }
+            if hop + 1 == SHORT_HOPS {
+                conv.finish(1);
+            }
+            if !self.is_busy() {
+                conv.finish(2);
+            }
+        }
+    }
+}
+
+/// Raumhall.
+pub struct Room {
+    values: [f32; PARAMS.len()],
+    sr: f32,
+    /// Vor dem ersten Sample springen alle Regler.
+    primed: bool,
+    models: [Model; 4],
+    conv: Convolver,
+    writer: Writer,
+    cut: [Biquad; 2],
+    predelay: [Line; 2],
+    now: u64,
+    /// Alte und neue Vorverzoegerung in Samples, dazwischen wird ueberblendet.
+    taps: [usize; 2],
+    fade: Ramp,
+    width: Ramp,
+    dry: Ramp,
+    wet: Ramp,
+}
+
+impl Room {
+    /// Baut den Effekt: Reflexionslisten aller Raeume und Speicher fuer die laengste Antwort.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(8_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        let block = conv::block_len(sr, BLOCK_SECS);
+        let levels = [
+            (SCALES[0], PARTS[0]),
+            (SCALES[1], PARTS[1]),
+            (SCALES[2], long_parts(sr, block)),
+        ];
+        let values = PARAMS.map(|p| p.default);
+        let ramp = Ramp::new(0.0, ramp_len(GLIDE_SECS, sr));
+        let mut fx = Self {
+            values,
+            sr,
+            primed: false,
+            models: SHAPES.each_ref().map(Model::new),
+            conv: Convolver::new(block, &levels, TOP_HZ / sr),
+            writer: Writer::new(sr, block),
+            cut: [0, 1].map(|_| Biquad::new(sr, FilterKind::HighPass, values[5], BUTTER2_Q, 0.0)),
+            predelay: [0, 1].map(|_| Line::new((MAX_PREDELAY_MS * 0.001 * sr) as usize + 2)),
+            now: 0,
+            taps: [0; 2],
+            fade: ramp,
+            width: ramp,
+            dry: ramp,
+            wet: ramp,
+        };
+        fx.apply();
+        fx
+    }
+
+    fn wanted(&self) -> Spec {
+        let [room, size, length, _, damping, ..] = self.values;
+        Spec {
+            room: room as usize,
+            size,
+            length,
+            damping,
+        }
+    }
+
+    fn wanted_tap(&self) -> usize {
+        let samples = (self.values[3] * 0.001 * self.sr).round() as usize;
+        samples.min(self.predelay[0].len().saturating_sub(1))
+    }
+
+    fn apply(&mut self) {
+        let [_, _, _, _, _, cut, width, mix] = self.values;
+        for f in &mut self.cut {
+            f.set_params(cut, BUTTER2_Q, 0.0);
+        }
+        self.width.set_target(width);
+        self.dry.set_target((2.0 - 2.0 * mix).min(1.0));
+        self.wet.set_target((2.0 * mix).min(1.0));
+        if !self.primed {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        self.taps = [self.wanted_tap(); 2];
+        self.fade.set_target(1.0);
+        let ramps = [
+            &mut self.fade,
+            &mut self.width,
+            &mut self.dry,
+            &mut self.wet,
+        ];
+        ramps.into_iter().for_each(Ramp::snap);
+        self.cut.iter_mut().for_each(Biquad::snap);
+    }
+
+    /// Eingang mit Vorverzoegerung.
+    fn delayed(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let wanted = self.wanted_tap();
+        if self.fade.is_settled() && wanted != self.taps[1] {
+            self.taps = [self.taps[1], wanted];
+            self.fade.set_target(0.0);
+            self.fade.snap();
+            self.fade.set_target(1.0);
+        }
+        let fade = self.fade.tick();
+        let [old, new] = self.taps;
+        let mut out = [0.0; 2];
+        for ((o, x), (cut, line)) in out
+            .iter_mut()
+            .zip(input)
+            .zip(self.cut.iter_mut().zip(&mut self.predelay))
+        {
+            line.put(self.now, cut.process_sample(x));
+            let [old, new] = [old, new].map(|t| line.get(self.now.wrapping_sub(t as u64)));
+            *o = old + (new - old) * fade;
+        }
+        self.now = self.now.wrapping_add(1);
+        out
+    }
+
+    /// Nach jedem Block: ein Stueck der Raumantwort und ein Schritt der Faltung.
+    fn step(&mut self) {
+        let wanted = self.wanted();
+        if !self.writer.is_busy() && self.conv.is_idle() && self.writer.settings != Some(wanted) {
+            // Die erste Antwort nach dem Start klingt schon, waehrend sie waechst.
+            let slot = match self.writer.settings {
+                None => self.conv.front(),
+                Some(_) => self.conv.begin_next(),
+            };
+            let model = self.models.get(wanted.room).unwrap_or(&self.models[0]);
+            self.writer.start(slot, wanted, model);
+        }
+        for _ in 0..2 * HOPS_PER_STEP {
+            self.writer.advance(&self.models, &mut self.conv);
+        }
+        self.conv.step();
+    }
+}
+
+impl Effect for Room {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.snap();
+        self.cut.iter_mut().for_each(Biquad::reset);
+        self.predelay.iter_mut().for_each(Line::clear);
+        self.now = 0;
+        self.conv.reset();
+        self.writer.settings = None;
+        self.writer.jobs = 0;
+    }
+
+    /// Baut den Effekt neu und allokiert, also nicht im Audio Thread aufrufen.
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 8_000.0 {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT));
+            let [a, b] = self.delayed(input);
+            let feed = [a * FEED.0 + b * FEED.1, b * FEED.0 + a * FEED.1];
+            let (hall, full) = self.conv.tick(feed);
+            if full {
+                self.step();
+            }
+            let mid = 0.5 * (hall[0] + hall[1]);
+            let side = 0.5 * (hall[0] - hall[1]) * self.width.tick();
+            let (dry, wet) = (self.dry.tick(), self.wet.tick());
+            *l = sanitize(input[0] * dry + (mid + side) * wet);
+            *r = sanitize(input[1] * dry + (mid - side) * wet);
+        }
+    }
+}
+
+impl RackEffect for Room {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+
+    /// Die laengste Vorverzoegerung, die noch klingt, dazu der Weg bis zur ersten Reflexion.
+    fn silent_gap_ms(&self) -> f32 {
+        let tap = self.taps[0].max(self.taps[1]).max(self.wanted_tap());
+        tap as f32 * 1_000.0 / self.sr + 100.0
+    }
+}
 
 #[cfg(test)]
 mod tests {
