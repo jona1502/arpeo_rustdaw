@@ -41,7 +41,7 @@ pub(super) mod probe;
 pub(super) mod track;
 
 use super::cue::Cue;
-use super::{Param, RackEffect, Unit};
+use super::{Param, PitchKey, PitchReading, PitchTone, RackEffect, Unit};
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
@@ -894,6 +894,27 @@ impl RackEffect for Tuner {
 
     fn max_latency_samples(&self) -> usize {
         self.latency
+    }
+
+    fn pitch_reading(&self) -> Option<PitchReading> {
+        let r = self.reading();
+        let tone = r.tone.map(|t| PitchTone {
+            pitch: t.pitch,
+            // Ohne erlaubte Note bleibt die Stimme, wo sie ist.
+            target: t.note.map_or(t.pitch, |n| n as f32),
+            cents: t.cents,
+        });
+        let led = self.path.and(self.melody.note());
+        Some(PitchReading {
+            tone,
+            key: r.key.map(|k| PitchKey {
+                tonic: k.root,
+                minor: k.minor,
+            }),
+            certainty: r.sure,
+            // Bei einer Melodie gibt es nur die eine Note.
+            notes: led.map_or(r.notes, |n| 1 << n.rem_euclid(12)),
+        })
     }
 
     fn cue_source(&self) -> Option<u32> {
