@@ -16,4 +16,4 @@ LV2 Plugins bringen Presets in Bündeln mit, VST3 Plugins in Programmlisten. Ohn
 ## Folgen
 
 * Welches Preset geladen ist, weiß Arpeo nur bis zum nächsten Start des Plugins.
-* Offen: Presets von CLAP (`preset-discovery`), Dateien mit `.vstpreset`, eigene Presets speichern.
+* Presets von CLAP und Dateien mit `.vstpreset` kamen mit [0065](0065-presets-aus-dateien-und-clap.md). Offen: eigene Presets speichern.
