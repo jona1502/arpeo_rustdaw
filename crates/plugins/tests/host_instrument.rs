@@ -104,6 +104,16 @@ fn a_full_ring_lets_every_note_go() {
 }
 
 #[test]
+fn notes_before_a_panic_do_not_sound_after_it() {
+    let (_control, mut audio) = start(SYNTH_ID, 64);
+    // Der Block dieser Note fällt aus, dann kommt Stopp.
+    audio.note(on(0, 60, 1.0));
+    audio.all_notes_off();
+    audio.note(on(0, 64, 0.25));
+    assert!(near(block(&mut audio).0[63], 0.25), "nur die Note danach");
+}
+
+#[test]
 fn the_transport_reaches_the_plugin() {
     let (_control, mut audio) = start(SYNTH_ID, 64);
     audio.set_transport(Transport {
