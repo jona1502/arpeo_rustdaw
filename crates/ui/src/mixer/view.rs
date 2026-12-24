@@ -19,7 +19,6 @@ use gpui::{
 use rustdaw_model::{Project, Slot, Track, TrackId};
 use rustdaw_protocol::{Event, MeterTarget};
 
-use crate::assets::FONT_FAMILY;
 use crate::chrome::state::{LevelZone, level_zone};
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
@@ -50,6 +49,7 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
+use crate::widgets::floating::Floating;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
@@ -89,8 +89,6 @@ impl Render for NameTip {
             .border_1()
             .border_color(Hsla::from(t.border))
             .bg(Hsla::from(t.surface))
-            // Hinweise erben die Schrift der Oberfläche nicht.
-            .font_family(FONT_FAMILY)
             .text_size(px(FONT_CHIP))
             .text_color(Hsla::from(t.text))
             .child(self.0.clone())
@@ -836,7 +834,7 @@ impl MixerView {
                 base.id(format!("mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
-                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
+                    .hint(move || NameTip(full.clone(), theme))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1139,10 +1137,7 @@ impl MixerView {
         };
         button
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-            .tooltip(move |_, cx| {
-                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
-                    .into()
-            })
+            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
             .on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(MixerEvent::ToggleMonitor { track: id })),
             )

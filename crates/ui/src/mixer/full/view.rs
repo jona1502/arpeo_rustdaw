@@ -61,6 +61,7 @@ use crate::shell::midi_learn::midi_click;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 use crate::widgets::knob::{KnobSpec, KnobState, Mapping, Unit};
 use crate::widgets::slider::{Scale, SliderState};
 
@@ -1500,10 +1501,7 @@ impl FullMixerView {
         };
         button
             .child("I")
-            .tooltip(move |_, cx| {
-                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
-                    .into()
-            })
+            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
             .into_any_element()
     }
@@ -1697,7 +1695,7 @@ impl FullMixerView {
         frame
             .cursor_pointer()
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-            .tooltip(move |_, cx| cx.new(|_| LoudnessTip(t)).into())
+            .hint(move || LoudnessTip(t))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(FullMixerEvent::ResetLoudness)))
     }
 

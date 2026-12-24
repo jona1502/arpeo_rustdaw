@@ -5,9 +5,8 @@
 //! hier nicht, nur die Wahl.
 
 use gpui::{
-    AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
-    px,
+    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, px,
 };
 
 use super::editmode::EditMode;
@@ -19,6 +18,7 @@ use crate::design::{
 };
 use crate::layer::{ROOT, dropdown_layer};
 use crate::theme::{CLIP_TINT_PERCENT, Theme};
+use crate::widgets::floating::Floating;
 
 /// Zoomfaktor eines Klicks auf Zoom ein, Zoom aus teilt durch denselben Wert.
 pub const ZOOM_STEP: f64 = 1.25;
@@ -368,7 +368,7 @@ impl Render for Toolstrip {
                     .hover(|s| s.bg(Hsla::from(t.control)))
             };
             let tip: SharedString = format!("{} (Taste {})", mode.hint(), i + 1).into();
-            base.tooltip(move |_, cx| cx.new(|_| ModeTip(tip.clone(), t)).into())
+            base.hint(move || ModeTip(tip.clone(), t))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(event) = this.state.select_edit_mode(mode) {
                         cx.emit(event);

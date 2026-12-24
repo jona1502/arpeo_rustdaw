@@ -1602,13 +1602,18 @@ impl BridgeCore {
     /// `Self::position_event`), Playhead bei Änderung und die Pegel jeder Spur und des Masters
     /// aus der Engine (siehe [`meter_events`]).
     pub fn poll(&mut self, sink: &mut dyn FnMut(Event)) {
+        self.poll_at(std::time::Instant::now(), sink);
+    }
+
+    /// Wie [`BridgeCore::poll`], mit der Zeit `now` für den Abstand der Positionsmeldungen.
+    fn poll_at(&mut self, now: std::time::Instant, sink: &mut dyn FnMut(Event)) {
         self.deliver_plans();
         self.report_saturation();
         self.observe_master_take(self.position.motion());
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
-        if let Some(event) = self.position_event(std::time::Instant::now()) {
+        if let Some(event) = self.position_event(now) {
             sink(event);
         }
         let head = self.playhead.load(Ordering::Relaxed);
@@ -2383,8 +2388,13 @@ mod tests {
     }
 
     fn events(core: &mut BridgeCore) -> Vec<Event> {
+        events_at(core, std::time::Instant::now())
+    }
+
+    /// Die Ereignisse zur Zeit `now`, unabhängig davon, wie schnell der Test läuft.
+    fn events_at(core: &mut BridgeCore, now: std::time::Instant) -> Vec<Event> {
         let mut got = Vec::new();
-        core.poll(&mut |e| got.push(e));
+        core.poll_at(now, &mut |e| got.push(e));
         got
     }
 
@@ -4139,16 +4149,15 @@ mod tests {
         let (mut core, mut engine) = core_with_plan(rustdaw_engine::Plan::new(1, SR as u32));
         core.send(Command::Play);
         let mut buf = vec![0.0f32; 2 * 2_500];
+        let start = std::time::Instant::now();
+        let mut at = |after| positions(&events_at(&mut core, start + after));
         engine.render(&mut buf);
-        assert_eq!(positions(&events(&mut core)), vec![(100, 1)]);
+        assert_eq!(at(std::time::Duration::ZERO), vec![(100, 1)]);
         engine.render(&mut buf);
-        assert!(
-            positions(&events(&mut core)).is_empty(),
-            "höchstens alle {POSITION_INTERVAL:?}"
-        );
-        std::thread::sleep(POSITION_INTERVAL);
-        assert_eq!(positions(&events(&mut core)), vec![(200, 1)]);
-        assert!(positions(&events(&mut core)).is_empty(), "keine Änderung");
+        let early = POSITION_INTERVAL - std::time::Duration::from_nanos(1);
+        assert!(at(early).is_empty(), "höchstens alle {POSITION_INTERVAL:?}");
+        assert_eq!(at(POSITION_INTERVAL), vec![(200, 1)]);
+        assert!(at(2 * POSITION_INTERVAL).is_empty(), "keine Änderung");
     }
 
     #[test]

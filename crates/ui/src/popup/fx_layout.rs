@@ -5,9 +5,8 @@
 //! Effekt bringt eigenen Code für sein Aussehen mit, nur eine Beschreibung.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::design::{DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL};
@@ -19,6 +18,7 @@ use crate::mixer::view::NameTip;
 use crate::theme::Theme;
 use crate::tune::LIVE;
 use crate::widgets::field_bg;
+use crate::widgets::floating::Floating;
 use crate::widgets::knob::KNOB_TEXT_H;
 use crate::widgets::segmented::segmented_sized;
 
@@ -292,19 +292,18 @@ pub fn view_switch(
             move |at, window, cx| set(at == 1, window, cx),
         ))
         .when(mark, |d| {
-            d.tooltip(move |_, cx| cx.new(|_| NameTip(tip.clone(), t)).into())
-                .child(
-                    div()
-                        .debug_selector(|| "effect-view-mark".into())
-                        .absolute()
-                        .top(px(-3.0))
-                        .right(px(-3.0))
-                        .size(px(9.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(Hsla::from(t.panel))
-                        .bg(Hsla::from(t.accent)),
-                )
+            d.hint(move || NameTip(tip.clone(), t)).child(
+                div()
+                    .debug_selector(|| "effect-view-mark".into())
+                    .absolute()
+                    .top(px(-3.0))
+                    .right(px(-3.0))
+                    .size(px(9.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(Hsla::from(t.panel))
+                    .bg(Hsla::from(t.accent)),
+            )
         })
         .into_any_element()
 }
@@ -324,7 +323,7 @@ pub fn live_switch(
         .flex_none()
         .items_center()
         .gap(px(6.0))
-        .tooltip(move |_, cx| cx.new(|_| NameTip(LIVE_TIP.into(), t)).into())
+        .hint(move || NameTip(LIVE_TIP.into(), t))
         .child(
             div()
                 .debug_selector(|| "tune-live".into())

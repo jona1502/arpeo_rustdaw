@@ -4,8 +4,8 @@
 //! Edits der Song Seite, Duplizieren und Löschen in deren Befehle. Der Master hat kein Menü.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
+    AnyElement, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use rustdaw_model::{Rgb, Track, TrackId};
@@ -25,6 +25,7 @@ use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::transport::TogglePlay;
+use crate::widgets::floating::Floating;
 
 const MENU_W: f32 = 160.0;
 const SWATCH_SIZE: f32 = 16.0;
@@ -262,7 +263,7 @@ impl FullMixerView {
                 base.id(format!("full-mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
-                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
+                    .hint(move || NameTip(full.clone(), theme))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {

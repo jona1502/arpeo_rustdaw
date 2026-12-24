@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn factory_presets_use_real_knobs_within_their_range() {
-        for effect in ["Comp", "EQ", "Pre 73", "Vintage", "Tune"] {
+        for effect in ["Comp", "EQ", "Pre 73", "Vintage", "Tune", "Soft Clip"] {
             let kind = FxKind::from_name(effect).unwrap();
             let presets = factory(kind);
             assert!(presets.len() >= 3, "{effect}");

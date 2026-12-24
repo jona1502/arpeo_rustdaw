@@ -71,6 +71,8 @@ pub mod refresher;
 pub mod rider;
 /// Raumhall durch Faltung mit berechneten Raeumen.
 pub mod room;
+/// Spitzen weich abfangen, mit fester Decke bei 0 dBFS.
+pub mod soft_clip;
 /// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
 pub mod stereo_maker;
 /// Klang einer Bandmaschine.
@@ -343,6 +345,7 @@ kinds! {
     Pedal = "Pedal" in pedal,
     Refresher = "Frische" in refresher,
     Breath = "Atem" in breath,
+    SoftClip = "Soft Clip" in soft_clip,
 }
 
 impl RackKind {
@@ -482,7 +485,8 @@ mod tests {
             | RackKind::Rider
             | RackKind::Multiband
             | RackKind::LevelLift
-            | RackKind::Maximizer => Some(0.9),
+            | RackKind::Maximizer
+            | RackKind::SoftClip => Some(0.9),
             _ => None,
         };
         for &kind in RackKind::ALL {
