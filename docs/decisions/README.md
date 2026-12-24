@@ -63,6 +63,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0059 | VST3 Plugins | [0059-vst3.md](0059-vst3.md) |
 | 0060 | Regler der Tastatur | [0060-regler-der-tastatur.md](0060-regler-der-tastatur.md) |
 | 0061 | Presets der Plugins | [0061-presets-der-plugins.md](0061-presets-der-plugins.md) |
+| 0062 | LV2 Fenster aus GTK | [0062-lv2-fenster-aus-gtk.md](0062-lv2-fenster-aus-gtk.md) |
 
 ## Vorlage
 
