@@ -2,6 +2,7 @@
 
 use crate::biquad::{FilterKind, StereoBiquad};
 use crate::effect::Effect;
+use crate::smooth::{Ramp, ramp_len};
 
 /// Anzahl der Baender.
 pub const NUM_BANDS: usize = 5;
@@ -22,6 +23,9 @@ const KINDS: [FilterKind; NUM_BANDS] = [
     FilterKind::HighShelf,
 ];
 
+/// Dauer der Blende beim Schalten eines Bandes in Sekunden.
+const SWITCH_SECS: f32 = 0.01;
+
 const DEFAULT_FREQS: [f32; NUM_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
 /// Parameter eines Bandes.
@@ -40,7 +44,8 @@ impl BandParams {
 
 struct Band {
     params: BandParams,
-    enabled: bool,
+    /// Anteil des Bandes, 0 ist aus.
+    on: Ramp,
     filter: StereoBiquad,
 }
 
@@ -50,6 +55,8 @@ struct Band {
 /// klingt dann neutral.
 pub struct ParametricEq {
     bands: [Band; NUM_BANDS],
+    /// Vor dem ersten Block schalten die Baender ohne Blende.
+    primed: bool,
 }
 
 impl ParametricEq {
@@ -67,11 +74,14 @@ impl ParametricEq {
             let kind = KINDS.get(i).copied().unwrap_or(FilterKind::Peak);
             Band {
                 params,
-                enabled: true,
+                on: Ramp::new(1.0, ramp_len(SWITCH_SECS, sr)),
                 filter: StereoBiquad::new(sr, kind, params.freq, params.q, params.gain_db),
             }
         });
-        Self { bands }
+        Self {
+            bands,
+            primed: false,
+        }
     }
 
     /// Setzt ein Band. Ein ungueltiger Index wird ignoriert, ungueltige
@@ -92,22 +102,26 @@ impl ParametricEq {
     /// der Filter mit leerem Speicher.
     pub fn set_enabled(&mut self, index: usize, on: bool) {
         if let Some(b) = self.bands.get_mut(index) {
-            if on && !b.enabled {
+            if on && b.on.is_settled() && b.on.get() <= 0.0 {
                 b.filter.reset();
             }
-            b.enabled = on;
+            b.on.set_target(if on { 1.0 } else { 0.0 });
+            if !self.primed {
+                b.on.snap();
+            }
         }
     }
 
     /// Ob das Band aktiv ist. Ungueltiger Index ergibt false.
     pub fn enabled(&self, index: usize) -> bool {
-        self.bands.get(index).is_some_and(|b| b.enabled)
+        self.bands.get(index).is_some_and(|b| b.on.target() > 0.5)
     }
 
     /// Springt ohne Glaettung auf alle Zielparameter.
     pub fn snap(&mut self) {
         for b in &mut self.bands {
             b.filter.snap();
+            b.on.snap();
         }
     }
 }
@@ -116,19 +130,39 @@ impl Effect for ParametricEq {
     fn reset(&mut self) {
         for b in &mut self.bands {
             b.filter.reset();
+            b.on.snap();
         }
+        self.primed = false;
     }
 
     fn set_sample_rate(&mut self, sr: f32) {
         for b in &mut self.bands {
             b.filter.set_sample_rate(sr);
+            let on = b.on.target();
+            b.on = Ramp::new(on, ramp_len(SWITCH_SECS, sr));
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
         for b in &mut self.bands {
-            if b.enabled {
-                b.filter.process(left, right);
+            let mut done = 0;
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                if b.on.is_settled() {
+                    break;
+                }
+                let (dry_l, dry_r) = (*l, *r);
+                b.filter
+                    .process(std::slice::from_mut(l), std::slice::from_mut(r));
+                let g = b.on.tick();
+                *l = dry_l + (*l - dry_l) * g;
+                *r = dry_r + (*r - dry_r) * g;
+                done += 1;
+            }
+            if b.on.get() > 0.0
+                && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
+            {
+                b.filter.process(l, r);
             }
         }
     }
