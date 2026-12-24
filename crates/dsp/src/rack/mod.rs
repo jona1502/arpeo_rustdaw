@@ -3,6 +3,17 @@
 //! Die Engine baut sie ausserhalb des Audio Threads, `app` leitet die Automation aus der Tabelle
 //! ab und die Oberflaeche ihre Regler. Ein neuer Effekt braucht nur seine Datei und einen
 //! Eintrag in der Liste der Arten.
+//!
+//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit `Param::latency`:
+//!
+//! * `latency_samples` meldet den neuen Wert direkt nach `set_param`, nie mehr als
+//!   `max_latency_samples`. `process` und `reset` aendern ihn nicht.
+//! * Wird die Latenz kleiner, stimmt der Ausgang ab dem naechsten Sample.
+//! * Wird sie groesser, stimmt er spaetestens, wenn so viele Samples gelaufen sind, wie dazukamen.
+//! * Der Ausgang darf beim Umschalten springen: die Engine blendet den Effekt vorher aus und
+//!   danach wieder ein.
+//!
+//! Einen solchen Regler hat ein Effekt hoechstens einmal, und er laesst sich nicht automatisieren.
 
 use crate::effect::Effect;
 
@@ -114,6 +125,8 @@ pub struct Param {
     pub default: f32,
     pub map: Map,
     pub unit: Unit,
+    /// Ob der Regler die Latenz des Effekts aendert, siehe Moduldoku.
+    pub latency: bool,
 }
 
 impl Param {
@@ -127,6 +140,7 @@ impl Param {
             default,
             map: Map::Linear,
             unit,
+            latency: false,
         }
     }
 
@@ -162,6 +176,15 @@ impl Param {
         Self {
             map: Map::Choice(labels),
             ..Self::linear(name, (0.0, max), default as f32, Unit::None)
+        }
+    }
+
+    /// Derselbe Regler, er aendert aber die Latenz des Effekts.
+    #[must_use]
+    pub const fn with_latency(self) -> Self {
+        Self {
+            latency: true,
+            ..self
         }
     }
 
@@ -218,9 +241,15 @@ pub trait RackEffect: Effect + Send {
     /// ein fremder Index oder ein nicht endlicher Wert aendert nichts. Stetige Werte gleiten.
     fn set_param(&mut self, index: usize, value: f32);
 
-    /// Verzoegerung in Samples. Fest nach dem Bau, unabhaengig von den Reglern.
+    /// Verzoegerung in Samples. Aendert sich nur mit einem Regler mit [`Param::latency`].
     fn latency_samples(&self) -> usize {
         0
+    }
+
+    /// Groesste Verzoegerung in jeder Stellung der Regler, fest nach dem Bau. Danach bemisst die
+    /// Engine den Puffer fuer das Trockensignal.
+    fn max_latency_samples(&self) -> usize {
+        self.latency_samples()
     }
 
     /// Laengste Stille in ms, nach der noch etwas herauskommen kann.
@@ -358,6 +387,65 @@ mod tests {
                 self.0 = PARAMS[0].accept(value).unwrap_or(self.0);
             }
         }
+    }
+
+    const SWITCH: [Param; 2] = [
+        Param::linear("Pegel", (0.0, 2.0), 1.0, Unit::None),
+        Param::choice("Live", &["Aus", "An"], 0).with_latency(),
+    ];
+
+    /// Reine Verzoegerung um 100 Samples, mit "Live" ohne.
+    struct Switched {
+        gain: f32,
+        live: bool,
+        line: [(f32, f32); 100],
+        at: usize,
+    }
+
+    impl Effect for Switched {
+        fn reset(&mut self) {
+            self.line = [(0.0, 0.0); 100];
+        }
+        fn set_sample_rate(&mut self, _: f32) {}
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            for (l, r) in left.iter_mut().zip(right) {
+                let now = [*l, *r].map(|v| crate::sanitize::sanitize(v * self.gain));
+                let old = std::mem::replace(&mut self.line[self.at], now.into());
+                (*l, *r) = if self.live { now.into() } else { old };
+                self.at = (self.at + 1) % 100;
+            }
+        }
+    }
+
+    impl RackEffect for Switched {
+        fn params(&self) -> &'static [Param] {
+            &SWITCH
+        }
+        fn set_param(&mut self, index: usize, value: f32) {
+            match (index, SWITCH.get(index).and_then(|p| p.accept(value))) {
+                (0, Some(v)) => self.gain = v,
+                (1, Some(v)) => self.live = v >= 0.5,
+                _ => {}
+            }
+        }
+        fn latency_samples(&self) -> usize {
+            if self.live { 0 } else { 100 }
+        }
+        fn max_latency_samples(&self) -> usize {
+            100
+        }
+    }
+
+    #[test]
+    fn a_latency_that_follows_its_marked_param_passes_the_checks() {
+        checks::check(|_| {
+            Box::new(Switched {
+                gain: 1.0,
+                live: false,
+                line: [(0.0, 0.0); 100],
+                at: 0,
+            })
+        });
     }
 
     #[test]

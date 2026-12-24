@@ -106,7 +106,7 @@ use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
-use crate::monitor::{MonitorMask, mask_tracks};
+use crate::monitor::{MonitorMask, mask_has, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
     LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_CABLES, PLAN_MAX_LANES, Plan,
@@ -300,6 +300,10 @@ pub(crate) struct PlanMixer {
     old_plan: bool,
     /// Ob Plan oder Ketten sich geaendert haben und [`PlanMixer::update_latency`] neu rechnen muss.
     latency_dirty: bool,
+    /// Ob eine Kette auf das Umschalten einer Latenz warten kann.
+    switching: bool,
+    /// Spuren, die in diesem Stueck den Eingang mithoeren.
+    monitored: MonitorMask,
 }
 
 /// Linearer Verlauf der Fader Faktoren ueber ein Stueck.
@@ -363,6 +367,8 @@ impl PlanMixer {
             comp: Compensation::new(ramp),
             old_plan: false,
             latency_dirty: true,
+            switching: false,
+            monitored: MonitorMask::default(),
             faders_was: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
             send_ramps_was: vec![
@@ -672,6 +678,22 @@ impl PlanMixer {
     pub(crate) fn invalidate_lanes(&mut self) {
         self.lane_last.fill(f32::NAN);
         self.latency_dirty = true;
+        self.switching = true;
+    }
+
+    /// Schaltet Latenzen um, deren Platz dafuer bereit ist, siehe `InsertChain::commit_switch`.
+    pub(crate) fn commit_switches(&mut self) -> bool {
+        if !self.switching {
+            return false;
+        }
+        let (mut done, mut waiting) = (false, false);
+        for chain in &mut self.chains {
+            done |= chain.commit_switch();
+            waiting |= chain.is_switching();
+        }
+        self.switching = waiting;
+        self.latency_dirty |= done;
+        done
     }
 
     /// Rechnet den Latenzausgleich neu, wenn sich Plan oder Ketten geaendert haben. Liefert den
@@ -1164,6 +1186,7 @@ impl PlanMixer {
     /// Mischt den Eingang des Monitorings in den Bus jeder Spur, deren Bit in `mask` steht
     /// (ADR 0027). Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
     pub(crate) fn add_input(&mut self, mask: MonitorMask, in_l: &[f32], in_r: &[f32]) {
+        self.monitored = mask;
         let n = in_l.len().min(in_r.len());
         for track in mask_tracks(mask) {
             if let Some((bl, br)) = self.bus(track, n) {
@@ -1233,17 +1256,23 @@ impl PlanMixer {
             content_was: _,
             sweep_was: _,
             gates_was: _,
+            switching: _,
+            monitored,
         } = self;
+        let monitored = std::mem::take(monitored);
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
         // Latenzausgleich: ohne latente Effekte bleibt `delays` falsch und alles wie vorher.
-        let delays = comp.begin(*span, n, |i, k| {
-            send_to
-                .get(i * MAX_SENDS + k)
-                .copied()
-                .flatten()
-                .map(|(_, pre)| pre)
-        });
+        let pre = |i: usize, k: usize| {
+            let route = send_to.get(i * MAX_SENDS + k).copied().flatten();
+            route.map(|(_, pre)| pre)
+        };
+        // Wer sich mit einem umgeschalteten Effekt hoert, wartet nicht auf die anderen Spuren.
+        let live = |i: usize| {
+            let chain = route.get(i).copied().flatten().and_then(|c| chains.get(c));
+            mask_has(&monitored, i) && chain.is_some_and(InsertChain::is_live)
+        };
+        let delays = comp.begin(*span, n, pre, live);
         if delays {
             if let (Some(l), Some(r)) = (out_l.get_mut(..n), out_r.get_mut(..n)) {
                 comp.delay_direct(l, r);
@@ -1968,7 +1997,10 @@ fn push_param(
     (slot, param, kind): (u8, u8, InsertKind),
     value: f32,
 ) {
-    if *last == value || chain.kind(usize::from(slot)) != Some(kind) {
+    if *last == value
+        || chain.kind(usize::from(slot)) != Some(kind)
+        || chain.switches_latency(usize::from(slot), param)
+    {
         return;
     }
     if chain.set_param(usize::from(slot), param, value) {

@@ -361,6 +361,12 @@ impl Playback {
         }
     }
 
+    /// Schaltet wartende Latenzen um, siehe `PlanMixer::commit_switches`. Nicht waehrend einer
+    /// Ueberblendung: deren alter Plan haengt an der Rechnung des Ausgleichs von davor.
+    pub(crate) fn commit_switches(&mut self) -> bool {
+        self.fade_left == 0 && self.mixer.commit_switches()
+    }
+
     /// Insert Kette der Plan Spuren mit der Nummer `chain` (siehe `plan_mix`).
     pub(crate) fn chain(&self, chain: usize) -> Option<&crate::insert::InsertChain> {
         self.mixer.chain(chain)
