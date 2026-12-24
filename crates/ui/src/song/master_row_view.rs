@@ -23,8 +23,10 @@ use crate::design::{
     TRACK_NAME_GAP, TRACK_SWATCH,
 };
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
-use crate::pages::song::SongPage;
+use crate::pages::song::{SongEvent, SongPage};
+use crate::shell::midi_learn::midi_click;
 use crate::song::master_row::{
     MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_detail, menu_items, menu_label,
 };
@@ -213,7 +215,7 @@ fn slider(state: &MasterState, width: f32, t: &Theme, cx: &mut Context<SongPage>
     };
     let bounds = state.bounds.clone();
     let page = cx.entity();
-    div()
+    let slider = div()
         .id("master-volume")
         .relative()
         .flex_none()
@@ -279,7 +281,15 @@ fn slider(state: &MasterState, width: f32, t: &Theme, cx: &mut Context<SongPage>
             )
             .absolute()
             .size_full(),
-        )
+        );
+    midi_click(
+        slider,
+        ControlTarget::MasterVolume,
+        cx,
+        |_, target, at, cx| {
+            cx.emit(SongEvent::MidiMenu { target, at });
+        },
+    )
 }
 
 /// Ein belegter Master Platz: Linksklick öffnet das Effektfenster, Rechtsklick das Menü.
