@@ -197,6 +197,11 @@ impl Halfband {
         self.odd.push(odd);
         0.5 * (dot(&self.taps, self.even.window()) + delayed)
     }
+
+    /// Der Eingang von [`Halfband::up`], passend zum Ausgang von [`Halfband::down`] verzoegert.
+    pub(crate) fn dry(&self) -> f32 {
+        self.up.ago(self.taps.len() - 1)
+    }
 }
 
 /// Eine Spielart: Filter vor und zwischen den Stufen, Bereich des Gains und Kennlinie.
@@ -722,6 +727,7 @@ pub(crate) mod tests {
                 let y = h.down(pair);
                 if i > 200 {
                     assert!((y - input[i - h.latency()]).abs() < 2e-3, "{freq}");
+                    assert_eq!(h.dry(), input[i - h.latency()]);
                 }
             }
         }
