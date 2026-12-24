@@ -10,6 +10,8 @@
 //! * `org.rustdaw.test.synth`: Instrument ohne Eingang, siehe [`Synth`]. Mit Noten, Zustand,
 //!   Fenster, Zeitgeber und einer Latenz, die sich zur Laufzeit ändert.
 //!
+//! Der Gain hat Presets ([`Presets`]).
+//!
 //! Kein Teil der DAW, nur ein Beispiel Ziel von Cargo, damit `cargo test` es mitbaut.
 
 use std::ffi::CStr;
@@ -32,6 +34,16 @@ use clack_extensions::params::{
     ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
     PluginMainThreadParams, PluginParams,
 };
+use clack_extensions::preset_discovery::factory::{
+    PresetDiscoveryFactoryImpl, PresetDiscoveryFactoryWrapper,
+};
+use clack_extensions::preset_discovery::indexer::IndexerInfo;
+use clack_extensions::preset_discovery::metadata_receiver::MetadataReceiver;
+use clack_extensions::preset_discovery::preset_data::{FileType, Flags, Location, LocationInfo};
+use clack_extensions::preset_discovery::provider::{
+    ProviderDescriptor, ProviderImpl, ProviderInstance,
+};
+use clack_extensions::preset_discovery::{PluginPresetLoad, PluginPresetLoadImpl};
 use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_extensions::timer::{HostTimer, PluginTimer, PluginTimerImpl, TimerId};
 use clack_plugin::entry::prelude::*;
@@ -40,7 +52,7 @@ use clack_plugin::events::event_types::{
 };
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
-use clack_plugin::utils::Cookie;
+use clack_plugin::utils::{Cookie, UniversalPluginId};
 
 /// Gemeldete Latenz in Frames.
 const LATENCY: u32 = 64;
@@ -115,6 +127,7 @@ impl Plugin for Gain {
         builder
             .register::<PluginAudioPorts>()
             .register::<PluginParams>()
+            .register::<PluginPresetLoad>()
             .register::<PluginLatency>();
     }
 }
@@ -242,6 +255,92 @@ impl PluginAudioProcessorParams for GainProcessor<'_> {
 impl PluginLatencyImpl for GainMainThread<'_> {
     fn get(&self) -> u32 {
         LATENCY
+    }
+}
+
+/// Der Schlüssel ist der Gain, eine Datei enthält ihn als Text.
+impl PluginPresetLoadImpl for GainMainThread<'_> {
+    fn load_from_location(
+        &self,
+        location: Location,
+        load_key: Option<&CStr>,
+    ) -> Result<(), PluginError> {
+        let text = match location {
+            Location::Plugin => load_key.and_then(|k| k.to_str().ok()).map(str::to_owned),
+            Location::File { path } => path
+                .to_str()
+                .ok()
+                .and_then(|path| std::fs::read_to_string(path).ok()),
+        };
+        let gain = text.and_then(|t| t.trim().parse().ok());
+        self.shared
+            .set(GAIN, gain.ok_or(PluginError::Message("kein Preset"))?);
+        Ok(())
+    }
+}
+
+/// Nennt die Presets: zwei im Plugin selbst, davon eines für ein anderes Plugin, und Dateien mit
+/// der Endung `gain` im Ordner `clap presets` neben dieser Bibliothek.
+pub struct Presets;
+
+impl ProviderImpl<'_> for Presets {
+    fn get_metadata(
+        &mut self,
+        location: Location,
+        receiver: &mut MetadataReceiver,
+    ) -> Result<(), PluginError> {
+        let gain = UniversalPluginId::clap(c"org.rustdaw.test.gain");
+        if location == Location::Plugin {
+            receiver
+                .begin_preset(Some(c"Halb"), Some(c"0.5"))?
+                .add_plugin_id(gain);
+            receiver
+                .begin_preset(Some(c"Fremd"), Some(c"0.1"))?
+                .add_plugin_id(UniversalPluginId::clap(c"org.rustdaw.test.synth"));
+        } else {
+            // Ohne Namen gilt der Name der Datei.
+            receiver.begin_preset(None, None)?.add_plugin_id(gain);
+        }
+        Ok(())
+    }
+}
+
+pub struct PresetFactory {
+    provider: ProviderDescriptor,
+    dir: Option<std::ffi::CString>,
+}
+
+impl PresetDiscoveryFactoryImpl for PresetFactory {
+    fn provider_count(&self) -> u32 {
+        1
+    }
+
+    fn provider_descriptor(&self, index: u32) -> Option<&ProviderDescriptor> {
+        (index == 0).then_some(&self.provider)
+    }
+
+    fn create_provider<'a>(
+        &'a self,
+        indexer: IndexerInfo<'a>,
+        _provider_id: &CStr,
+    ) -> Option<ProviderInstance<'a>> {
+        let create = |mut indexer: clack_extensions::preset_discovery::indexer::Indexer<'a>| {
+            indexer.declare_filetype(FileType {
+                name: c"Gain",
+                description: None,
+                file_extension: Some(c"gain"),
+            })?;
+            let dir = self.dir.as_deref().map(|path| Location::File { path });
+            for location in [Some(Location::Plugin), dir].into_iter().flatten() {
+                indexer.declare_location(LocationInfo {
+                    name: c"Test",
+                    flags: Flags::IS_FACTORY_CONTENT,
+                    location,
+                })?;
+            }
+            Ok(Presets)
+        };
+        Some(ProviderInstance::new(indexer, &self.provider, create))
     }
 }
 
@@ -614,11 +713,20 @@ impl PluginGuiImpl for SynthMain<'_> {
 
 pub struct TestEntry {
     factory: PluginFactoryWrapper<TestFactory>,
+    presets: PresetDiscoveryFactoryWrapper<PresetFactory>,
 }
 
 impl Entry for TestEntry {
-    fn new(_bundle_path: Option<&CStr>) -> Result<Self, EntryLoadError> {
+    fn new(bundle_path: Option<&CStr>) -> Result<Self, EntryLoadError> {
+        let dir = bundle_path.and_then(|p| {
+            let dir = std::path::Path::new(p.to_str().ok()?).with_file_name("clap presets");
+            std::ffi::CString::new(dir.to_str()?).ok()
+        });
         Ok(Self {
+            presets: PresetDiscoveryFactoryWrapper::new(PresetFactory {
+                provider: ProviderDescriptor::new("org.rustdaw.test.presets", "Test Presets"),
+                dir,
+            }),
             factory: PluginFactoryWrapper::new(TestFactory {
                 gain: descriptor("org.rustdaw.test.gain", "Test Gain"),
                 mono: descriptor("org.rustdaw.test.mono", "Test Mono"),
@@ -629,7 +737,9 @@ impl Entry for TestEntry {
     }
 
     fn declare_factories<'a>(&'a self, builder: &mut EntryFactories<'a>) {
-        builder.register_factory(&self.factory);
+        builder
+            .register_factory(&self.factory)
+            .register_factory(&self.presets);
     }
 }
 
