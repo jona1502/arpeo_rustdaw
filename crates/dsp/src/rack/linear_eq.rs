@@ -98,8 +98,8 @@ const BIG: usize = SMALL + 2;
 const STEPS: usize = BIG + PARTS[1];
 /// Kleinste Partitionen je Rechenschritt.
 const SMALL_PER_STEP: usize = PARTS[0].div_ceil(2);
-/// Nach dem Start gibt es einen Rechenschritt je Achtel einer Partition, sonst je Partition.
-const HURRY: usize = 8;
+/// Nach dem Start gibt es einen Rechenschritt je Sechzehntel einer Partition, sonst je Partition.
+const HURRY: usize = 16;
 /// Partitionen, ueber die ein Wechsel blendet.
 const FADE_STEPS: usize = 32;
 const CUT_GLIDE_SECS: f32 = 0.02;
@@ -518,8 +518,12 @@ impl Effect for LinearEq {
             if self.count == 0 {
                 self.begin();
             }
-            if self.count == 0 || (self.first && self.count.is_multiple_of(self.block / HURRY)) {
+            if self.count == 0 {
                 self.work();
+            } else if self.first && self.count.is_multiple_of((self.block / HURRY).max(1)) {
+                for _ in 0..(HURRY / self.block).max(1) {
+                    self.work();
+                }
             }
             let (out, full) = self.conv.tick(self.cut.tick(input));
             self.count += 1;
