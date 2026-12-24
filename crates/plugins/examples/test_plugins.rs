@@ -280,7 +280,7 @@ impl PluginPresetLoadImpl for GainMainThread<'_> {
 }
 
 /// Nennt die Presets: zwei im Plugin selbst, davon eines für ein anderes Plugin, und Dateien mit
-/// der Endung `gain` im Ordner `clap presets` neben dieser Bibliothek.
+/// der Endung `test.gain` im Ordner `clap presets` neben dieser Bibliothek.
 pub struct Presets;
 
 impl ProviderImpl<'_> for Presets {
@@ -328,7 +328,7 @@ impl PresetDiscoveryFactoryImpl for PresetFactory {
             indexer.declare_filetype(FileType {
                 name: c"Gain",
                 description: None,
-                file_extension: Some(c"gain"),
+                file_extension: Some(c"test.gain"),
             })?;
             let dir = self.dir.as_deref().map(|path| Location::File { path });
             for location in [Some(Location::Plugin), dir].into_iter().flatten() {

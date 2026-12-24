@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rustdaw_plugins::client::{
-    HostConfig, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
+    HostConfig, HostError, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
 };
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 use rustdaw_plugins::{PluginFormat, PluginKind};
@@ -194,13 +194,23 @@ fn preset_files_load_the_state_of_the_plugin() {
         file.extend((state.len() as i64).to_le_bytes());
         std::fs::write(dir.join(name), file).unwrap();
     };
-    write("Viertel.vstpreset", VST3_GAIN, 0.125);
+    write("Viertel.VSTPreset", VST3_GAIN, 0.125);
     write("Fremd.vstpreset", VST3_SYNTH, 0.5);
+    let mut refused = std::fs::read(dir.join("Viertel.VSTPreset")).unwrap();
+    // Der Zustand ist jetzt nur noch acht Bytes lang.
+    let size = refused.len() - 8;
+    refused[size..].copy_from_slice(&8i64.to_le_bytes());
+    std::fs::write(dir.join("Abgelehnt.vstpreset"), refused).unwrap();
     std::fs::write(dir.join("Kaputt.vstpreset"), "VST3").unwrap();
 
     let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
-    assert_eq!(control.presets().unwrap(), ["Leise", "Laut", "Viertel"]);
-    control.load_preset(2).unwrap();
+    let names = ["Leise", "Laut", "Abgelehnt", "Viertel"];
+    assert_eq!(control.presets().unwrap(), names);
+    // Den Zustand nimmt das Plugin nicht, es bleibt, wie es war.
+    assert!(matches!(control.load_preset(2), Err(HostError::Failed(_))));
+    assert_eq!(param(&mut control, GAIN_ID), 0.5);
+    assert!(!control.status().unwrap().changed);
+    control.load_preset(3).unwrap();
     assert!(control.status().unwrap().changed);
     assert_eq!(param(&mut control, GAIN_ID), 0.125);
     assert_eq!(block(&mut audio, 0.5, 0.0).0, vec![0.125; 64]);

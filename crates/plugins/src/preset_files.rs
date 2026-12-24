@@ -117,6 +117,32 @@ mod tests {
         out
     }
 
+    fn dir(name: &str) -> PathBuf {
+        let name = format!("arpeo-presets-{}-{name}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(dir.join("tief")).unwrap();
+        for file in ["b.x", "tief/a.x", "tief/c.y"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_search_ends_in_time_and_takes_named_files_as_they_are() {
+        let dir = dir("suche");
+        let wanted = |p: &Path| p.extension().is_some_and(|e| e == "x");
+        let roots = [dir.join("tief/c.y"), dir.clone(), dir.join("fehlt")];
+        let late = Instant::now() + SEARCH_TIME;
+        let found = files(&roots, late, wanted);
+        let want = ["b.x", "tief/a.x", "tief/c.y"].map(|f| dir.join(f));
+        assert_eq!(
+            found, want,
+            "eine genannte Datei gilt auch ohne passende Endung"
+        );
+        assert!(files(&roots, Instant::now(), wanted).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     const ID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
     #[test]

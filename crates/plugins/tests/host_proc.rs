@@ -284,15 +284,19 @@ fn soak_ten_instances() {
 fn presets_come_from_the_plugin_and_from_files() {
     let dir = test_plugins().with_file_name("clap presets");
     std::fs::create_dir_all(dir.join("Bank")).unwrap();
-    std::fs::write(dir.join("Bank/Laut.gain"), "3").unwrap();
-    std::fs::write(dir.join("Bank/kaputt.gain"), "nichts").unwrap();
+    std::fs::write(dir.join("Bank/Laut.test.gain"), "3").unwrap();
+    std::fs::write(dir.join("Bank/kaputt.Test.gain"), "nichts").unwrap();
     std::fs::write(dir.join("Lies mich.txt"), "2").unwrap();
     // Eine Schleife aus Links endet.
     let _ = std::os::unix::fs::symlink(&dir, dir.join("Bank/Schleife"));
 
     let (mut control, mut audio) = start(GAIN_ID, 64);
     assert!(control.load_preset(0).is_err(), "noch nicht gelesen");
-    assert_eq!(control.presets().unwrap(), ["Halb", "kaputt", "Laut"]);
+    assert_eq!(
+        control.presets().unwrap(),
+        ["Halb", "kaputt", "Laut"],
+        "ohne Endung"
+    );
     let input = ramp(64);
     for (index, gain) in [(0, 0.5), (2, 3.0)] {
         control.load_preset(index).unwrap();
