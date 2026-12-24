@@ -738,6 +738,12 @@ struct Mix {
     intro_wait: usize,
     /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
     intro_from: usize,
+    /// Anteil des Eingangs, den ein latenter Effekt nach dem Start bekommt.
+    feed: Ramp,
+    /// Derselbe Anteil am Ausgang des verzoegerten Wegs, den Rest fuellt das Trockensignal.
+    fed: Ramp,
+    /// Frames, bis `fed` steigt.
+    fed_wait: usize,
     /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
     duck: Ramp,
 }
@@ -754,8 +760,24 @@ impl Mix {
             intro: Ramp::new(1.0, fade),
             intro_wait: 0,
             intro_from: 0,
+            feed: Ramp::new(1.0, fade),
+            fed: Ramp::new(1.0, fade),
+            fed_wait: 0,
             duck: Ramp::new(1.0, fade),
         }
+    }
+
+    /// Fuehrt den Eingang eines latenten Effekts weich ein. Ein harter Anfang kaeme aus seinen
+    /// Leitungen erst wieder heraus, wenn er schon zu hoeren ist. Ist er nicht `alone`, fuellt ein
+    /// Vorgaenger die Luecke.
+    fn feed_in(&mut self, latency: usize, alone: bool) {
+        for ramp in [&mut self.feed, &mut self.fed] {
+            ramp.set_target(0.0);
+            ramp.snap();
+        }
+        self.feed.set_target(1.0);
+        self.fed_wait = latency;
+        self.alone = alone;
     }
 
     /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
@@ -771,7 +793,8 @@ impl Mix {
 
     /// Ob das Signal an seiner Stelle angekommen ist.
     fn arrived(&self) -> bool {
-        self.intro_wait == 0 && self.intro.is_settled()
+        let fed = self.fed_wait == 0 && self.fed.is_settled();
+        self.intro_wait == 0 && self.intro.is_settled() && fed
     }
 
     /// Ob das Signal auch ohne Latenz den Weg durch die Leitung braucht.
@@ -790,6 +813,7 @@ impl Mix {
         for (wait, ramp) in [
             (&mut self.wet_wait, &mut self.wet),
             (&mut self.intro_wait, &mut self.intro),
+            (&mut self.fed_wait, &mut self.fed),
         ] {
             if *wait > 0 {
                 *wait -= 1;
@@ -1132,6 +1156,9 @@ impl InsertChain {
         let fade = self.declick.len as usize;
         let working = s.leaving.as_mut().filter(|old| old.left == fade);
         if latency > 0 {
+            if self.primed {
+                s.mix.feed_in(latency, working.is_none());
+            }
             if let Some(old) = working {
                 old.wait = latency;
             } else if self.primed {
@@ -1241,6 +1268,7 @@ impl InsertChain {
                 if primed && latency > 0 {
                     // Erst so lange mitrechnen, wie der Effekt verzoegert, dann ueberblenden.
                     s.mix.wet_wait = latency;
+                    s.mix.feed_in(latency, true);
                 } else {
                     s.mix.wet.set_target(1.0);
                 }
@@ -1577,6 +1605,13 @@ fn run_mixed(
         if let Some(dry) = fx.dry_mut() {
             dry.process([dl, dr], mix.intro_from, [wl, wr], latency);
         }
+        if !mix.feed.is_settled() {
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                let feed = ease(mix.feed.tick());
+                *l *= feed;
+                *r *= feed;
+            }
+        }
         // Fertig im Bypass steht der Effekt still.
         if !mix.is_off() {
             run_fx(fx, place, l, r, cables, done);
@@ -1592,6 +1627,11 @@ fn run_mixed(
             let g = mix.wet.tick() * ease(mix.duck.tick());
             let h = ease(mix.intro.tick());
             *gain = g * h;
+            let missing = 1.0 - ease(mix.fed.tick());
+            if missing > 0.0 && mix.alone {
+                *l += wl * missing;
+                *r += wr * missing;
+            }
             *l = crossfade(dl, crossfade(wl, *l, g), h);
             *r = crossfade(dr, crossfade(wr, *r, g), h);
             mix.count();
