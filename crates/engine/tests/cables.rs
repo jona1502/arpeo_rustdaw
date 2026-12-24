@@ -177,7 +177,7 @@ fn a_built_in_compressor_takes_the_key_of_a_plan_track() {
             }];
         }
         let (mut e, mut tx) = start(p, &[]);
-        tx.send(Command::SetInsert {
+        tx.send(Command::SetInsertKind {
             target: InsertTarget::Plan(1),
             slot: 0,
             kind: Some(InsertKind::Compressor),

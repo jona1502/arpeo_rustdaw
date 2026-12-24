@@ -33,9 +33,9 @@ pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
     AudioRegion, ClipAudio, FadeShape, FrameSource, LANE_MASTER_MAX_DB, LANE_MAX_DB,
-    LANE_SILENT_DB, MAX_CLICK_FRAMES, MAX_COUNT_IN_SECONDS, MAX_SENDS, NoteEvent, PLAN_MAX_LANES,
-    ParamScale, Plan, PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack, RegionFade,
-    TempoSegment, TempoTable,
+    LANE_SILENT_DB, MAX_CLICK_FRAMES, MAX_COUNT_IN_SECONDS, MAX_SENDS, NoteEvent, PLAN_MAX_CABLES,
+    PLAN_MAX_LANES, PLUGIN_TAPS, ParamScale, Plan, PlanKey, PlanLane, PlanPoint, PlanSend, PlanTap,
+    PlanTarget, PlanTrack, RegionFade, TempoSegment, TempoTable,
 };
 pub use plan_mix::{OVERRIDE_RELEASE_MS, PLAN_MIX_TRACKS, PlanTrackValue};
 pub use playback::LANE_MIN_STEP_FRAMES;

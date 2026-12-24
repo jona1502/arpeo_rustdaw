@@ -208,6 +208,11 @@ impl Compensation {
                     arrive(&mut self.arrival, s.target);
                 }
             }
+            // Ein weiterer Ausgang eines Plugins kommt mit der Latenz der ganzen Kette an, er selbst
+            // hat keine Leitung.
+            for tap in plan.taps.iter().filter(|t| valid && t.track == i) {
+                arrive(&mut self.arrival, tap.target);
+            }
         }
         let mut saturated = false;
         let mut wanted = false;
