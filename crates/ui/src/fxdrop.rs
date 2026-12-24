@@ -81,16 +81,16 @@ pub fn slot_of(project: &Project, owner: FxOwner, slot: usize) -> Option<&Slot> 
 fn dropped(project: &Project, source: FxSource) -> Option<(InsertChoice, Slot)> {
     if let FxSource::Slot { owner, slot } = source {
         let from = slot_of(project, owner, slot)?;
-        if from.external().is_some() {
-            return Some((InsertChoice::Copy(owner, slot), from.clone()));
-        }
+        // Als Ganzes, samt Bypass. Einen unbekannten Namen kann niemand spielen.
+        let known = from.external().is_some() || effect_index(project, source).is_some();
+        return known.then(|| (InsertChoice::Copy(owner, slot), from.clone()));
     }
     let index = effect_index(project, source)?;
     Some((InsertChoice::Effect(index), choice(index)?.slot()))
 }
 
 /// Der Effekt hinter `source` als Index in [`crate::song::plugin_choice`], `None` bei leerem Platz
-/// und bei einem Platz mit Plugin (der wird als Ganzes kopiert).
+/// und bei einem Platz mit Plugin.
 pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
     match source {
         FxSource::Kind(i) => choice(i).map(|_| i),
@@ -468,7 +468,7 @@ mod tests {
             [MixerEvent::Insert {
                 track: b,
                 slot: 0,
-                choice: InsertChoice::Effect(1)
+                choice: InsertChoice::Copy(FxOwner::Track(a), 0)
             }]
         );
     }
@@ -489,7 +489,7 @@ mod tests {
                 MixerEvent::Insert {
                     track: b,
                     slot: 0,
-                    choice: InsertChoice::Effect(1)
+                    choice: InsertChoice::Copy(FxOwner::Track(a), 0)
                 },
                 MixerEvent::Insert {
                     track: a,
@@ -510,7 +510,7 @@ mod tests {
             [
                 MixerEvent::MasterInsert {
                     slot: 0,
-                    choice: InsertChoice::Effect(7)
+                    choice: InsertChoice::Copy(FxOwner::Track(a), 3)
                 },
                 MixerEvent::Insert {
                     track: a,
@@ -553,7 +553,7 @@ mod tests {
             [MixerEvent::Insert {
                 track: a,
                 slot: 1,
-                choice: InsertChoice::Effect(1)
+                choice: InsertChoice::Copy(FxOwner::Track(a), 0)
             }]
         );
     }
