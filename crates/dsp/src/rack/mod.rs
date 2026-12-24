@@ -16,6 +16,8 @@ pub mod amp;
 pub mod auto_filter;
 /// Bass durch Obertoene auf kleinen Lautsprechern hoerbar machen.
 pub mod bass_enhancer;
+/// Atemgeraeusche zwischen den Worten einer Stimme senken.
+pub mod breath;
 /// Hochpass, Gate, EQ und Kompressor in einem.
 pub mod channel_strip;
 /// Waerme und Uebersprechen eines Mischpults.
@@ -34,6 +36,8 @@ pub mod hum_remover;
 pub mod imager;
 /// Leises anheben und Lautes senken mit zwei Reglern.
 pub mod level_lift;
+/// Equalizer ohne Phasendrehung.
+pub mod linear_eq;
 /// Lautheit mit fester Obergrenze.
 pub mod maximizer;
 /// Kompressor mit vier Baendern.
@@ -42,14 +46,22 @@ pub mod multiband;
 pub mod noise_fader;
 /// Sanfter EQ, der im selben Bereich zugleich hebt und senkt.
 pub mod passive_eq;
+/// Verzerrer nach Art von Bodenpedalen.
+pub mod pedal;
 /// Tonhoehe und Formanten verschieben.
 pub mod pitch_shifter;
 /// Hallplatte.
 pub mod plate;
 /// Vorverstaerker mit drei EQ Baendern nach Art der Konsolen aus den Siebzigern.
 pub mod preamp73;
+/// Fuenf Baender mit Obertoenen und Breite auffrischen.
+pub mod refresher;
 /// Haelt eine Stimme auf gleichem Pegel.
 pub mod rider;
+/// Raumhall durch Faltung mit berechneten Raeumen.
+pub mod room;
+/// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
+pub mod stereo_maker;
 /// Klang einer Bandmaschine.
 pub mod tape;
 /// Echo mit Bandklang.
@@ -258,6 +270,12 @@ kinds! {
     AutoFilter = "Filter" in auto_filter,
     TapeEcho = "Bandecho" in tape_echo,
     Plate = "Plate" in plate,
+    LinearEq = "Lin EQ" in linear_eq,
+    Room = "Raum" in room,
+    StereoMaker = "Stereo M" in stereo_maker,
+    Pedal = "Pedal" in pedal,
+    Refresher = "Frische" in refresher,
+    Breath = "Atem" in breath,
 }
 
 impl RackKind {
