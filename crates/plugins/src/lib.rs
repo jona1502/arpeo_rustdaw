@@ -20,6 +20,7 @@ pub mod harden;
 pub mod host_callbacks;
 pub mod info;
 pub mod lv2;
+mod lv2_presets;
 mod lv2_ui;
 pub mod plugin_host;
 pub mod private_fs;

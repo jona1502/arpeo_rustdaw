@@ -6,7 +6,8 @@
 
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, TextOverflow, div, px, relative,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, TextOverflow, div,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::design::{FONT_CHIP, FONT_SMALL};
@@ -24,6 +25,8 @@ const ROW_H: f32 = 22.0;
 const LIST_H: f32 = 330.0;
 /// So viele Pixel Zug gehen über den ganzen Wertebereich.
 const DRAG_RANGE: f32 = 240.0;
+/// So viele Zeichen vom Namen eines Presets passen auf die Schaltfläche.
+const PRESET_LABEL: usize = 24;
 
 /// Ein laufender Zug an einem Parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,12 +118,13 @@ pub fn plugin_body(
     instance: u64,
     title: &str,
     view: Option<&PluginView>,
+    presets_open: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let t = *theme;
     let (text, bad) = status(view);
-    let button = |id: &str, label: &'static str| {
+    let button = |id: &str, label: SharedString| {
         div()
             .id(format!("effect-plugin-{id}-{}-{}", key.0, key.1))
             .flex()
@@ -142,9 +146,9 @@ pub fn plugin_body(
         let open = view.window_open;
         let title = title.to_owned();
         let label = if open {
-            "Fenster schließen"
+            "Fenster schließen".into()
         } else {
-            "Fenster öffnen"
+            "Fenster öffnen".into()
         };
         buttons = buttons.child(button("window", label).on_mouse_down(
             MouseButton::Left,
@@ -153,6 +157,22 @@ pub fn plugin_body(
             }),
         ));
     }
+    let presets = view.filter(|v| v.health == PluginHealth::Ready && !v.presets.is_empty());
+    if let Some(view) = presets {
+        let loaded = view.preset.and_then(|i| view.presets.get(i));
+        let label = loaded.map_or_else(|| "Presets".into(), |name| short(name).into());
+        buttons = buttons.child(
+            button("presets", label)
+                .debug_selector(|| "plugin-presets".into())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                        shell.effects.toggle_presets(instance);
+                        cx.notify();
+                    }),
+                ),
+        );
+    }
     let restarts = |h: &PluginHealth| {
         matches!(
             h,
@@ -160,7 +180,7 @@ pub fn plugin_body(
         )
     };
     if view.is_some_and(|v| restarts(&v.health)) {
-        buttons = buttons.child(button("reload", "Neu laden").on_mouse_down(
+        buttons = buttons.child(button("reload", "Neu laden".into()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
                 shell.reload_plugin(instance, cx);
@@ -184,6 +204,11 @@ pub fn plugin_body(
         ))
         .children(view.and_then(|v| v.note.clone()).map(|n| small(n, muted)))
         .child(buttons);
+    if let Some(view) = presets.filter(|_| presets_open) {
+        return body
+            .child(preset_list(key, instance, view, &t, cx))
+            .into_any_element();
+    }
     let params = view
         .filter(|v| v.health == PluginHealth::Ready)
         .map_or(&[][..], |v| v.params.as_slice());
@@ -208,6 +233,62 @@ pub fn plugin_body(
         }
     }
     body.into_any_element()
+}
+
+/// Kürzt den Namen eines Presets für die Schaltfläche.
+fn short(name: &str) -> String {
+    if name.chars().count() <= PRESET_LABEL {
+        return name.to_owned();
+    }
+    let head: String = name.chars().take(PRESET_LABEL).collect();
+    format!("{}…", head.trim_end())
+}
+
+/// Die Liste der Presets, ein Klick lädt. Gezeichnet wird nur, was zu sehen ist.
+fn preset_list(
+    key: Key,
+    instance: u64,
+    view: &PluginView,
+    t: &Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (names, loaded, t) = (view.presets.clone(), view.preset, *t);
+    let shell = cx.entity();
+    let height = (names.len() as f32 * ROW_H).min(LIST_H);
+    uniform_list(
+        format!("effect-plugin-presets-{}-{}", key.0, key.1),
+        names.len(),
+        move |range, _, _| {
+            range
+                .map(|index| {
+                    let shell = shell.clone();
+                    let marked = loaded == Some(index);
+                    div()
+                        .id(index)
+                        .debug_selector(|| format!("plugin-preset-{index}"))
+                        .w_full()
+                        .h(px(ROW_H))
+                        .px(px(8.0))
+                        .rounded(px(3.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .text_size(px(FONT_CHIP))
+                        .cursor_pointer()
+                        .when(marked, |s| s.bg(Hsla::from(t.accent).opacity(0.3)))
+                        .hover(move |s| s.bg(Hsla::from(t.control)))
+                        .child(names[index].clone())
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            shell.update(cx, |shell, cx| {
+                                shell.load_plugin_preset(instance, index, cx);
+                            });
+                        })
+                })
+                .collect()
+        },
+    )
+    .h(px(height))
+    .into_any_element()
 }
 
 fn param_row(
@@ -276,6 +357,8 @@ fn param_row(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn param(stepped: bool) -> PluginParam {
@@ -311,6 +394,13 @@ mod tests {
     }
 
     #[test]
+    fn a_long_preset_name_is_cut_between_characters() {
+        assert_eq!(short("Weich"), "Weich");
+        assert_eq!(short(&"ä".repeat(24)), "ä".repeat(24));
+        assert_eq!(short(&"ä".repeat(25)), format!("{}…", "ä".repeat(24)));
+    }
+
+    #[test]
     fn a_parameter_without_a_range_has_an_empty_bar() {
         let mut p = param(false);
         (p.min, p.max) = (0.0, 0.0);
@@ -327,6 +417,8 @@ mod tests {
             has_window: false,
             window_open: false,
             params: Vec::new(),
+            presets: Arc::default(),
+            preset: None,
             latency: 64,
             misses: 2,
             note: None,

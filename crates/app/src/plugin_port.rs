@@ -164,6 +164,8 @@ fn view(look: Look) -> PluginView {
                 text: p.text.clone(),
             })
             .collect(),
+        presets: look.presets,
+        preset: look.preset,
         latency: look.latency,
         misses: look.misses,
         note: look.note,
@@ -185,6 +187,10 @@ impl PluginInstances for UiPluginInstances {
 
     fn set_param(&self, instance: u64, id: u32, value: f64) {
         self.0.set_param(instance, id, value);
+    }
+
+    fn load_preset(&self, instance: u64, index: usize) {
+        self.0.load_preset(instance, index);
     }
 
     fn open_window(&self, instance: u64, title: &str) {

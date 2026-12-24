@@ -72,6 +72,10 @@ pub struct Look {
     pub caps: Caps,
     /// Seine Parameter mit Werten, ohne die versteckten.
     pub params: Arc<[ParamInfo]>,
+    /// Namen der Presets, die es mitbringt.
+    pub presets: Arc<[String]>,
+    /// Welches davon zuletzt geladen wurde.
+    pub preset: Option<usize>,
     /// Ob sein Fenster offen ist.
     pub gui_open: bool,
     /// Latenz in Frames.
@@ -88,6 +92,8 @@ impl Default for Look {
             health: Health::Loading,
             caps: Caps::default(),
             params: Arc::default(),
+            presets: Arc::default(),
+            preset: None,
             gui_open: false,
             latency: 0,
             misses: 0,
@@ -153,6 +159,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Job {
     Param(u32, f64),
+    Preset(usize),
     OpenGui(String),
     CloseGui,
     /// Neu starten, mit dem gesicherten Zustand.
@@ -507,6 +514,11 @@ impl PluginRack {
         self.send(instance, Job::Param(id, value));
     }
 
+    /// Lädt das Preset an der Stelle `index` aus [`Look::presets`].
+    pub fn load_preset(&self, instance: u64, index: usize) {
+        self.send(instance, Job::Preset(index));
+    }
+
     /// Öffnet das Fenster des Plugins.
     pub fn open_gui(&self, instance: u64, title: String) {
         self.send(instance, Job::OpenGui(title));
@@ -733,6 +745,8 @@ impl Runner {
                 health: Health::Ready,
                 caps: control.caps(),
                 params: visible(params),
+                presets: Arc::default(),
+                preset: None,
                 gui_open: status.gui_open,
                 latency: status.latency,
                 misses: 0,
@@ -805,6 +819,7 @@ impl Runner {
         let mut unsaved = false;
         // Das Fenster ging zu, der letzte Stand darin ist noch zu sichern.
         let mut gui_open = false;
+        let mut searched = false;
         let next = loop {
             let wait = poll.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(wait) {
@@ -814,6 +829,23 @@ impl Runner {
                         unsaved = true;
                         self.keep_state = false;
                     }
+                }
+                Ok(Job::Preset(index)) => {
+                    let loaded = control.load_preset(index);
+                    if loaded.is_ok() {
+                        unsaved = true;
+                        self.keep_state = false;
+                        self.refresh_params(&mut control);
+                    }
+                    self.shared.update(|l| {
+                        l.note = match loaded {
+                            Ok(()) => {
+                                l.preset = Some(index);
+                                None
+                            }
+                            Err(e) => Some(format!("Preset nicht geladen: {e}")),
+                        };
+                    });
                 }
                 Ok(Job::OpenGui(title)) => {
                     let opened = control.open_gui(&title);
@@ -857,6 +889,13 @@ impl Runner {
             }
             if Instant::now() < poll {
                 continue;
+            }
+            // Erst wenn nichts mehr ansteht: das Plugin spielt schon, die Suche kann dauern.
+            if !std::mem::replace(&mut searched, true)
+                && let Ok(presets) = control.presets()
+                && !presets.is_empty()
+            {
+                self.shared.update(|l| l.presets = presets.into());
             }
             poll = Instant::now() + POLL;
             let Ok(status) = control.status() else {

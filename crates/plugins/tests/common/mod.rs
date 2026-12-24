@@ -58,6 +58,8 @@ const LV2_TTL: &str = r#"
 @prefix atom: <http://lv2plug.in/ns/ext/atom#> .
 @prefix midi: <http://lv2plug.in/ns/ext/midi#> .
 @prefix time: <http://lv2plug.in/ns/ext/time#> .
+@prefix pset: <http://lv2plug.in/ns/ext/presets#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
 @prefix units: <http://lv2plug.in/ns/extensions/units#> .
 @prefix urid: <http://lv2plug.in/ns/ext/urid#> .
@@ -88,6 +90,9 @@ const LV2_TTL: &str = r#"
     lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ;
     lv2:designation lv2:freeWheeling ] .
 
+<urn:arpeo:test:gain#laut> a pset:Preset ; lv2:appliesTo <urn:arpeo:test:gain> ;
+  rdfs:label "Laut" ; lv2:port [ lv2:symbol "gain" ; pset:value 3.0 ] .
+
 <urn:arpeo:test:gain#ui> a ui:X11UI ; lv2:binary <test.so> ;
   lv2:requiredFeature ui:parent , ui:idleInterface , ui:portMap .
 
@@ -109,6 +114,31 @@ const LV2_TTL: &str = r#"
     lv2:default 1.0 ; lv2:minimum 2.0 ; lv2:maximum 0.0 ] .
 "#;
 
+/// Ein zweites Bündel nur mit einem Preset, Name und Werte stehen in dessen Datei.
+const LV2_PRESETS: [(&str, &str); 2] = [
+    (
+        "manifest.ttl",
+        r#"
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix pset: <http://lv2plug.in/ns/ext/presets#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<urn:arpeo:test:gain#leise> a pset:Preset ; lv2:appliesTo <urn:arpeo:test:gain> ;
+  pset:bank <urn:arpeo:test:bank> ; rdfs:seeAlso <leise.ttl> .
+<urn:arpeo:test:bank> a pset:Bank ; rdfs:label "Extra" .
+"#,
+    ),
+    (
+        "leise.ttl",
+        r#"
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix pset: <http://lv2plug.in/ns/ext/presets#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<urn:arpeo:test:gain#leise> a pset:Preset ; lv2:appliesTo <urn:arpeo:test:gain> ;
+  rdfs:label "Leise" ; lv2:port [ lv2:symbol "gain" ; pset:value 0.5 ] .
+"#,
+    ),
+];
+
 pub const LV2_GAIN: &str = "urn:arpeo:test:gain";
 pub const LV2_SYNTH: &str = "urn:arpeo:test:synth";
 
@@ -119,6 +149,11 @@ pub fn lv2_bundle() -> PathBuf {
         let library = test_plugins().with_file_name("libtest_lv2.so");
         let name = format!("lv2 bündel {}", std::process::id());
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let presets = dir.join("presets.lv2");
+        std::fs::create_dir_all(&presets).unwrap();
+        for (file, text) in LV2_PRESETS {
+            std::fs::write(presets.join(file), text).unwrap();
+        }
         let dir = dir.join("test.lv2");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.ttl"), LV2_TTL).unwrap();

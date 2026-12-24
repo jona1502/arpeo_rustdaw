@@ -14,7 +14,7 @@
 //! Song Stand. Ein Plugin des Systems zeigt [`crate::popup::effect_plugin`]. Nur Fenster mit einem
 //! unbekannten Namen tragen einen Hinweis, dass nichts wirkt.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     Anchor, AnyElement, App, Context, FocusHandle, FontWeight, Hsla, InteractiveElement,
@@ -59,6 +59,8 @@ pub struct EffectLayer {
     drag: Option<Drag>,
     /// Ein laufender Zug an einem Parameter eines Plugins.
     param_drag: Option<ParamDrag>,
+    /// Instanzen, deren Fenster die Presets statt der Regler zeigt.
+    presets: HashSet<u64>,
     /// Ein Öffnen, das die Shell beim nächsten Zeichnen ausführt (dort gibt es das Fenster).
     pending: Option<Key>,
     /// Reglerwerte je Platz, nur für die Sitzung (siehe [`crate::fx_values`]).
@@ -196,6 +198,13 @@ impl EffectLayer {
             .retain(|&key, set| kind_of(key) == Some(set.kind));
     }
 
+    /// Zeigt im Fenster der Instanz die Presets oder wieder die Regler.
+    pub fn toggle_presets(&mut self, instance: u64) {
+        if !self.presets.remove(&instance) {
+            self.presets.insert(instance);
+        }
+    }
+
     /// Beginnt den Zug an einem Parameter eines Plugins.
     pub fn start_param_drag(&mut self, drag: ParamDrag) {
         self.param_drag = Some(drag);
@@ -288,13 +297,14 @@ impl EffectLayer {
             };
             let fx = self.knobs.get(key).map(|set| (set, &self.values));
             let view = info.instance.and_then(|i| plugins.view(i));
+            let open = info.instance.is_some_and(|i| self.presets.contains(&i));
             let width = self.windows.size(*key).0;
             out.push(effect_window(
                 *key,
                 info,
                 (pos, width),
                 focus,
-                (fx, view.as_ref()),
+                (fx, view.as_ref(), open),
                 theme,
                 cx,
             ));
@@ -383,7 +393,7 @@ fn effect_window(
     info: &EffectInfo,
     (pos, width): ((f32, f32), f32),
     focus: &FocusHandle,
-    (fx, plugin): (Option<(&KnobSet, &FxValues)>, Option<&PluginView>),
+    (fx, plugin, presets_open): (Option<(&KnobSet, &FxValues)>, Option<&PluginView>, bool),
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -510,7 +520,7 @@ fn effect_window(
         // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
         Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
         None if let Some(instance) = info.instance => (
-            plugin_body(key, instance, &info.title, plugin, &t, cx),
+            plugin_body(key, instance, &info.title, plugin, presets_open, &t, cx),
             None,
         ),
         None => (

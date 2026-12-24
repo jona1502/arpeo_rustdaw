@@ -45,7 +45,10 @@ use rustix::io::FdFlags as DescriptorFlags;
 use rustix::process::{Resource, Rlimit, setrlimit};
 use rustix::thread::futex;
 
-use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
+use crate::control::{
+    Caps, MAX_PARAMS, MAX_PRESET_NAME, MAX_PRESETS, MAX_STATE, ParamInfo, Reply, Request, Status,
+    read_line,
+};
 use crate::host_callbacks::{Signals, Watches};
 use crate::info::PluginFormat;
 use crate::shm::{
@@ -410,6 +413,20 @@ fn answer(
             plugin.close_gui();
             send(&Reply::Ok)
         }
+        Request::Presets => {
+            let names = plugin.presets();
+            let short = |name: String| name.chars().take(MAX_PRESET_NAME).collect();
+            let mut names = names.into_iter().take(MAX_PRESETS);
+            names.all(|name| send(&Reply::Preset(short(name)))) && send(&Reply::End)
+        }
+        Request::LoadPreset(index) => {
+            settle_params(plugin.core(), mailbox);
+            let loaded = plugin.load_preset(index);
+            if loaded.is_ok() {
+                plugin.core().signals.changed.store(true, Ordering::Release);
+            }
+            send(&result(loaded))
+        }
         Request::Shutdown => true,
     }
 }
@@ -448,6 +465,16 @@ trait Instance {
     fn params(&mut self) -> Vec<ParamInfo>;
     fn save_state(&mut self) -> Result<Vec<u8>, String>;
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+
+    /// Die Namen der Presets, die das Plugin mitbringt.
+    fn presets(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Lädt das Preset an dieser Stelle von [`Instance::presets`].
+    fn load_preset(&mut self, _index: usize) -> Result<(), String> {
+        Err("Plugin hat keine Presets".into())
+    }
 
     /// Startet den Audio Thread.
     fn start_audio(&mut self, link: &Link) -> Result<(), String>;

@@ -660,6 +660,7 @@ impl crate::plugin_instances::PluginInstances for FakePlugins {
         None
     }
     fn set_param(&self, _instance: u64, _id: u32, _value: f64) {}
+    fn load_preset(&self, _instance: u64, _index: usize) {}
     fn open_window(&self, _instance: u64, _title: &str) {}
     fn close_window(&self, _instance: u64) {}
     fn reload(&self, _instance: u64) {}
@@ -769,7 +770,10 @@ fn the_beat_pattern_belongs_to_the_project(cx: &mut TestAppContext) {
 
 /// Ein laufendes Plugin mit der Instanz 5 und einem Regler von -10 bis 10.
 #[derive(Default)]
-struct OnePlugin(std::cell::RefCell<Vec<(u32, f64)>>);
+struct OnePlugin(
+    std::cell::RefCell<Vec<(u32, f64)>>,
+    std::cell::Cell<Option<usize>>,
+);
 
 impl crate::plugin_instances::PluginInstances for OnePlugin {
     fn revision(&self) -> u64 {
@@ -796,6 +800,8 @@ impl crate::plugin_instances::PluginInstances for OnePlugin {
                 automatable: true,
                 text: String::new(),
             }],
+            presets: Arc::from(["Weich".to_owned(), "Hart".to_owned()]),
+            preset: self.1.get(),
             latency: 0,
             misses: 0,
             note: None,
@@ -803,6 +809,9 @@ impl crate::plugin_instances::PluginInstances for OnePlugin {
     }
     fn set_param(&self, _instance: u64, id: u32, value: f64) {
         self.0.borrow_mut().push((id, value));
+    }
+    fn load_preset(&self, _instance: u64, index: usize) {
+        self.1.set(Some(index));
     }
     fn open_window(&self, _instance: u64, _title: &str) {}
     fn close_window(&self, _instance: u64) {}
@@ -882,4 +891,41 @@ fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
         s.rec_tick(cx);
         assert!(!s.rec.is_recording());
     });
+}
+
+/// Die Schaltfläche im Effektfenster tauscht die Regler gegen die Presets, ein Klick lädt eines.
+#[gpui::test]
+fn a_preset_is_picked_in_the_effect_window(cx: &mut TestAppContext) {
+    use crate::popup::effect_logic::InsertOwner;
+    let (shell, cx, store) = shell(cx);
+    let mut document = stored("/a.wav");
+    let track = &mut document.project.tracks[0];
+    let id = track.id;
+    track.inserts[3] = Slot::Plugin {
+        name: "Hall".to_owned(),
+        bypass: false,
+        external: Some(rustdaw_model::PluginRef {
+            id: "a.b".to_owned(),
+            path: "/x.vst3".into(),
+            instance: 5,
+            instrument: false,
+        }),
+    };
+    put(&store, "/p.rustdaw", document, &[]);
+    let file = PathBuf::from("/p.rustdaw");
+    command(&shell, cx, FileCommand::Open(Some(file)));
+    let plugin = std::rc::Rc::new(OnePlugin::default());
+    shell.update(cx, |s, cx| {
+        s.set_plugin_instances(plugin.clone());
+        s.effects.request((InsertOwner::Track(id), 3));
+        cx.notify();
+    });
+    let mut click = |what: &'static str| {
+        cx.run_until_parked();
+        let at = cx.debug_bounds(what).expect(what).center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+    };
+    click("plugin-presets");
+    click("plugin-preset-1");
+    assert_eq!(plugin.1.get(), Some(1));
 }

@@ -5,6 +5,8 @@
 //! [`crate::song::publish::SongSink`] bekommt. Hier stehen nur Ansicht, Regler, Fenster und der
 //! Zustand für die Projektdatei. Alle Methoden antworten sofort.
 
+use std::sync::Arc;
+
 use rustdaw_model::{PluginRef, PluginState, Project};
 
 /// Wie es einer Instanz geht.
@@ -56,6 +58,10 @@ pub struct PluginView {
     pub window_open: bool,
     /// Die Parameter.
     pub params: Vec<PluginParam>,
+    /// Namen der Presets, die das Plugin mitbringt.
+    pub presets: Arc<[String]>,
+    /// Welches davon zuletzt geladen wurde.
+    pub preset: Option<usize>,
     /// Latenz in Frames.
     pub latency: u32,
     /// So oft war es im Betrieb zu langsam.
@@ -74,6 +80,8 @@ pub trait PluginInstances {
     fn view(&self, instance: u64) -> Option<PluginView>;
     /// Setzt einen Parameter.
     fn set_param(&self, instance: u64, id: u32, value: f64);
+    /// Lädt das Preset an der Stelle `index` aus [`PluginView::presets`].
+    fn load_preset(&self, instance: u64, index: usize);
     /// Öffnet das Fenster des Plugins.
     fn open_window(&self, instance: u64, title: &str);
     /// Schließt das Fenster des Plugins.
@@ -106,6 +114,7 @@ impl PluginInstances for NoInstances {
         None
     }
     fn set_param(&self, _instance: u64, _id: u32, _value: f64) {}
+    fn load_preset(&self, _instance: u64, _index: usize) {}
     fn open_window(&self, _instance: u64, _title: &str) {}
     fn close_window(&self, _instance: u64) {}
     fn reload(&self, _instance: u64) {}

@@ -17,6 +17,10 @@ use crate::record::{escape, unescape};
 pub const MAX_LINE: usize = 4096;
 /// Höchstens so viele Parameter je Plugin werden übertragen.
 pub const MAX_PARAMS: usize = 16_384;
+/// Höchstens so viele Presets je Plugin werden übertragen.
+pub const MAX_PRESETS: usize = 4096;
+/// Längster Name eines Presets in Zeichen, der Rest fällt weg.
+pub const MAX_PRESET_NAME: usize = 120;
 /// Höchste Latenz in Frames, die angenommen wird (etwa 22 Sekunden bei 48 kHz).
 pub const MAX_LATENCY: u32 = 1 << 20;
 
@@ -97,6 +101,10 @@ pub enum Request {
     OpenGui(String),
     /// Schließt das Fenster, Antwort [`Reply::Ok`].
     CloseGui,
+    /// Liste der Presets, Antwort [`Reply::Preset`] Zeilen und [`Reply::End`].
+    Presets,
+    /// Lädt das Preset an dieser Stelle der Liste, Antwort [`Reply::Ok`] oder [`Reply::Error`].
+    LoadPreset(usize),
     /// Beendet den Host, Antwort [`Reply::Bye`].
     Shutdown,
 }
@@ -113,6 +121,8 @@ impl Request {
             Self::LoadState(len) => format!("load {len}"),
             Self::OpenGui(title) => format!("open {}", escape(title)),
             Self::CloseGui => "close".into(),
+            Self::Presets => "presets".into(),
+            Self::LoadPreset(index) => format!("preset {index}"),
             Self::Shutdown => "shutdown".into(),
         }
     }
@@ -134,6 +144,8 @@ impl Request {
             "save" => Self::SaveState,
             "load" => Self::LoadState(state_len(parts.next()?)?),
             "close" => Self::CloseGui,
+            "presets" => Self::Presets,
+            "preset" => Self::LoadPreset(parts.next()?.parse().ok()?),
             "shutdown" => Self::Shutdown,
             _ => return None,
         };
@@ -159,7 +171,9 @@ pub enum Reply {
     Error(String),
     /// Ein Parameter.
     Param(ParamInfo),
-    /// Ende der Parameter Liste.
+    /// Der Name eines Presets.
+    Preset(String),
+    /// Ende einer Liste.
     End,
     /// Anfrage ausgeführt.
     Ok,
@@ -202,6 +216,7 @@ impl Reply {
                 escape(&p.name.replace('\t', " ")),
                 escape(&p.text)
             ),
+            Self::Preset(name) => format!("preset {}", escape(name)),
             Self::End => "end".into(),
             Self::Ok => "ok".into(),
             Self::Latency(n) => format!("latency {n}"),
@@ -235,6 +250,7 @@ impl Reply {
             "unsupported" => Self::Unsupported(unescape(rest)?),
             "error" => Self::Error(unescape(rest)?),
             "param" => Self::Param(parse_param(rest)?),
+            "preset" => Self::Preset(unescape(rest)?),
             "end" if rest.is_empty() => Self::End,
             "ok" if rest.is_empty() => Self::Ok,
             "latency" => Self::Latency(latency_value(rest)?),
