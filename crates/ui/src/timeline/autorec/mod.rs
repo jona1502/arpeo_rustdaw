@@ -23,6 +23,7 @@ mod punch;
 mod simplify;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustdaw_model::{AutoLane, AutoMode, AutoTarget, LaneId, PPQ, Project, Tick};
@@ -33,6 +34,7 @@ pub use simplify::{RDP_BAR_TICKS, RDP_EPSILON, simplify, simplify_with};
 
 use super::autolane_edit::LaneEdit;
 use super::lane_target::{LaneOwner, describe, lanes_of, normalize_steps, owner_of};
+use super::plugin_params::PluginParams;
 
 /// Ruhe ohne neuen Wert, nach der ein Touch ohne gehaltenen Zeiger endet (Mausrad, Tasten).
 pub const IDLE_RELEASE: Duration = Duration::from_millis(300);
@@ -99,6 +101,8 @@ pub struct Recorder {
     /// Ein Seek hat die Strecken abgeschlossen, die nächste Position prüft keinen Rücksprung.
     seeked: bool,
     dirty: bool,
+    /// Die Parameter der Plugins, für Ziele und Stufen.
+    params: Arc<PluginParams>,
 }
 
 impl Recorder {
@@ -106,6 +110,11 @@ impl Recorder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Setzt die Parameter der Plugins, nach denen sich Ziele und Stufen richten.
+    pub fn set_plugin_params(&mut self, params: Arc<PluginParams>) {
+        self.params = params;
     }
 }
 
@@ -182,7 +191,7 @@ impl Session {
     }
 
     /// Die Lane mit allen Strecken darin, vereinfacht und mit Stufen bei gestuften Zielen.
-    fn written(&self, project: &Project) -> Option<(AutoLane, AutoLane)> {
+    fn written(&self, project: &Project, params: &PluginParams) -> Option<(AutoLane, AutoLane)> {
         let lane = lanes_of(project, self.owner)
             .iter()
             .find(|l| l.id == self.lane)?;
@@ -190,12 +199,12 @@ impl Session {
         for pass in self.all_passes() {
             after = punch(&after, &simplify(pass));
         }
-        Some((lane.clone(), normalize_steps(project, &after)))
+        Some((lane.clone(), normalize_steps(project, params, &after)))
     }
 
     /// Der Edit der Aufnahme, `None` ohne Änderung (zu kurze Strecke) oder ohne die Lane.
-    fn edit(&self, project: &Project) -> Option<LaneEdit> {
-        let (before, after) = self.written(project)?;
+    fn edit(&self, project: &Project, params: &PluginParams) -> Option<LaneEdit> {
+        let (before, after) = self.written(project, params)?;
         (before != after).then_some(LaneEdit {
             owner: self.owner,
             before,
@@ -239,7 +248,7 @@ impl Recorder {
         if let Some(value) = session.value {
             session.push(tick, value);
         }
-        step.edits.extend(session.edit(project));
+        step.edits.extend(session.edit(project, &self.params));
         if session.override_on {
             step.commands.push(override_cmd(session.lane, false));
         }
@@ -320,7 +329,7 @@ impl Recorder {
         let Some((owner, lane)) = find_lane(project, target) else {
             return step;
         };
-        if !records(lane.mode) || describe(project, target).missing {
+        if !records(lane.mode) || describe(project, &self.params, target).missing {
             return step;
         }
         let index = match self.session(lane.id) {
@@ -386,7 +395,7 @@ impl Recorder {
         for (owner, lane) in all_lanes(project) {
             if lane.mode != AutoMode::Write
                 || self.session(lane.id).is_some()
-                || describe(project, lane.target).missing
+                || describe(project, &self.params, lane.target).missing
             {
                 continue;
             }
@@ -452,7 +461,7 @@ impl Recorder {
     pub fn previews(&self, project: &Project) -> Vec<AutoLane> {
         self.sessions
             .iter()
-            .filter_map(|s| s.written(project))
+            .filter_map(|s| s.written(project, &self.params))
             .filter(|(before, after)| before != after)
             .map(|(_, after)| after)
             .collect()

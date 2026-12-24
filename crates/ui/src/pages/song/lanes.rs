@@ -12,6 +12,7 @@ use crate::song::lane_rows::{LaneMenu, LaneMenuPick};
 use crate::timeline::autolane::cycle_mode;
 use crate::timeline::autolane_edit::{RecordLaneEdit, add_lane_edit, remove_lane_edit};
 use crate::timeline::lane_target::{LaneOwner, lanes_of, owner_of};
+use crate::timeline::plugin_params::PluginParams;
 use rustdaw_model::{AutoLane, AutoTarget, LaneId};
 
 impl SongPage {
@@ -64,6 +65,14 @@ impl SongPage {
     pub fn set_lane_recording(&mut self, lanes: Vec<AutoLane>, cx: &mut Context<Self>) {
         self.timeline
             .update(cx, |timeline, cx| timeline.set_lane_recording(lanes, cx));
+    }
+
+    /// Setzt die Parameter der Plugins für Menü, Zeilen und Zeitleiste.
+    pub fn set_plugin_params(&mut self, params: Arc<PluginParams>, cx: &mut Context<Self>) {
+        self.plugin_params = params.clone();
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_plugin_params(params, cx));
+        cx.notify();
     }
 
     /// Zeigt oder verbirgt die Automation Zeilen des Masters (Ansicht, ohne Undo).
@@ -157,7 +166,7 @@ impl SongPage {
         let Some(menu) = self.lane_menu.as_mut() else {
             return;
         };
-        match menu.pick(&self.project, index) {
+        match menu.pick(&self.project, &self.plugin_params, index) {
             LaneMenuPick::Entered => cx.notify(),
             LaneMenuPick::Target(target) => {
                 self.lane_menu = None;

@@ -40,6 +40,7 @@ pub mod new_clip;
 pub mod overview;
 pub mod overview_strip;
 pub mod peaks;
+pub mod plugin_params;
 pub mod rows;
 pub mod scissors;
 pub mod sectionedit;

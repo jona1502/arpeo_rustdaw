@@ -15,6 +15,7 @@ use super::*;
 use crate::fx_values::FxValues;
 use crate::mixer::{clamp_db, clamp_pan};
 use crate::timeline::autorec::{Frame, Step};
+use crate::timeline::plugin_params::ParamRange;
 use crate::widgets::slider::Scale;
 use rustdaw_model::{AutoTarget, ParamId};
 
@@ -79,10 +80,49 @@ fn current_value(
 
 fn insert_value(project: &Project, values: &FxValues, key: Key, param: ParamId) -> Option<f32> {
     let info = effect_logic::info(project, key)?;
+    if info.instance.is_some() {
+        return None;
+    }
     let kind = FxKind::from_name(&info.effect)?;
     let index = usize::try_from(param.0).ok()?;
     let value = *values.values(key, kind).get(index)?;
     Some(kind.param(index)?.frac_of(value))
+}
+
+/// Das Ziel einer Lane für den Parameter `id` der Instanz, `None` ohne Platz mit ihr.
+fn plugin_target(project: &Project, instance: u64, id: u32) -> Option<AutoTarget> {
+    let place = |slots: &[Slot]| {
+        slots
+            .iter()
+            .position(|s| s.external().is_some_and(|p| p.instance == instance))
+            .and_then(|slot| u8::try_from(slot).ok())
+    };
+    let param = ParamId(id);
+    if let Some(slot) = place(&project.master_inserts) {
+        return Some(AutoTarget::MasterInsert { slot, param });
+    }
+    project.tracks.iter().find_map(|t| {
+        let slot = place(&t.inserts)?;
+        let track = t.id;
+        Some(AutoTarget::Insert { track, slot, param })
+    })
+}
+
+/// Der aktuelle Wert des Parameters, den `target` in einem Plugin führt, normalisiert.
+pub(super) fn plugin_value(
+    project: &Project,
+    instances: &dyn PluginInstances,
+    target: AutoTarget,
+) -> Option<f32> {
+    let (slots, slot, param) = match target {
+        AutoTarget::Insert { track, slot, param } => (&project.track(track)?.inserts, slot, param),
+        AutoTarget::MasterInsert { slot, param } => (&project.master_inserts, slot, param),
+        _ => return None,
+    };
+    let instance = slots.get(usize::from(slot))?.external()?.instance;
+    let view = instances.view(instance)?;
+    let p = view.params.iter().find(|p| p.id == param.0)?;
+    Some(ParamRange::of(p).frac(p.value))
 }
 
 impl Shell {
@@ -124,6 +164,22 @@ impl Shell {
         self.rec_control(target, param.frac_of(value), cx);
     }
 
+    /// Ein Parameter eines Plugins hat im Fenster der Oberfläche den Wert `value` bekommen.
+    pub(super) fn rec_plugin(
+        &mut self,
+        instance: u64,
+        id: u32,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range) = self.lane_params.get(instance, id).map(|p| p.range) else {
+            return;
+        };
+        if let Some(target) = plugin_target(self.song_page.read(cx).project(), instance, id) {
+            self.rec_control(target, range.frac(value), cx);
+        }
+    }
+
     /// Der Zeiger (linke Maustaste) wurde gedrückt oder losgelassen.
     pub(super) fn rec_pointer(&mut self, down: bool, cx: &mut Context<Self>) {
         let at = self.rec_frame(cx);
@@ -145,8 +201,10 @@ impl Shell {
         let step = {
             let project = self.song_page.read(cx).project();
             let (master_db, effects) = (self.chrome.master_db, &self.effects);
+            let plugins = &*self.plugin_instances;
             self.rec.frame(project, at, &|target| {
                 current_value(project, master_db, effects.values(), target)
+                    .or_else(|| plugin_value(project, plugins, target))
             })
         };
         self.rec_apply(step, cx);

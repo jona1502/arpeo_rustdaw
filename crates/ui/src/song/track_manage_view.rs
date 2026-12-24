@@ -20,6 +20,7 @@ use crate::song::track_list::rgb_hsla;
 use crate::song::track_ops::TrackMenuItem;
 use crate::song::track_volume_view::VolumeBounds;
 use crate::theme::Theme;
+use crate::timeline::plugin_params::PluginParams;
 use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
 
@@ -65,6 +66,8 @@ pub struct RowUi<'a> {
     pub monitored: Option<&'a std::collections::HashSet<TrackId>>,
     /// Die Spuren mit gezeigten Automation Zeilen, `None` heißt: keine.
     pub lanes: Option<&'a LanesShown>,
+    /// Die Parameter der Plugins für die Namen der Lanes, `None` heißt: keine bekannt.
+    pub params: Option<&'a PluginParams>,
 }
 
 impl RowUi<'_> {

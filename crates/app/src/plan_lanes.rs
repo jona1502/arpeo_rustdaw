@@ -25,6 +25,10 @@
 //!   logarithmisch wie der Regler. Nur Parameter mit `automatable` und nur Plätze mit einem
 //!   eingebauten Effekt (Name wie `FxKind::from_name`), die `ParamId` ist der Index der Engine
 //!   Tabelle des Effekts.
+//! * **Plugins.** Steckt im Platz ein Plugin des Systems, ist die `ParamId` die Kennung, die das
+//!   Plugin seinem Parameter gab, und das Ziel [`PlanTarget::External`]. Der Wert bleibt
+//!   normalisiert, erst der Host Prozess kennt den Bereich. Ob es den Parameter gibt, weiß der
+//!   Plan nicht: das Plugin lädt vielleicht noch.
 //! * **Modus.** `Off` ignoriert die Lane, `Read` und die Aufnahme Modi `Touch`, `Latch` und
 //!   `Write` (der Lader macht sie zu `Read`, hier zur Sicherheit gleich behandelt) spielen sie.
 //! * **Ziele.** Spurziele (Pegel, Pan, Mute, Send, Insert) stehen in `Track::lanes` und werden
@@ -135,6 +139,14 @@ fn target_of(
         AutoTarget::MasterVolume if master_list => (PlanTarget::MasterVolume, Unit::Level, None),
         AutoTarget::Insert { track, slot, param } if !master_list => {
             let at = index(track)?;
+            if is_external(&project.tracks.get(at)?.inserts, slot) {
+                let target = PlanTarget::External {
+                    track: at,
+                    slot,
+                    param: param.0,
+                };
+                return Some((target, Unit::Norm, None));
+            }
             let (kind, param, scale) =
                 insert_param(project.tracks.get(at)?.inserts.as_slice(), slot, param)?;
             let target = PlanTarget::Insert {
@@ -146,6 +158,11 @@ fn target_of(
             (target, Unit::Norm, Some(scale))
         }
         AutoTarget::MasterInsert { slot, param } if master_list => {
+            if is_external(&project.master_inserts, slot) {
+                let param = param.0;
+                let target = PlanTarget::MasterExternal { slot, param };
+                return Some((target, Unit::Norm, None));
+            }
             let (kind, param, scale) =
                 insert_param(project.master_inserts.as_slice(), slot, param)?;
             (
@@ -156,6 +173,13 @@ fn target_of(
         }
         _ => return None,
     })
+}
+
+/// Ob im Platz ein Plugin des Systems steckt.
+fn is_external(slots: &[Slot], slot: u8) -> bool {
+    slots
+        .get(usize::from(slot))
+        .is_some_and(|s| s.external().is_some())
 }
 
 /// Art, Index und Abbildung des Parameters `param` im Platz `slot`, `None` ohne eingebauten
@@ -290,6 +314,55 @@ mod tests {
             bypass: false,
             external: None,
         }
+    }
+
+    /// Ein Plugin des Systems, das zufällig heißt wie ein eingebauter Effekt.
+    fn hosted(instance: u64) -> Slot {
+        Slot::Plugin {
+            name: "EQ".into(),
+            bypass: false,
+            external: Some(rustdaw_model::PluginRef {
+                id: "a.b".into(),
+                path: "/usr/lib/clap/a.clap".into(),
+                instance,
+                instrument: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn plugin_parameters_keep_their_id_and_the_normalized_value() {
+        let mut p = project(1);
+        p.tracks[0].inserts[2] = hosted(7);
+        p.master_inserts[1] = hosted(8);
+        let param = ParamId(4_000_000_000);
+        let track = AutoTarget::Insert {
+            track: TrackId(1),
+            slot: 2,
+            param,
+        };
+        p.tracks[0]
+            .lanes
+            .push(lane(1, track, &[(0, 0.25), (9, 1.0)]));
+        let master = AutoTarget::MasterInsert { slot: 1, param };
+        p.master_lanes.push(lane(2, master, &[(0, 0.5)]));
+        let lanes = build(&p, &unit()).lanes;
+        assert_eq!(
+            lanes.iter().map(|l| l.target).collect::<Vec<_>>(),
+            [
+                PlanTarget::External {
+                    track: 0,
+                    slot: 2,
+                    param: param.0
+                },
+                PlanTarget::MasterExternal {
+                    slot: 1,
+                    param: param.0
+                },
+            ]
+        );
+        assert_eq!(values(&lanes[0]), [(0, 0.25), (9, 1.0)]);
+        assert!(lanes.iter().all(|l| l.scale.is_none()));
     }
 
     fn values(l: &PlanLane) -> Vec<(u64, f32)> {

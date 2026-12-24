@@ -39,6 +39,8 @@ pub struct PluginParam {
     pub value: f64,
     /// Nur ganze Werte.
     pub stepped: bool,
+    /// Darf von einer Automation geführt werden.
+    pub automatable: bool,
     /// Der Wert, wie das Plugin ihn schreibt.
     pub text: String,
 }

@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use rustdaw_model::{AutoLane, Project, Track, TrackId};
 
 use crate::timeline::lane_target::{LaneOwner, has_free_target, owner_of};
+use crate::timeline::plugin_params::PluginParams;
 
 /// Die Spuren (und der Master), deren Automation Zeilen gezeigt werden.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,8 +130,8 @@ pub enum LaneMenuPick {
 
 impl<P> LaneMenu<P> {
     /// Wählt den Eintrag `index` der offenen Liste.
-    pub fn pick(&mut self, project: &Project, index: usize) -> LaneMenuPick {
-        let root = crate::timeline::lane_target::add_menu(project, self.owner);
+    pub fn pick(&mut self, project: &Project, params: &PluginParams, index: usize) -> LaneMenuPick {
+        let root = crate::timeline::lane_target::add_menu(project, params, self.owner);
         let mut path = self.path.clone();
         path.push(index);
         match crate::timeline::lane_target::entry_at(&root, &path) {
@@ -297,24 +298,36 @@ mod tests {
         };
         // 3 Mute, 4 Inserts (Eintrag 4), darin der Platz A, darin die Parameter.
         assert_eq!(
-            menu.pick(&p, 2),
+            menu.pick(&p, &PluginParams::default(), 2),
             LaneMenuPick::Target(AutoTarget::TrackMute(id))
         );
         // Sends ist leer: ausgegraut.
-        assert_eq!(menu.pick(&p, 3), LaneMenuPick::Ignored);
+        assert_eq!(
+            menu.pick(&p, &PluginParams::default(), 3),
+            LaneMenuPick::Ignored
+        );
         assert!(menu.path.is_empty());
-        assert_eq!(menu.pick(&p, 4), LaneMenuPick::Entered);
-        assert_eq!(menu.pick(&p, 0), LaneMenuPick::Entered);
+        assert_eq!(
+            menu.pick(&p, &PluginParams::default(), 4),
+            LaneMenuPick::Entered
+        );
+        assert_eq!(
+            menu.pick(&p, &PluginParams::default(), 0),
+            LaneMenuPick::Entered
+        );
         assert_eq!(menu.path, [4, 0]);
         assert_eq!(
-            menu.pick(&p, 1),
+            menu.pick(&p, &PluginParams::default(), 1),
             LaneMenuPick::Target(AutoTarget::Insert {
                 track: id,
                 slot: 0,
                 param: ParamId(1)
             })
         );
-        assert_eq!(menu.pick(&p, 99), LaneMenuPick::Ignored);
+        assert_eq!(
+            menu.pick(&p, &PluginParams::default(), 99),
+            LaneMenuPick::Ignored
+        );
         assert!(menu.back());
         assert!(menu.back());
         assert!(!menu.back());
@@ -324,7 +337,10 @@ mod tests {
             .unwrap()
             .lanes
             .push(AutoLane::new(lane_id, AutoTarget::TrackMute(id)));
-        assert_eq!(menu.pick(&p, 2), LaneMenuPick::Ignored);
+        assert_eq!(
+            menu.pick(&p, &PluginParams::default(), 2),
+            LaneMenuPick::Ignored
+        );
     }
 
     #[test]

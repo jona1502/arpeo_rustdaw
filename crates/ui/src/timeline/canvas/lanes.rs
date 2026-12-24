@@ -2,6 +2,8 @@
 //! Farbe der Spur, Punkte, die Auswahl, der Rahmen der Rahmenauswahl und den Wert unter dem
 //! Zeiger. Die Linie kommt aus [`polyline`], dieselbe Formel wie `AutoLane::value_at`.
 
+use std::sync::Arc;
+
 use gpui::{
     App, BorderStyle, ContentMask, Corners, Edges, FontWeight, PathBuilder, Window, fill, px, quad,
 };
@@ -11,6 +13,7 @@ use super::{Frame, Rect, TimelineInput, Viewport, hsla, paint_text, paint_toolti
 use crate::design::FONT_SMALL;
 use crate::timeline::autolane::{EMPTY_HINT, POINT_R, polyline, value_y};
 use crate::timeline::lane_target::{describe, fixed_value};
+use crate::timeline::plugin_params::PluginParams;
 
 /// Der Wert unter dem Zeiger oder am gezogenen Punkt.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +45,8 @@ pub struct LaneInput {
     pub active_point: Option<Tick>,
     /// Rahmen der Rahmenauswahl `(links, oben, rechts, unten)`, lokal zur Zeile.
     pub marquee: Option<(f32, f32, f32, f32)>,
+    /// Die Parameter der Plugins, für Namen und Bereich der Ziele.
+    pub params: Arc<PluginParams>,
     /// Wert unter dem Zeiger.
     pub tip: Option<LaneTip>,
 }
@@ -80,7 +85,7 @@ pub(super) fn paint_lane_row(
     let area = Rect::new(0.0, top, frame.width, row_h - 1.0);
     window.paint_quad(fill(frame.bounds(area), hsla(t.surface).opacity(0.55)));
     let color = rgb(track.color);
-    let info = describe(project, lane.target);
+    let info = describe(project, &lanes.params, lane.target);
     let dim = if lane.mode == AutoMode::Off || info.missing {
         0.35
     } else {
@@ -98,7 +103,7 @@ pub(super) fn paint_lane_row(
                     hsla(t.grid_beat),
                 ));
             }
-            let fixed = fixed_value(project, lane.target);
+            let fixed = fixed_value(project, &lanes.params, lane.target);
             let line = polyline(lane, viewport, h, frame.width, fixed);
             if lane.points.is_empty() {
                 // Der feste Wert der Spur, gestrichelt, dazu der Hinweis.

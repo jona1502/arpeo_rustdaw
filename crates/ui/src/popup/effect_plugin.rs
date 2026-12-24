@@ -287,6 +287,7 @@ mod tests {
             default: 0.0,
             value: 0.0,
             stepped,
+            automatable: true,
             text: String::new(),
         }
     }
