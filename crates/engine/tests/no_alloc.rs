@@ -4,6 +4,7 @@
 //! Ergebnisse ausgeben), waehrend ein Test misst. Ein globaler Zaehler sah das als Allokation
 //! des Tests.
 
+mod note_probe;
 mod switched;
 
 use rustdaw_engine::{Command, demo_engine};
@@ -1610,6 +1611,73 @@ fn switching_the_latency_neither_allocates_nor_frees() {
                 value: f32::from(i % 2 == 0),
             })
             .unwrap();
+        }
+        engine.render(&mut out);
+    }
+    assert_eq!((allocs(), frees()), (before, freed));
+    unmeasured(|| tx.reclaim());
+}
+
+/// Tune folgt einer Spur: Schleife, Spruenge, Tempo und Verlust der Spur mitten im Lauf.
+#[test]
+fn following_a_melody_neither_allocates_nor_frees() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{Guide, InsertFx, InsertKind, InsertTarget, Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let plan = |id: u32| {
+        let mut plan = Plan::new(id, 48_000);
+        plan.tempo = TempoTable::constant(1.0 + f64::from(id % 2));
+        plan.tracks = vec![PlanTrack::default(); 2];
+        for (i, t) in plan.tracks.iter_mut().enumerate() {
+            t.inserts = Some(i);
+        }
+        plan.loop_range = Some((1_000, 21_000 + u64::from(id)));
+        let notes = (0..200u64).map(|i| (i * 3_000, i * 3_000 + 2_500, 50 + (i * 5 % 17) as u8));
+        if id % 3 != 0 {
+            plan.guides = vec![Guide::new(note_probe::SOURCE, 48_000, notes.collect())];
+        }
+        Box::new(plan)
+    };
+    tx.set_plan(plan(1)).unwrap();
+    for track in 0..2 {
+        let target = InsertTarget::Plan(track);
+        let kind = Some(InsertKind::Rack(RackKind::Tuner));
+        tx.install(target, 0, InsertFx::new(kind.unwrap(), 48_000.0))
+            .unwrap();
+        tx.install(target, 1, note_probe::probe(64)).unwrap();
+        let source = (note_probe::SOURCE + 1) as f32;
+        // Live auf der ersten Spur, dazu Ziel, Oktave und Quelle.
+        for (param, value) in [(30, 1.0 - track as f32), (31, 1.0), (32, 0.0), (33, source)] {
+            tx.send(Command::SetInsertParam {
+                target,
+                slot: 0,
+                param,
+                value,
+            })
+            .unwrap();
+        }
+    }
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    ctl.set_track(0, true);
+    ctl.set_track(1, true);
+    let mut out = vec![0.0f32; 2 * 300];
+    let voice: Vec<f32> = (0..300)
+        .map(|i| 0.3 * ((i % 150) as f32 / 75.0 - 1.0))
+        .collect();
+    engine.render(&mut out);
+    let (before, freed) = (allocs(), frees());
+    for i in 0..600u32 {
+        input.push(&voice, 1);
+        if i % 37 == 0 {
+            // Die Sendeseite gibt dabei alte Plaene frei.
+            let tick = u64::from(i) * 71;
+            unmeasured(|| tx.send(Command::Seek { tick }).unwrap());
+        }
+        if i % 50 == 49 {
+            unmeasured(|| tx.set_plan(plan(i / 50 + 2)).unwrap());
         }
         engine.render(&mut out);
     }
