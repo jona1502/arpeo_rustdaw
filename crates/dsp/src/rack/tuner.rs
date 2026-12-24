@@ -1466,8 +1466,8 @@ mod tests {
         for (name, most, flutter) in [
             ("-30 Cent", 1.0, 1),
             // Bis der Versatz bekannt ist, sind die ersten Toene falsch.
-            ("-80 Cent", 14.0, 3),
-            ("-120 Cent", 22.0, 4),
+            ("-80 Cent", 10.0, 2),
+            ("-120 Cent", 16.0, 2),
             ("rutscht 100", 4.0, 2),
             ("zittert 40", 5.0, 6),
         ] {
@@ -1481,6 +1481,36 @@ mod tests {
             println!("{name}: {s:.2?}");
             assert!(s.wrong_note < most && s.flutter <= flutter, "{name}: {s:?}");
         }
+    }
+
+    /// Anteil falscher Noten beim ersten Durchlauf und beim zweiten nach `reset`.
+    fn twice(name: &str, between: impl Fn(&mut Tuner)) -> [f64; 2] {
+        let style = bench::untrained().iter().find(|s| s.0 == name).unwrap().1;
+        let take = bench::sing(&bench::tune(57.0), style, 4);
+        let mut fx = build(&[HARD, (ROOT, 9.0), (SCALE, 1.0)]);
+        let first = bench::judge(&mut fx, &take).0.wrong_note;
+        fx.reset();
+        between(&mut fx);
+        [first, bench::judge(&mut fx, &take).0.wrong_note]
+    }
+
+    /// Stop und Neustart: der Versatz der Stimme muss nicht neu gelernt werden.
+    #[test]
+    fn a_second_pass_knows_how_far_off_the_voice_is() {
+        for name in ["-50 Cent", "-80 Cent", "-120 Cent"] {
+            let [first, second] = twice(name, |_| ());
+            println!("{name}: falsche Note {first:.2} %, danach {second:.2} %");
+            assert!(second < 1.0, "{name}: {second}");
+        }
+    }
+
+    #[test]
+    fn another_scale_forgets_how_far_off_the_voice_is() {
+        let [first, second] = twice("-80 Cent", |fx| {
+            fx.set_param(ROOT, 2.0);
+            fx.set_param(ROOT, 9.0);
+        });
+        assert_eq!(first, second);
     }
 
     #[test]
