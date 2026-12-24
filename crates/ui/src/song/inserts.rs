@@ -440,10 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn effects_list_has_the_thirteen_builtins_with_unique_short_names() {
+    fn effects_list_keeps_the_first_thirteen_and_has_unique_short_names() {
         let shorts: Vec<&str> = EFFECTS.iter().map(|e| e.short).collect();
         assert_eq!(
-            shorts,
+            shorts[..13],
             [
                 "EQ",
                 "Comp",

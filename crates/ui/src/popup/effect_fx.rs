@@ -455,3 +455,34 @@ fn saturation_curve(values: &[f32], theme: &Theme) -> AnyElement {
     .rounded(px(POPUP_RADIUS / 3.0))
     .into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popup::effect_logic::EFFECT_W;
+    use crate::song::inserts::EFFECTS;
+
+    #[test]
+    fn every_choice_fits_into_the_window_and_shows_its_labels() {
+        for effect in &EFFECTS {
+            let Some(kind) = FxKind::from_name(effect.short) else {
+                continue;
+            };
+            for param in (0..kind.param_count()).filter_map(|i| kind.param(i)) {
+                let Control::Choice { labels, .. } = param.control else {
+                    continue;
+                };
+                let width = choice_width(labels);
+                assert!(width <= EFFECT_W - 24.0, "{} {}", effect.short, param.name);
+                let longest = labels.iter().map(|l| l.chars().count()).max().unwrap();
+                let room = width / labels.len() as f32;
+                assert!(
+                    room >= longest as f32 * 6.5,
+                    "{} {}",
+                    effect.short,
+                    param.name
+                );
+            }
+        }
+    }
+}

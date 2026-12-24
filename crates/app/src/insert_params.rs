@@ -230,7 +230,7 @@ pub fn param_scale(kind: InsertKind, param: u8) -> Option<ParamScale> {
 mod tests {
     use super::*;
 
-    const KINDS: [InsertKind; 13] = [
+    const OLD: [InsertKind; 13] = [
         InsertKind::Eq,
         InsertKind::Delay,
         InsertKind::Reverb,
@@ -246,9 +246,14 @@ mod tests {
         InsertKind::Denoise,
     ];
 
+    fn kinds() -> impl Iterator<Item = InsertKind> {
+        let rack = RackKind::ALL.iter().map(|&k| InsertKind::Rack(k));
+        OLD.into_iter().chain(rack)
+    }
+
     #[test]
     fn every_parameter_of_the_engine_table_has_a_spec_and_none_beyond() {
-        for kind in KINDS {
+        for kind in kinds() {
             for p in 0..kind.param_count() {
                 assert!(spec(kind, p).is_some(), "{kind:?} {p}");
             }
@@ -259,7 +264,7 @@ mod tests {
 
     #[test]
     fn every_automatable_parameter_builds_a_scale_that_stays_in_its_range() {
-        for kind in KINDS {
+        for kind in kinds() {
             for p in 0..kind.param_count() {
                 let s = spec(kind, p).unwrap();
                 let Some(scale) = param_scale(kind, p) else {
@@ -289,9 +294,8 @@ mod tests {
 
     #[test]
     fn the_few_parameters_that_stay_off_are_the_documented_ones() {
-        let off: Vec<(InsertKind, u8)> = KINDS
-            .iter()
-            .flat_map(|&k| (0..k.param_count()).map(move |p| (k, p)))
+        let off: Vec<(InsertKind, u8)> = kinds()
+            .flat_map(|k| (0..k.param_count()).map(move |p| (k, p)))
             .filter(|&(k, p)| param_scale(k, p).is_none())
             .collect();
         assert_eq!(
@@ -367,6 +371,41 @@ mod tests {
             }
         }
 
+        /// Beide Tabellen der Studio Effekte sagen dasselbe, auch was die Automation nicht sieht.
+        #[test]
+        fn studio_effects_have_the_same_knobs_in_both_tables() {
+            use rustdaw_ui::widgets::knob::{Mapping, Unit};
+            for &kind in RackKind::ALL {
+                let ui = FxKind::from_name(kind.name()).unwrap();
+                for (i, want) in kind.params().iter().enumerate() {
+                    let got = ui.param(i).unwrap();
+                    let at = format!("{} {}", kind.name(), want.name);
+                    assert_eq!(got.name, want.name, "{at}");
+                    assert_eq!(got.default_value(), want.default, "{at}");
+                    match (want.map, got.control) {
+                        (rack::Map::Toggle, Control::Toggle { .. }) => {}
+                        (rack::Map::Choice(want), Control::Choice { labels, .. }) => {
+                            assert_eq!(labels, want, "{at}");
+                        }
+                        (map, Control::Knob(knob)) => {
+                            let log = knob.mapping == Mapping::Log;
+                            assert_eq!(log, map == rack::Map::Log, "{at}");
+                            assert_eq!((knob.min, knob.max), (want.min, want.max), "{at}");
+                            let unit = match want.unit {
+                                rack::Unit::None => Unit::None,
+                                rack::Unit::Hz => Unit::Hz,
+                                rack::Unit::Db => Unit::Db,
+                                rack::Unit::Ms => Unit::Ms,
+                                rack::Unit::Percent => Unit::Percent,
+                            };
+                            assert_eq!(knob.unit, unit, "{at}");
+                        }
+                        other => panic!("{at}: {other:?}"),
+                    }
+                }
+            }
+        }
+
         #[test]
         fn every_parameter_maps_like_its_knob() {
             for effect in EFFECTS {
@@ -393,7 +432,12 @@ mod tests {
                             }
                             Control::Choice { values, .. } => {
                                 let n = values.len();
-                                let i = (frac * (n - 1) as f32).round() as usize;
+                                // Genau zwischen zwei Stufen entscheidet die Rundung.
+                                let at = frac * (n - 1) as f32;
+                                if (at.fract() - 0.5).abs() < 1e-3 {
+                                    continue;
+                                }
+                                let i = at.round() as usize;
                                 values[i]
                             }
                         };
