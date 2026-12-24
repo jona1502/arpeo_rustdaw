@@ -670,6 +670,8 @@ pub struct SimplePlan {
     noted: Vec<(usize, &'static str, f32)>,
     /// Ob über den Reglern eine flache Zeile steht.
     pub head: bool,
+    /// Ob darunter eine zweite für das Ziel von Tune steht.
+    pub goal: bool,
     /// Ob dazwischen der Balken der Absenkung steht.
     pub reduction: bool,
 }
@@ -694,7 +696,8 @@ impl SimplePlan {
         (!knobs.is_empty()).then_some(Self {
             knobs,
             noted,
-            head: head.is_some() || look.display == Display::Tune,
+            head: head.is_some(),
+            goal: look.display == Display::Tune,
             reduction,
         })
     }
@@ -712,7 +715,8 @@ impl SimplePlan {
     pub fn size(&self) -> (f32, f32) {
         let width = STARS * STAR_W + 2.0 * PAD + 2.0;
         let part = |on: bool, height: f32| if on { height + GAP } else { 0.0 };
-        let top = part(self.head, SIMPLE_ROW_H) + part(self.reduction, REDUCTION_H);
+        let head = part(self.head, SIMPLE_ROW_H) + part(self.goal, SIMPLE_ROW_H);
+        let top = head + part(self.reduction, REDUCTION_H);
         let content = top + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
         let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
         (width, height)
@@ -1117,8 +1121,8 @@ mod tests {
     #[test]
     fn descriptions_name_only_knobs_that_exist() {
         for (name, look) in LOOKS {
-            // Tune wartet noch auf seine neue Tabelle, andere kommen erst.
-            let Some(kind) = FxKind::from_name(name).filter(|_| *name != "Tune") else {
+            // Manche kommen erst.
+            let Some(kind) = FxKind::from_name(name) else {
                 continue;
             };
             let known = |n: &str| {
@@ -1278,7 +1282,7 @@ mod tests {
             assert!(hart.1.contains(name), "{name} wirkt in Hart nicht");
         }
         let (small, full) = (simple.size(), plan.size());
-        assert!(small.0 < full.0 && small.1 < 300.0 && small.1 < full.1);
+        assert!(small.0 < full.0 && small.1 < 350.0 && small.1 < full.1);
         assert!(Plan::new(look, &[], false).simple.is_none());
         assert!(Plan::of(FxKind::Limiter).simple.is_none());
     }

@@ -13,7 +13,9 @@ use gpui::{
 };
 use rustdaw_model::KeyMode;
 
-use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TIME, SEGMENTED_H};
+use crate::design::{
+    DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TIME, SEGMENTED_H,
+};
 use crate::fx_look::{CARD_PAD, GAP, TITLE_H, TUNE_KEY_H, TUNE_LIVE_H, span_w};
 use crate::fx_params::FxKind;
 use crate::layer;
@@ -24,6 +26,7 @@ use crate::tune::{
     Live, NEEDLE_CENTS, NOTE_NAMES, ROWS, Stroke, TuneMap, cents_text, delay_text, key_name,
     note_line, note_name, visible_notes, x_of_age, y_of_pitch,
 };
+use crate::tune_melody::Source;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::segmented::segmented_sized;
 
@@ -35,10 +38,18 @@ const KEYS_H: f32 = TUNE_KEY_H - TITLE_H - 2.0 * CARD_PAD - 2.0;
 /// Breite der Liste mit dem Grundton, in der einfachen Ansicht mit Platz für den Hinweis auf Auto.
 const ROOT_W: f32 = 76.0;
 const ROOT_SIMPLE_W: f32 = 156.0;
-/// Breite der Liste mit der Tonleiter. In der einfachen Ansicht schmaler, wenn der Schalter "Live"
-/// daneben Platz braucht.
+/// Breite der Liste mit der Tonleiter.
 const SCALE_W: f32 = 180.0;
-const SCALE_NARROW_W: f32 = 160.0;
+/// Breite der Liste mit den Spuren in der einfachen Ansicht und neben der Wahl der Oktave.
+const TRACK_SIMPLE_W: f32 = 264.0;
+const TRACK_W: f32 = 200.0;
+/// Breite des Umschalters "Ziel" und der Wahl der Oktave.
+const GOAL_W: f32 = 176.0;
+const OCTAVE_W: f32 = 132.0;
+/// Statt der Liste, solange es keine Spur mit Noten geben kann.
+const NO_TRACK: &str = "Lege eine MIDI Spur mit der Melodie an";
+/// Was die Melodie nicht tut.
+const RHYTHM: &str = "Nur die Tonhöhe folgt, der Rhythmus bleibt wie gesungen";
 /// Weiße Tasten einer Oktave, als Noten ab C.
 const WHITE: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
 /// Schwarze Tasten und nach der wievielten weißen sie sitzen.
@@ -86,7 +97,15 @@ pub struct TuneView {
     delay: Option<f32>,
     root: Option<Entity<Dropdown>>,
     scale: Option<Entity<Dropdown>>,
+    /// Die wählbaren Spuren für die Melodie und ihre Liste (ADR 0075).
+    tracks: Vec<Source>,
+    track: Entity<Dropdown>,
     _subscriptions: Vec<Subscription>,
+}
+
+fn color_of(c: rustdaw_model::Rgb) -> Color {
+    let (r, g, b) = (c.0, c.1, c.2);
+    Color { r, g, b }
 }
 
 /// Öffnet bei einem Rechtsklick auf `el` das MIDI Menü des Reglers `index`.
@@ -124,8 +143,19 @@ impl TuneView {
             Some(list)
         };
         let (root, scale) = (list(map.root, ROOT_W), list(map.scale, SCALE_W));
+        let track = cx.new(|_| {
+            Dropdown::new(Vec::new(), None, theme)
+                .on_layer(layer::EFFECT_WINDOW)
+                .with_width(TRACK_W)
+        });
+        subscriptions.push(cx.subscribe(&track, |view: &mut Self, _, event, cx| {
+            let DropdownEvent::Selected(at) = *event;
+            view.choose_track(at, cx);
+        }));
         let view = Self {
             theme,
+            tracks: Vec::new(),
+            track,
             values: values.to_vec(),
             live: Live::default(),
             project_key: None,
@@ -144,20 +174,16 @@ impl TuneView {
     pub fn set_simple(&mut self, simple: bool, cx: &mut Context<Self>) {
         self.simple = simple;
         self.show_key(cx);
+        let width = if simple { TRACK_SIMPLE_W } else { TRACK_W };
+        self.track.update(cx, |l, cx| l.set_width(width, cx));
         cx.notify();
     }
 
     /// Die Listen zeigen, was die Regler sagen.
     fn show_key(&self, cx: &mut Context<Self>) {
-        let (root, scale) = match (self.simple, self.map.live) {
-            (false, _) => (ROOT_W, SCALE_W),
-            (true, None) => (ROOT_SIMPLE_W, SCALE_W),
-            (true, Some(_)) => (ROOT_W, SCALE_NARROW_W),
-        };
-        for (list, width) in [(&self.root, root), (&self.scale, scale)] {
-            if let Some(list) = list {
-                list.update(cx, |l, cx| l.set_width(width, cx));
-            }
+        let root = if self.simple { ROOT_SIMPLE_W } else { ROOT_W };
+        if let Some(list) = &self.root {
+            list.update(cx, |l, cx| l.set_width(root, cx));
         }
         for (index, list) in [(self.map.root, &self.root), (self.map.scale, &self.scale)] {
             if let (Some(index), Some(list)) = (index, list) {
@@ -168,6 +194,54 @@ impl TuneView {
                 });
             }
         }
+    }
+
+    /// Die Liste der Spuren zeigt die gewählte.
+    fn show_track(&self, cx: &mut Context<Self>) {
+        let wanted = self.map.source_of(&self.values);
+        let at = self.tracks.iter().position(|t| Some(t.id) == wanted);
+        self.track.update(cx, |l, cx| match at {
+            Some(at) => l.set_selected(Some(at), cx),
+            None if wanted.is_some() => l.show("Spur fehlt, neu wählen", cx),
+            None => l.show("Spur wählen", cx),
+        });
+    }
+
+    /// Die Spuren, die eine Melodie vorgeben können.
+    pub fn set_tracks(&mut self, tracks: &[Source], cx: &mut Context<Self>) {
+        if self.tracks == tracks {
+            return;
+        }
+        self.tracks = tracks.to_vec();
+        let item = |t: &Source| (t.name.clone(), color_of(t.color));
+        let items = tracks.iter().map(item).collect();
+        self.track.update(cx, |l, cx| l.set_colored(items, cx));
+        self.show_track(cx);
+        cx.notify();
+    }
+
+    /// Eine Spur gibt ab jetzt die Noten vor.
+    fn choose_track(&mut self, at: usize, cx: &mut Context<Self>) {
+        if let Some(track) = self.tracks.get(at) {
+            let changes = self.map.follow(&self.values, track.id);
+            let label = format!("Tune folgt \u{201e}{}\u{201c}", track.name);
+            cx.emit(TuneEvent::Set { changes, label });
+        }
+    }
+
+    /// Schaltet zwischen Tonart und Melodie um.
+    fn choose_goal(&mut self, at: usize, cx: &mut Context<Self>) {
+        let changes = self.map.switch_goal(&self.values, at, &self.tracks);
+        if !changes.is_empty() {
+            let label = "Ziel von Tune".to_owned();
+            cx.emit(TuneEvent::Set { changes, label });
+        }
+    }
+
+    /// Ob eine Spur, die es gibt, die Noten vorgibt.
+    fn led(&self) -> bool {
+        let source = self.map.source_of(&self.values);
+        self.map.follows(&self.values) && self.tracks.iter().any(|t| Some(t.id) == source)
     }
 
     /// Die Regler und ihre Gruppen.
@@ -183,7 +257,11 @@ impl TuneView {
     /// Wechselt das Theme.
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        for list in [&self.root, &self.scale].into_iter().flatten() {
+        for list in [&self.root, &self.scale]
+            .into_iter()
+            .flatten()
+            .chain([&self.track])
+        {
             list.update(cx, |l, cx| l.set_theme(theme, cx));
         }
         cx.notify();
@@ -204,6 +282,9 @@ impl TuneView {
         }
         if [self.map.key_mode, self.map.root, self.map.scale].contains(&Some(index)) {
             self.show_key(cx);
+        }
+        if self.map.source == Some(index) {
+            self.show_track(cx);
         }
         cx.notify();
     }
@@ -282,6 +363,8 @@ impl TuneView {
     fn allowed(&self) -> u16 {
         match self.live.voice() {
             Some(voice) => voice.notes,
+            // Zwischen den Tönen gibt die Melodie keine Note vor.
+            None if self.led() => 0,
             None => self.map.allowed(&self.values, self.detected()),
         }
     }
@@ -463,11 +546,80 @@ impl TuneView {
         Some(with_menu(frame.child(list.clone()?), index?, cx))
     }
 
-    /// Automatik, Grundton, Tonleiter, die erkannte Tonart und die des Projekts.
+    /// Ein Umschalter mit seinem MIDI Menü.
+    fn segments(
+        &self,
+        id: &'static str,
+        index: usize,
+        width: f32,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        let view = cx.entity();
+        let switch = segmented_sized(
+            id,
+            self.map.labels(index),
+            self.map.chosen(index, &self.values),
+            width,
+            &self.theme,
+            move |at, _, cx| view.update(cx, |view, cx| pick(view, at, cx)),
+        );
+        let frame = div().debug_selector(move || id.into()).flex_none();
+        with_menu(frame.child(switch), index, cx)
+    }
+
+    /// Der Umschalter "Ziel": Tonart oder Melodie.
+    fn goal_switch(&self, cx: &Context<Self>) -> Option<Div> {
+        let index = self.map.goal?;
+        Some(self.segments("tune-goal", index, GOAL_W, Self::choose_goal, cx))
+    }
+
+    /// Die Liste der Spuren, ohne eine der Hinweis.
+    fn track_list(&self) -> Div {
+        let frame = div().debug_selector(|| "tune-source".into()).flex_none();
+        if self.tracks.is_empty() {
+            frame.child(small(NO_TRACK, &self.theme))
+        } else {
+            frame.child(self.track.clone())
+        }
+    }
+
+    /// Spur und Oktave der Melodie, in der Karte statt der Tonart.
+    fn melody_lines(&self, cx: &Context<Self>) -> [Div; 2] {
+        let octave = self.map.octave.filter(|_| !self.tracks.is_empty());
+        let octave = octave.map(|index| {
+            let pick = move |view: &mut Self, at: usize, cx: &mut Context<Self>| {
+                if let Some(value) = view.map.choice_value(index, at) {
+                    cx.emit(TuneEvent::Param { index, value });
+                }
+            };
+            let switch = self.segments("tune-octave", index, OCTAVE_W, pick, cx);
+            [small("Oktave", &self.theme), switch]
+        });
+        let line = || div().flex().items_center().gap(px(8.0)).h(px(DROPDOWN_H));
+        [
+            line()
+                .child(self.track_list())
+                .children(octave.into_iter().flatten()),
+            line().child(small(RHYTHM, &self.theme)),
+        ]
+    }
+
+    /// Woher die Noten kommen: Automatik, Grundton, Tonleiter, die erkannte Tonart und die des
+    /// Projekts, oder eine Melodie.
     fn key_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         if self.root.is_none() && self.scale.is_none() {
             return None;
+        }
+        if self.map.follows(&self.values) {
+            return Some(
+                card("Ziel", 2, TUNE_KEY_H, &t)
+                    .gap(px(6.0))
+                    .children(self.goal_switch(cx))
+                    .children(self.melody_lines(cx))
+                    .into_any_element(),
+            );
         }
         let auto = self.map.automatic(&self.values);
         let switch = self.map.key_mode.map(|index| {
@@ -532,7 +684,12 @@ impl TuneView {
                 &t,
             )))
             .child(self.adopt_button("tune-adopt", "Übernehmen".to_owned(), self.detected(), cx));
-        let project = div().flex().items_center().gap(px(8.0)).h(px(SEGMENTED_H));
+        let project = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(SEGMENTED_H))
+            .children(self.goal_switch(cx));
         let project = match self.project_key {
             Some(key) => {
                 let text = format!("Aus Projekt: {}", key_name(key.0, key.1));
@@ -541,11 +698,11 @@ impl TuneView {
             None => project.child(small("Das Projekt hat keine Tonart", &t)),
         };
         Some(
-            card("Tonart", 2, TUNE_KEY_H, &t)
+            card("Ziel", 2, TUNE_KEY_H, &t)
                 .gap(px(6.0))
+                .child(project)
                 .child(fields)
                 .child(detected)
-                .child(project)
                 .into_any_element(),
         )
     }
@@ -594,6 +751,8 @@ impl TuneView {
             self.allowed(),
             self.live.voice().map(|v| v.target.rem_euclid(12)),
         );
+        // Bei einer Melodie zeigt die Klaviatur nur, welche Note gerade gilt.
+        let led = self.map.follows(&self.values);
         let white_w = KEYS_W / WHITE.len() as f32;
         let black_w = white_w * 0.62;
         let key = |note: usize, black: bool| {
@@ -635,7 +794,7 @@ impl TuneView {
                     )
                 })
                 .child(NOTE_NAMES[note])
-                .when_some(index, |d, index| {
+                .when_some(index.filter(|_| !led), |d, index| {
                     with_menu(d, index, cx)
                         .cursor_pointer()
                         .occlude()
@@ -656,7 +815,12 @@ impl TuneView {
             let place = key(note, true).left(px(white_w * after - black_w / 2.0));
             keys = keys.child(place.w(px(black_w)).h(px(KEYS_H * 0.6)));
         }
-        card("Erlaubte Noten", 2, TUNE_KEY_H, &t)
+        let title = if led {
+            "Note der Melodie"
+        } else {
+            "Erlaubte Noten"
+        };
+        card(title, 2, TUNE_KEY_H, &t)
             .child(keys)
             .into_any_element()
     }
@@ -795,11 +959,21 @@ impl Render for LiveSwitch {
 impl Render for TuneView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.simple {
+            let fields = div().flex().items_center().gap(px(GAP));
+            let fields = if self.map.follows(&self.values) {
+                fields.child(self.track_list())
+            } else {
+                fields
+                    .children(self.list("tune-root", &self.root, self.map.root, cx))
+                    .children(self.list("tune-scale", &self.scale, self.map.scale, cx))
+            };
             return div()
                 .flex()
-                .gap(px(GAP))
-                .children(self.list("tune-root", &self.root, self.map.root, cx))
-                .children(self.list("tune-scale", &self.scale, self.map.scale, cx));
+                .items_center()
+                .justify_between()
+                .w_full()
+                .children(self.goal_switch(cx))
+                .child(fields);
         }
         let live = div()
             .flex()

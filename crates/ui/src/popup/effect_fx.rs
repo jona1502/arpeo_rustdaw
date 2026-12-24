@@ -263,6 +263,9 @@ impl KnobSet {
         if simple.is_some() && own.is_some_and(|t| t.read(cx).map().own_notes(values)) {
             noted.push("Eigene Noten");
         }
+        if simple.is_some() && own.is_some_and(|t| t.read(cx).map().exact_octave(values)) {
+            noted.push("Oktave");
+        }
         noted
     }
 
@@ -358,6 +361,10 @@ pub fn fx_body(
 ) -> AnyElement {
     let kind = set.kind;
     let current = values.values(key, kind);
+    let follows = set
+        .tune
+        .as_ref()
+        .is_some_and(|t| t.read(cx).map().follows(&current));
     let shell = cx.entity();
     let setter = move |index: usize| {
         let shell = shell.clone();
@@ -433,8 +440,10 @@ pub fn fx_body(
     };
     let plan = &set.plan;
     let mode = plan.choice.and_then(|index| Some(choice(index)?.3));
+    // Neben einer Melodie ist kein Fehler Absicht, Flex ruht.
+    let rests = move |index: usize| follows && kind.param(index).is_some_and(|p| p.name == "Flex");
     let fade = |index: usize, cell: AnyElement| {
-        if mode.is_some_and(|mode| plan.is_idle(index, mode)) {
+        if rests(index) || mode.is_some_and(|mode| plan.is_idle(index, mode)) {
             div().opacity(IDLE_OPACITY).child(cell).into_any_element()
         } else {
             cell
@@ -453,7 +462,10 @@ pub fn fx_body(
             .live
             .clone()
             .map(|(index, live)| midi(index, tight(), live.into_any_element()));
-        let head: Vec<AnyElement> = main.into_iter().chain(live).chain(tune).collect();
+        let heads = vec![
+            main.into_iter().chain(live).collect(),
+            tune.into_iter().collect(),
+        ];
         let meter = set
             .meter
             .clone()
@@ -461,7 +473,7 @@ pub fn fx_body(
         let knobs = simple.knobs.iter();
         let knobs =
             knobs.filter_map(|&(index, _)| Some(midi(index, tight(), fade(index, knob(index)?))));
-        return simple_view(head, meter, knobs);
+        return simple_view(heads, meter, knobs);
     }
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;

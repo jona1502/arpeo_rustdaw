@@ -11,6 +11,7 @@ use rustdaw_model::KeyMode;
 
 use crate::fx_params::{Control, FxKind, FxParam};
 use crate::link::{PitchFrame, ToneFrame};
+use crate::tune_melody::SOURCE;
 
 /// Namen der zwölf Noten ab C, wie die Regler des Effekts sie nennen.
 pub const NOTE_NAMES: [&str; 12] = [
@@ -21,8 +22,7 @@ const ALL_NOTES: u16 = 0xfff;
 /// Beschriftung der festen Tonart im Regler "Tonart".
 const FIXED: &str = "Fest";
 
-/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht. Neben
-/// dem Schalter "Live" ist nur Platz für das erste Wort.
+/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht.
 const AUTO_TEXT: &str = "Auto (Erweitert)";
 
 /// Der Regler für den Betrieb ohne Verzögerung und sein Eintrag, bei dem er gilt.
@@ -114,6 +114,12 @@ pub struct TuneMap {
     pub notes: [Option<usize>; 12],
     /// Betrieb ohne Verzögerung, "Aus" und "An".
     pub live: Option<usize>,
+    /// Woher die Noten kommen: Tonart oder Melodie (ADR 0075).
+    pub goal: Option<usize>,
+    /// Oktave der Melodie.
+    pub octave: Option<usize>,
+    /// Spur der Melodie.
+    pub source: Option<usize>,
 }
 
 impl TuneMap {
@@ -142,6 +148,9 @@ impl TuneMap {
             scale: choice("Tonleiter"),
             notes: NOTE_NAMES.map(note),
             live: choice(LIVE),
+            goal: choice("Ziel"),
+            octave: choice("Oktave"),
+            source: params.iter().position(|p| p.name == SOURCE),
             params: Vec::new(),
         };
         map.params = params;
@@ -152,6 +161,7 @@ impl TuneMap {
     pub fn claims(&self, index: usize) -> bool {
         [self.key_mode, self.root, self.scale, self.live]
             .into_iter()
+            .chain([self.goal, self.octave, self.source])
             .chain(self.notes)
             .any(|i| i == Some(index))
     }
@@ -227,11 +237,7 @@ impl TuneMap {
         if !self.automatic(values) {
             Ok(at)
         } else if simple && self.root == Some(index) {
-            Err(if self.live.is_some() {
-                "Auto"
-            } else {
-                AUTO_TEXT
-            })
+            Err(AUTO_TEXT)
         } else {
             Err(self.labels(index).get(at).copied().unwrap_or_default())
         }
@@ -567,7 +573,7 @@ mod tests {
         assert!(!map.live_on(&[1.0, 0.0]) && map.live_on(&[0.0, 1.0]));
         assert_eq!(map.flip_live(&[0.0, 0.0]), Some((1, 1.0)));
         assert_eq!(map.flip_live(&[0.0, 1.0]), Some((1, 0.0)));
-        assert_eq!(map.shown(3, true, &[0.0; 4]), Err("Auto"));
+        assert_eq!(map.shown(3, true, &[0.0; 4]), Err("Auto (Erweitert)"));
         let without = TuneMap::new(vec![toggle("Mix", false)]);
         assert!(!without.live_on(&[1.0]) && without.flip_live(&[1.0]).is_none());
     }

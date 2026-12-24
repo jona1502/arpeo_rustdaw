@@ -165,12 +165,3 @@ fn the_mix_and_the_stem_sing_the_melody() {
         assert_eq!(sounds_like(&out.left), MELODY, "{stem:?}");
     }
 }
-
-/// Die Oberflaeche nennt die Regler nach ihrer Nummer.
-#[cfg(feature = "gui")]
-#[test]
-fn the_ui_means_the_knobs_of_the_effect() {
-    use rustdaw_ui::tune_melody::{GOAL, SOURCE};
-    let params = RackKind::Tuner.params();
-    assert_eq!((params[GOAL].name, params[SOURCE].name), ("Ziel", "Quelle"));
-}

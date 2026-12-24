@@ -238,10 +238,10 @@ pub fn main_choice(
     row(buttons).w_full().into_any_element()
 }
 
-/// Die einfache Ansicht: `head` in einer flachen Zeile, darunter die Anzeige und die Regler gleich
+/// Die einfache Ansicht: je Eintrag von `heads` eine flache Zeile, darunter die Anzeige und die Regler gleich
 /// groß nebeneinander. Was fehlt, nimmt keinen Platz ein.
 pub fn simple_view(
-    head: Vec<AnyElement>,
+    heads: Vec<Vec<AnyElement>>,
     display: Option<AnyElement>,
     knobs: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
@@ -252,16 +252,19 @@ pub fn simple_view(
         .flex()
         .flex_col()
         .gap(px(GAP))
-        .when(!head.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(SIMPLE_ROW_H))
-                    .children(head),
-            )
-        })
+        .children(
+            heads
+                .into_iter()
+                .filter(|head| !head.is_empty())
+                .map(|head| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .h(px(SIMPLE_ROW_H))
+                        .children(head)
+                }),
+        )
         .children(display)
         .child(div().flex().py(px(STAR_PAD)).children(knobs))
         .into_any_element()
