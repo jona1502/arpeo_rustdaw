@@ -215,7 +215,7 @@ impl Effect for Phaser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, gain_db_at, noise, notch_freq, sine};
+    use crate::testutil::{SR, gain_db_at, noise, notch_freq, sine, turn_click};
 
     fn run(fx: &mut Phaser, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
         let mut l = input.to_vec();
@@ -403,5 +403,20 @@ mod tests {
         fx.reset();
         let (l, r) = run(&mut fx, &vec![0.0; 4800]);
         assert!(l.iter().chain(&r).all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn jumping_the_center_does_not_click() {
+        for hz in [41.3, 223.7] {
+            let make = || {
+                let mut fx = Phaser::new(SR, SR);
+                fx.set_feedback(0.7);
+                fx.set_stages(12);
+                fx.set_mix(1.0);
+                fx
+            };
+            let click = turn_click(make, |fx, t| fx.set_center_hz(100.0 * 80f32.powf(t)), hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }
