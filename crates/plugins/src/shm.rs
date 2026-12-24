@@ -19,7 +19,11 @@
 //! Schreibnummer `note_write` (nur Client) und Lesenummer `note_read` (nur Host). Er ist nicht an
 //! einen Block gebunden: fällt ein Block aus, kommen seine Noten mit dem nächsten, ein Loslassen
 //! geht also nie verloren. Läuft er voll, erhöht der Client `note_panic` und der Host lässt alles
-//! los und überspringt die Noten vor `note_panic_at`. Position, Tempo und Laufen des Transports stehen als einzelne Wörter im Kopf.
+//! los und überspringt die Noten vor `note_panic_at`.
+//!
+//! Automation der Parameter kommt über einen zweiten Ring gleicher Bauart ([`pack_param`],
+//! `param_write`, `param_read`), die Werte normalisiert von 0 bis 1. Ist er voll, nimmt der Client
+//! nichts an und versucht es mit dem nächsten Block wieder. Position, Tempo und Laufen des Transports stehen als einzelne Wörter im Kopf.
 //!
 //! Die Größe des `memfd` ist versiegelt (`F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_SEAL`): ein
 //! Plugin Prozess, der die Datei verkleinert, würde sonst beim nächsten Zugriff der DAW ein
@@ -35,7 +39,7 @@ use rustix::mm::{MapFlags, ProtFlags};
 /// Kennung am Anfang des Blocks, `RDPH` als Little Endian.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RDPH");
 /// Version des Aufbaus. Eine Änderung am Kopf erhöht sie.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Höchstens so viele Kanäle je Richtung. Stufe 2 kennt nur Stereo.
 pub const MAX_CHANNELS: u32 = 2;
 /// Höchste Blockgröße in Frames.
@@ -52,6 +56,22 @@ pub const RESULT_BAD_BLOCK: u32 = 3;
 
 /// Plätze im Noten Ring, eine Zweierpotenz.
 pub const NOTE_RING: usize = 1024;
+
+/// Plätze im Ring der Automation, eine Zweierpotenz.
+pub const PARAM_RING: usize = 1024;
+
+/// Ein Wert der Automation als Wort für den Ring: Kennung des Parameters (obere 32 Bit) und der
+/// normalisierte Wert (Bits eines `f32`).
+pub fn pack_param(id: u32, value: f32) -> u64 {
+    u64::from(id) << 32 | u64::from(value.to_bits())
+}
+
+/// Kennung und Wert aus einem Wort des Rings, der Wert auf 0 bis 1 begrenzt (nicht endlich ist 0).
+pub fn unpack_param(word: u64) -> (u32, f32) {
+    let value = f32::from_bits(word as u32);
+    let value = if value.is_finite() { value } else { 0.0 };
+    ((word >> 32) as u32, value.clamp(0.0, 1.0))
+}
 
 /// Eine Note im Ring: Frame im Block (untere 32 Bit), Anschlag (16 Bit), Tonhöhe (8 Bit) und ob
 /// sie beginnt (oberstes Byte).
@@ -103,6 +123,8 @@ pub struct Header {
     pub max_frames: AtomicU32,
     /// Abstand des Noten Rings vom Anfang in Bytes.
     pub notes_offset: AtomicU32,
+    /// Abstand des Rings der Automation vom Anfang in Bytes.
+    pub params_offset: AtomicU32,
     /// Abstand des ersten Eingangs Puffers vom Anfang in Bytes.
     pub input_offset: AtomicU32,
     /// Abstand des ersten Ausgangs Puffers vom Anfang in Bytes.
@@ -123,6 +145,10 @@ pub struct Header {
     pub note_read: AtomicU32,
     /// Ändert sich der Wert, lässt der Host alle Noten los.
     pub note_panic: AtomicU32,
+    /// So viele Werte der Automation hat der Client bisher in den Ring gelegt.
+    pub param_write: AtomicU32,
+    /// So viele Werte der Automation hat der Host bisher aus dem Ring genommen.
+    pub param_read: AtomicU32,
     /// Ob der Transport läuft (nicht 0).
     pub playing: AtomicU32,
     /// Kennung des Audio Threads im Host (`gettid`), 0 solange er nicht läuft.
@@ -150,6 +176,8 @@ pub struct Layout {
     pub max_frames: u32,
     /// Abstand des Noten Rings in Bytes.
     pub notes_offset: usize,
+    /// Abstand des Rings der Automation in Bytes.
+    pub params_offset: usize,
     /// Abstand des ersten Eingangs Puffers in Bytes.
     pub input_offset: usize,
     /// Abstand des ersten Ausgangs Puffers in Bytes.
@@ -171,12 +199,14 @@ impl Layout {
         }
         let buffers = align_up(channels as usize * max_frames as usize * 4);
         let notes_offset = align_up(size_of::<Header>());
-        let input_offset = notes_offset + align_up(NOTE_RING * size_of::<u64>());
+        let params_offset = notes_offset + align_up(NOTE_RING * size_of::<u64>());
+        let input_offset = params_offset + align_up(PARAM_RING * size_of::<u64>());
         let output_offset = input_offset + buffers;
         Some(Self {
             channels,
             max_frames,
             notes_offset,
+            params_offset,
             input_offset,
             output_offset,
             total_size: output_offset + buffers,
@@ -200,6 +230,7 @@ impl Layout {
             .ok_or("ungültige Kanäle oder Blockgröße im geteilten Speicher")?;
         let matches = get(&header.header_size) as usize == size_of::<Header>()
             && get(&header.notes_offset) as usize == layout.notes_offset
+            && get(&header.params_offset) as usize == layout.params_offset
             && get(&header.input_offset) as usize == layout.input_offset
             && get(&header.output_offset) as usize == layout.output_offset
             && get(&header.total_size) as usize == layout.total_size
@@ -249,6 +280,7 @@ impl SharedBlock {
         set(&h.channels, layout.channels as usize);
         set(&h.max_frames, layout.max_frames as usize);
         set(&h.notes_offset, layout.notes_offset);
+        set(&h.params_offset, layout.params_offset);
         set(&h.input_offset, layout.input_offset);
         set(&h.output_offset, layout.output_offset);
         set(&h.total_size, layout.total_size);
@@ -269,6 +301,7 @@ impl SharedBlock {
             channels: 0,
             max_frames: 0,
             notes_offset: 0,
+            params_offset: 0,
             input_offset: 0,
             output_offset: 0,
             total_size: file_size,
@@ -314,12 +347,22 @@ impl SharedBlock {
 
     /// Platz `index` im Noten Ring, `index` zählt fortlaufend und läuft um.
     pub fn note(&self, index: u32) -> &AtomicU64 {
-        let slot = index as usize % NOTE_RING;
-        let offset = self.layout.notes_offset + slot * size_of::<u64>();
+        self.word(self.layout.notes_offset, index as usize % NOTE_RING)
+    }
+
+    /// Platz `index` im Ring der Automation, `index` zählt fortlaufend und läuft um.
+    pub fn param(&self, index: u32) -> &AtomicU64 {
+        self.word(self.layout.params_offset, index as usize % PARAM_RING)
+    }
+
+    /// Wort `slot` des Rings, der bei `base` beginnt. `slot` muss unter seiner Größe liegen.
+    fn word(&self, base: usize, slot: usize) -> &AtomicU64 {
+        let offset = base + slot * size_of::<u64>();
         debug_assert!(offset + size_of::<u64>() <= self.len);
-        // SAFETY: `Layout::new` legt `NOTE_RING` Wörter hinter den Kopf, auf 64 Bytes
-        // ausgerichtet und innerhalb von `total_size <= len` (beim Öffnen gegen die Dateigröße
-        // geprüft), `slot` liegt darunter. `AtomicU64` erlaubt jedes Bitmuster und gleichzeitige
+        // SAFETY: `Layout::new` legt `NOTE_RING` und `PARAM_RING` Wörter hinter den Kopf, auf 64
+        // Bytes ausgerichtet und innerhalb von `total_size <= len` (beim Öffnen gegen die
+        // Dateigröße geprüft). `note` und `param`, die einzigen Aufrufer, geben den Anfang ihres
+        // Rings und einen `slot` unter seiner Größe. `AtomicU64` erlaubt jedes Bitmuster und gleichzeitige
         // Zugriffe, die Abbildung lebt so lange wie `self`.
         unsafe { &*self.ptr.as_ptr().add(offset).cast::<AtomicU64>() }
     }
@@ -409,6 +452,27 @@ mod tests {
         block
             .note(NOTE_RING as u32 - 1)
             .store(u64::MAX, Ordering::Relaxed);
+        assert_eq!(block.input(0)[0].load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn automation_survives_the_ring_and_stays_between_notes_and_audio() {
+        let (block, fd) = SharedBlock::create(2, 64).unwrap();
+        let other = SharedBlock::open(&fd).unwrap();
+        let word = pack_param(u32::MAX - 1, 0.625);
+        block
+            .param(PARAM_RING as u32 + 2)
+            .store(word, Ordering::Relaxed);
+        let got = unpack_param(other.param(2).load(Ordering::Relaxed));
+        assert_eq!(got, (u32::MAX - 1, 0.625));
+        assert_eq!(unpack_param(pack_param(1, f32::NAN)), (1, 0.0));
+        assert_eq!(unpack_param(pack_param(1, 7.0)), (1, 1.0));
+        block.param(0).store(u64::MAX, Ordering::Relaxed);
+        block
+            .param(PARAM_RING as u32 - 1)
+            .store(u64::MAX, Ordering::Relaxed);
+        let last = block.note(NOTE_RING as u32 - 1).load(Ordering::Relaxed);
+        assert_eq!(last, 0);
         assert_eq!(block.input(0)[0].load(Ordering::Relaxed), 0);
     }
 

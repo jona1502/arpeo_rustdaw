@@ -43,6 +43,8 @@ pub struct ParamInfo {
     pub stepped: bool,
     /// Nicht zum Verstellen gedacht: versteckt oder nur zum Lesen.
     pub hidden: bool,
+    /// Darf von einer Automation geführt werden.
+    pub automatable: bool,
     /// Aktueller Wert als Text des Plugins, leer wenn es keinen liefert.
     pub text: String,
 }
@@ -188,7 +190,7 @@ impl Reply {
             Self::Unsupported(text) => format!("unsupported {}", escape(text)),
             Self::Error(text) => format!("error {}", escape(text)),
             Self::Param(p) => format!(
-                "param {} {} {} {} {} {} {} {}\t{}",
+                "param {} {} {} {} {} {} {} {} {}\t{}",
                 p.id,
                 p.min,
                 p.max,
@@ -196,6 +198,7 @@ impl Reply {
                 p.value,
                 u8::from(p.stepped),
                 u8::from(p.hidden),
+                u8::from(p.automatable),
                 escape(&p.name.replace('\t', " ")),
                 escape(&p.text)
             ),
@@ -278,7 +281,7 @@ fn latency_value(text: &str) -> Option<u32> {
 }
 
 fn parse_param(text: &str) -> Option<ParamInfo> {
-    let mut parts = text.splitn(8, ' ');
+    let mut parts = text.splitn(9, ' ');
     let id = parts.next()?.parse().ok()?;
     let min = finite(parts.next()?)?;
     let max = finite(parts.next()?)?;
@@ -286,6 +289,7 @@ fn parse_param(text: &str) -> Option<ParamInfo> {
     let value = finite(parts.next()?)?;
     let stepped = flag(parts.next()?)?;
     let hidden = flag(parts.next()?)?;
+    let automatable = flag(parts.next()?)?;
     let (name, shown) = parts.next()?.split_once('\t')?;
     let (name, shown) = (unescape(name)?, unescape(shown)?);
     (min <= max).then_some(ParamInfo {
@@ -297,6 +301,7 @@ fn parse_param(text: &str) -> Option<ParamInfo> {
         value,
         stepped,
         hidden,
+        automatable,
         text: shown,
     })
 }
@@ -393,6 +398,7 @@ mod tests {
                 value: 0.30000000000000004,
                 stepped: true,
                 hidden: false,
+                automatable: true,
                 text: "30 %".into(),
             }),
             Reply::End,
@@ -407,11 +413,12 @@ mod tests {
     #[test]
     fn foreign_replies_out_of_bounds_are_rejected() {
         for line in [
-            "param 1 0 1 0.5 inf 0 0 Gain\t",
-            "param 1 2 1 1 1 0 0 umgekehrt\t",
-            "param x 0 1 0 0 0 0 Gain\t",
-            "param 1 0 1 0 0 0 2 Gain\t",
-            "param 1 0 1 0 0 0 0 ohne Text",
+            "param 1 0 1 0.5 inf 0 0 1 Gain\t",
+            "param 1 2 1 1 1 0 0 1 umgekehrt\t",
+            "param x 0 1 0 0 0 0 1 Gain\t",
+            "param 1 0 1 0 0 0 2 1 Gain\t",
+            "param 1 0 1 0 0 0 0 2 Gain\t",
+            "param 1 0 1 0 0 0 0 1 ohne Text",
             "state 99999999999",
             "status 1 1",
             "status 1 1 1 1",
