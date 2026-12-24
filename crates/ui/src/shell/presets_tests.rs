@@ -347,3 +347,37 @@ fn opening_the_list_of_a_window_behind_brings_it_to_the_front(cx: &mut TestAppCo
     t.keys("enter");
     assert_eq!(t.names(), ["Da"], "das Feld hat den Fokus");
 }
+
+#[gpui::test]
+fn after_loading_the_space_key_plays_again(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    t.click("effect-presets");
+    t.click("preset-factory-0");
+    assert!(t.is_open(), "die Liste bleibt zum Vergleichen offen");
+    let plays = |t: &Setup| {
+        let sent = t.probe.sent();
+        sent.iter().filter(|c| matches!(c, Command::Play)).count()
+    };
+    assert_eq!(plays(&t), 0);
+    t.keys("space");
+    assert_eq!(plays(&t), 1, "die Leertaste gehört wieder der Wiedergabe");
+    // Ein Klick in das Feld holt die Tasten zurück.
+    t.click("preset-name");
+    t.cx.simulate_input("A b");
+    t.keys("enter");
+    assert_eq!(t.names(), ["A b"]);
+    assert_eq!(plays(&t), 1);
+}
+
+#[gpui::test]
+fn after_loading_escape_still_closes_the_list_first(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    t.click("effect-presets");
+    t.click("preset-factory-0");
+    t.keys("escape");
+    assert!(!t.is_open());
+    let windows = |t: &mut Setup| t.shell.read_with(t.cx, |s, _| s.effects.keys().len());
+    assert_eq!(windows(&mut t), 1);
+    t.keys("escape");
+    assert_eq!(windows(&mut t), 0);
+}

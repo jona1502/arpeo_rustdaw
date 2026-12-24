@@ -442,6 +442,7 @@ impl PresetPanel {
             _ => self.name.clone(),
         };
         let field = one_line(shown)
+            .debug_selector(|| "preset-name".into())
             .flex()
             .items_center()
             .h(px(ROW_H))
