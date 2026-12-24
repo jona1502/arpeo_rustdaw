@@ -1,10 +1,13 @@
 //! Hält Reglerwerte und Fenster der Insert Effekte bei ihrem Effekt: beim Umsortieren, beim Kopieren
-//! auf eine andere Spur und über Undo und Redo. Beides liegt außerhalb des Projekts (ADR 0017).
+//! auf eine andere Spur, beim Duplizieren einer Spur und über Undo und Redo. Beides liegt außerhalb des Projekts (ADR 0017).
+
+use rustdaw_model::INSERT_SLOTS;
 
 use super::*;
 use crate::fxdrop::{FxDrag, FxOwner, FxSource};
 use crate::history::{InsertChanges, InsertState};
 use crate::mixer::full::insert_move::SlotOrder;
+use crate::song::track_ops::DuplicateTrackEdit;
 
 impl Shell {
     /// Das Projekt hat Plätze umsortiert: Werte und Fenster ziehen nach, die Engine bekommt die
@@ -78,6 +81,27 @@ impl Shell {
         let (_, kind) = self.effect_at(key, cx)?;
         let values = self.effects.values().values(key, kind);
         Some(InsertState { key, kind, values })
+    }
+
+    /// Die eingebauten Effekte einer duplizierten Spur bekommen die Werte des Originals.
+    pub(super) fn fill_duplicate(&mut self, copy: &DuplicateTrackEdit, cx: &mut Context<Self>) {
+        // Die Kopie steht direkt hinter dem Original.
+        let tracks = &self.song_page.read(cx).project().tracks;
+        let Some(original) = copy.index.checked_sub(1).and_then(|i| tracks.get(i)) else {
+            return;
+        };
+        let original = InsertOwner::Track(original.id);
+        for slot in 0..INSERT_SLOTS {
+            if let Some((_, kind)) = self.effect_at((original, slot), cx) {
+                let state = InsertState {
+                    key: (InsertOwner::Track(copy.track.id), slot),
+                    kind,
+                    values: self.effects.values().values((original, slot), kind),
+                };
+                self.apply_insert_state(Some(state), cx);
+            }
+        }
+        self.resend_params();
     }
 
     /// Hat `step` den gezogenen Effekt eingesetzt, bekommt er die Werte des Originals.
