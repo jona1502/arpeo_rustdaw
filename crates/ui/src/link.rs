@@ -10,6 +10,7 @@ use rustdaw_model::{ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
 
 use crate::fx_params::FxKind;
+use crate::midi_learn::{ControlMove, MidiControl};
 use crate::popup::effect_logic::InsertOwner;
 
 /// Reserviert für die Master Lautstärke: `Command::SetParam` mit diesem Parameter trägt als
@@ -213,6 +214,18 @@ pub trait EngineLink: 'static {
         Vec::new()
     }
 
+    /// Die seit dem letzten Aufruf bewegten Controller, je Controller nur die letzte Stellung
+    /// (ADR 0071). Es kommen nur die aus [`Self::claim_controls`].
+    fn take_controls(&mut self) -> Vec<ControlMove> {
+        Vec::new()
+    }
+
+    /// Diese Controller gehören ab jetzt der Oberfläche statt dem Instrument, mit `learning`
+    /// vorübergehend alle. Ersetzt den vorigen Aufruf.
+    fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
+        let _ = (controls, learning);
+    }
+
     /// Teilt der Engine einen Reglerwert eines Insert Effekts mit: Spur `track`, Platz `slot`
     /// (0 ist A), Art `kind` und Parameter `index` in der Reihenfolge der Engine
     /// ([`crate::fx_params`]), `value` schon geklemmt.
@@ -262,6 +275,9 @@ mod recording {
         live: Vec<LiveMsg>,
         targets: Vec<Option<usize>>,
         played: Vec<(u8, u8)>,
+        controls: Vec<ControlMove>,
+        claimed: Vec<MidiControl>,
+        learning: bool,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
@@ -327,6 +343,23 @@ mod recording {
         /// Stellt eine gespielte Note für `take_played_notes` bereit.
         pub(crate) fn push_played(&self, pitch: u8, velocity: u8) {
             self.0.borrow_mut().played.push((pitch, velocity));
+        }
+
+        /// Bewegt einen Controller. Wie in der app kommt er nur an, wenn die Oberfläche ihn
+        /// beansprucht oder lernt.
+        pub(crate) fn turn(&self, control: MidiControl, value: f32) -> bool {
+            let mut inner = self.0.borrow_mut();
+            let wanted = inner.learning || inner.claimed.contains(&control);
+            if wanted {
+                inner.controls.push(ControlMove { control, value });
+            }
+            wanted
+        }
+
+        /// Die beanspruchten Controller und ob gelernt wird.
+        pub(crate) fn claims(&self) -> (Vec<MidiControl>, bool) {
+            let inner = self.0.borrow();
+            (inner.claimed.clone(), inner.learning)
         }
 
         /// Die Aufrufe von `live_note` in Reihenfolge.
@@ -405,6 +438,16 @@ mod recording {
 
         fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
             std::mem::take(&mut self.0.borrow_mut().played)
+        }
+
+        fn take_controls(&mut self) -> Vec<ControlMove> {
+            std::mem::take(&mut self.0.borrow_mut().controls)
+        }
+
+        fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
+            let mut inner = self.0.borrow_mut();
+            inner.claimed = controls.to_vec();
+            inner.learning = learning;
         }
 
         fn start_recording(&mut self) {

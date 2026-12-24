@@ -38,6 +38,7 @@ pub mod master_model;
 pub mod master_sync;
 pub mod metronome;
 pub mod midi_input;
+pub mod midi_surface;
 pub mod migrate;
 pub mod offline;
 pub mod pad_plan;
