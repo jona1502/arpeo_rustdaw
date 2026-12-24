@@ -1,12 +1,14 @@
 //! Presets der eingebauten Effekte in der Shell (ADR 0068): Liste öffnen, laden als Undo Schritt,
 //! speichern und löschen. Dateien fasst nur der Hintergrund an (siehe [`EffectPresets`]).
 
+use std::collections::VecDeque;
+
 use gpui::WeakEntity;
 
 use super::*;
 use crate::fx_presets::{
-    EffectPresets, LoadPresetEdit, MemoryPresets, Preset, SaveError, factory, named_values,
-    values_of,
+    EffectPresets, LoadPresetEdit, MemoryPresets, Preset, PresetList, SaveError, factory,
+    named_values, values_of,
 };
 use crate::fx_values::defaults;
 use crate::history::InsertState;
@@ -15,12 +17,19 @@ use crate::popup::preset_panel::{Choice, DEFAULT_NAME, PresetPanel, PresetPanelE
 /// Was die Shell zu den Presets hält.
 pub(super) struct PresetHost {
     port: Arc<dyn EffectPresets>,
+    /// Aufträge, die noch warten. Sie laufen einzeln nacheinander: so gilt beim Speichern der
+    /// letzte Klick, und eine ältere Liste kann keine neuere überschreiben.
+    queue: VecDeque<Order>,
+    /// Ob gerade einer läuft.
+    busy: bool,
 }
 
 impl Default for PresetHost {
     fn default() -> Self {
         Self {
             port: Arc::new(MemoryPresets::default()),
+            queue: VecDeque::new(),
+            busy: false,
         }
     }
 }
@@ -29,6 +38,45 @@ impl Default for PresetHost {
 enum Job {
     Save { preset: Preset, overwrite: bool },
     Delete(String),
+}
+
+impl Job {
+    fn run(self, effect: &str, port: &dyn EffectPresets) -> Done {
+        match self {
+            Job::Save { preset, overwrite } => match port.save(effect, &preset, overwrite) {
+                Ok(()) => Done::Ok(format!("\u{201e}{}\u{201c} gespeichert", preset.name)),
+                Err(SaveError::Exists) => Done::Ask(Question::Overwrite(preset.name)),
+                Err(SaveError::Failed(e)) => Done::Failed(format!("Nicht gespeichert: {e}")),
+            },
+            Job::Delete(name) => match port.delete(effect, &name) {
+                Ok(()) => Done::Ok(format!("\u{201e}{name}\u{201c} gelöscht")),
+                Err(e) => Done::Failed(format!("Nicht gelöscht: {e}")),
+            },
+        }
+    }
+}
+
+/// Wie ein [`Job`] ausging.
+enum Done {
+    Ok(String),
+    Failed(String),
+    Ask(Question),
+}
+
+/// Ein Auftrag für die Ablage: ein [`Job`] oder nur Lesen, danach die neue Liste an `panel`.
+struct Order {
+    effect: String,
+    panel: WeakEntity<PresetPanel>,
+    job: Option<Job>,
+}
+
+impl PresetHost {
+    /// Der nächste Auftrag. Ohne einen ruht die Reihe bis zum nächsten [`Shell::preset_job`].
+    fn next(&mut self) -> Option<(Order, Arc<dyn EffectPresets>)> {
+        let order = self.queue.pop_front();
+        self.busy = order.is_some();
+        Some((order?, self.port.clone()))
+    }
 }
 
 impl Shell {
@@ -93,7 +141,7 @@ impl Shell {
         Some((info.effect, kind))
     }
 
-    /// Führt `job` im Hintergrund aus und liest danach die Liste neu.
+    /// Reiht `job` ein. Der Hintergrund führt ihn aus und liest danach die Liste neu.
     fn preset_job(
         &mut self,
         effect: &str,
@@ -101,38 +149,58 @@ impl Shell {
         job: Option<Job>,
         cx: &mut Context<Self>,
     ) {
-        let port = self.presets.port.clone();
-        let effect = effect.to_owned();
-        let work = cx.background_spawn(async move {
-            let done = job.map(|job| match job {
-                Job::Save { preset, overwrite } => match port.save(&effect, &preset, overwrite) {
-                    Ok(()) => Ok(format!("\u{201e}{}\u{201c} gespeichert", preset.name)),
-                    Err(SaveError::Exists) => Err(Err(Question::Overwrite(preset.name))),
-                    Err(SaveError::Failed(e)) => Err(Ok(format!("Nicht gespeichert: {e}"))),
-                },
-                Job::Delete(name) => match port.delete(&effect, &name) {
-                    Ok(()) => Ok(format!("\u{201e}{name}\u{201c} gelöscht")),
-                    Err(e) => Err(Ok(format!("Nicht gelöscht: {e}"))),
-                },
-            });
-            (done, port.list(&effect))
+        self.presets.queue.push_back(Order {
+            effect: effect.to_owned(),
+            panel,
+            job,
         });
-        cx.spawn(async move |_, cx| {
-            let (done, list) = work.await;
-            // Ist die Liste schon zu, braucht das Ergebnis niemand mehr.
-            panel
-                .update(cx, |panel, cx| {
-                    match done {
-                        Some(Ok(text)) => panel.set_message(text, false, cx),
-                        Some(Err(Ok(text))) => panel.set_message(text, true, cx),
-                        Some(Err(Err(question))) => panel.ask(question, cx),
-                        None => {}
-                    }
-                    panel.set_list(list, cx);
-                })
-                .ok();
+        if std::mem::replace(&mut self.presets.busy, true) {
+            return;
+        }
+        cx.spawn(async move |shell, cx| {
+            while let Ok(Some((order, port))) = shell.update(cx, |s, _| s.presets.next()) {
+                let Order { effect, panel, job } = order;
+                let work = async move { (job.map(|j| j.run(&effect, &*port)), port.list(&effect)) };
+                let (done, list) = cx.background_spawn(work).await;
+                let told = shell.update(cx, |s, cx| s.preset_done(&panel, done, list, cx));
+                if told.is_err() {
+                    break;
+                }
+            }
         })
         .detach();
+    }
+
+    /// Zeigt das Ergebnis eines Auftrags in seiner Liste. Ist sie schon zu, steht wenigstens ein
+    /// Fehler in der Statusleiste.
+    fn preset_done(
+        &mut self,
+        panel: &WeakEntity<PresetPanel>,
+        done: Option<Done>,
+        list: Result<PresetList, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = panel.upgrade() {
+            panel.update(cx, |panel, cx| {
+                match done {
+                    Some(Done::Ok(text)) => panel.set_message(text, false, cx),
+                    Some(Done::Failed(text)) => panel.set_message(text, true, cx),
+                    Some(Done::Ask(question)) => panel.ask(question, cx),
+                    None => {}
+                }
+                panel.set_list(list, cx);
+            });
+            return;
+        }
+        let text = match done {
+            Some(Done::Failed(text)) => text,
+            Some(Done::Ask(Question::Overwrite(name) | Question::Delete(name))) => {
+                format!("Nicht gespeichert: \u{201e}{name}\u{201c} gibt es schon")
+            }
+            Some(Done::Ok(_)) | None => return,
+        };
+        self.status = Some((text.into(), Instant::now()));
+        cx.notify();
     }
 
     /// Lädt ein Preset in den Platz, ein Undo Schritt. Ohne Änderung entsteht keiner.
