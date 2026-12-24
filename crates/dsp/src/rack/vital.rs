@@ -1,4 +1,412 @@
 //! Fuenf Baender mit Obertoenen und Breite auffrischen.
+//!
+//! Je Band ein Regler, der zweierlei zumischt. Erstens hebt eine Kompression nach oben leise
+//! Stellen des Bandes an, bis 9 dB, laute kaum. Zweitens kommen gerade und ungerade Obertoene des
+//! Bandes dazu, deren Klang nicht vom Pegel abhaengt.
+//!
+//! Die Anhebung laeuft ueber eine Reihe von Kuhschwanz Stufen 2. Ordnung, eine an jeder Grenze
+//! zweier Baender. Jede traegt nur den Unterschied zwischen ihren Nachbarn. Heben alle Baender
+//! gleich viel an, ist der Frequenzgang flach, und ohne Anhebung kommt der Eingang Bit fuer Bit
+//! heraus. Latenz hat dieser Weg nicht.
+//!
+//! Die Obertoene entstehen daneben, unter 88 kHz mit doppelter Rate: Jedes Band geht gefiltert
+//! und durch seine Huellkurve geteilt in ein Polynom dritten Grades und bekommt danach seinen
+//! Pegel zurueck. Ein Hochpass nimmt Gleichanteil und Differenztoene heraus. Sie kommen durch die
+//! Filter der doppelten Rate rund 0,6 ms spaeter, was bei neuen Toenen nicht zu hoeren ist und
+//! nichts ausloescht.
+//!
+//! Die Breite aendert nur die Seite (halbe Differenz), die Monosumme bleibt. Ueber 100 Prozent
+//! waechst sie nur oberhalb von etwa 150 Hz, der Bass bleibt in der Mitte.
+
+use super::amp::{Halfband, clean_input};
+use super::util::{
+    Knobs, Steps, aim, db_gain, follow, level_db, linked_peak, smoothstep, valid_rate,
+};
+use super::{Param, RackEffect, Unit};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef};
+use std::f32::consts::{PI, SQRT_2, TAU};
+
+const BANDS: usize = 5;
+const WIDTH: usize = 5;
+const OUTPUT: usize = 6;
+
+/// Regler von [`Vital`], die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 7] = [
+    Param::percent("Bass", 0.25),
+    Param::percent("Tiefmitten", 0.15),
+    Param::percent("Mitten", 0.15),
+    Param::percent("Präsenz", 0.25),
+    Param::percent("Luft", 0.3),
+    Param::linear("Breite", (0.0, 2.0), 1.1, Unit::Percent),
+    Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Grenzen der Baender in Hz.
+const EDGES: [f32; BANDS - 1] = [120.0, 500.0, 2_000.0, 6_000.0];
+/// Groesste Anhebung eines Bandes in dB.
+const MAX_LIFT_DB: f32 = 9.0;
+/// Spitze eines Bandes, ab der die Anhebung nachlaesst, und Weg bis zum Rest von einem Drittel.
+const LIFT_FROM_DB: f32 = -36.0;
+const LIFT_SPAN_DB: f32 = 30.0;
+/// Darunter wird nichts mehr angehoben, sonst kaeme das Grundrauschen hoch.
+const QUIET_DB: f32 = -80.0;
+const QUIET_SPAN_DB: f32 = 15.0;
+/// Attack und Release der Anhebung je Band in Sekunden.
+const TIMES: [(f32, f32); BANDS] = [
+    (0.020, 0.200),
+    (0.012, 0.150),
+    (0.008, 0.120),
+    (0.005, 0.100),
+    (0.004, 0.080),
+];
+/// Abfall der Huellkurven je Band und ihre Glaettung in Sekunden.
+const RELEASE_SECS: [f32; BANDS] = [0.080, 0.050, 0.040, 0.030, 0.030];
+const SMOOTH_SECS: f32 = 0.002;
+/// Luft zwischen Huellkurve und Spitze, damit die Teilung im Dauerton glatt bleibt.
+const HEADROOM: f32 = 1.05;
+/// Pegel der geraden und ungeraden Obertoene gegen das Band bei vollem Regler. Im Bass mehr, dort
+/// hoert man sie sonst kaum.
+const STRENGTH: [(f32, f32); BANDS] = [
+    (0.30, 0.22),
+    (0.16, 0.10),
+    (0.14, 0.08),
+    (0.18, 0.10),
+    (0.22, 0.12),
+];
+/// Ab dieser Abtastrate braucht das Polynom keine doppelte Rate.
+const FAST_SR: f32 = 88_000.0;
+/// Ueber dieser Frequenz darf die Breite wachsen.
+const WIDE_HZ: f32 = 150.0;
+
+/// Zustandsfilter 2. Ordnung mit fester Eckfrequenz (Butterworth), liefert Tiefpass und Hochpass
+/// zugleich.
+#[derive(Clone, Copy)]
+struct Split {
+    a1: f32,
+    a2: f32,
+    a3: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Split {
+    fn new(sr: f32, hz: f32) -> Self {
+        let g = (PI * hz.min(sr * 0.45) / sr).tan();
+        let a1 = 1.0 / (1.0 + g * (g + SQRT_2));
+        Self {
+            a1,
+            a2: g * a1,
+            a3: g * g * a1,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        (self.z1, self.z2) = (0.0, 0.0);
+    }
+
+    /// Tiefpass, Bandpass und Hochpass, ihre Summe ist der Eingang.
+    fn run(&mut self, x: f32) -> (f32, f32, f32) {
+        let v = x - self.z2;
+        let band = self.a1 * self.z1 + self.a2 * v;
+        let low = self.z2 + self.a2 * self.z1 + self.a3 * v;
+        // Der Eingang ist begrenzt, die Werte bleiben also endlich.
+        self.z1 = flush_denormal(2.0 * band - self.z1);
+        self.z2 = flush_denormal(2.0 * low - self.z2);
+        let band = SQRT_2 * band;
+        (low, band, x - band - low)
+    }
+
+    /// Kuhschwanz: unter der Eckfrequenz 1, darueber `root * root`.
+    fn shelf(&mut self, x: f32, root: f32) -> f32 {
+        let (_, band, high) = self.run(x);
+        // Als Abweichung vom Eingang, damit 1 ihn unveraendert laesst.
+        x + (root - 1.0) * band + (root * root - 1.0) * high
+    }
+}
+
+/// Obertoene eines Bandes in einem Kanal.
+struct Maker {
+    /// Hochpass nach dem Polynom.
+    clean: Split,
+    peak: f32,
+    smooth: f32,
+}
+
+impl Maker {
+    fn new(sr: f32, band: usize) -> Self {
+        let below = band.checked_sub(1).and_then(|i| EDGES.get(i));
+        Self {
+            clean: Split::new(sr, below.copied().unwrap_or(50.0)),
+            peak: 0.0,
+            smooth: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.clean.reset();
+        (self.peak, self.smooth) = (0.0, 0.0);
+    }
+
+    /// Obertoene zu `x`, mit den Anteilen `even` und `odd`.
+    fn tick(&mut self, x: f32, (even, odd): (f32, f32), release: f32, smooth: f32) -> f32 {
+        self.peak = flush_denormal(x.abs().max(self.peak * release));
+        self.smooth = flush_denormal(self.smooth + (self.peak - self.smooth) * smooth);
+        let size = (self.smooth * HEADROOM).max(x.abs());
+        let made = if size < 1e-9 {
+            0.0
+        } else {
+            // Der Betrag ist nie groesser als 1, fuer einen Sinus bleiben 2 f und 3 f.
+            let n = x / size;
+            size * (even * (2.0 * n * n - 1.0) + odd * (4.0 * n * n - 3.0) * n)
+        };
+        self.clean.run(made).2
+    }
+}
+
+/// Zustand eines Kanals.
+struct Channel {
+    shelves: [Split; BANDS - 1],
+    /// Teilen den Eingang der Obertoene, jede reicht den oberen Teil an die naechste weiter.
+    splits: [Split; BANDS - 1],
+    makers: [Maker; BANDS],
+    double: Halfband,
+}
+
+impl Channel {
+    fn new(sr: f32) -> Self {
+        Self {
+            shelves: EDGES.map(|hz| Split::new(sr, hz)),
+            splits: EDGES.map(|hz| Split::new(inner_rate(sr), hz)),
+            makers: std::array::from_fn(|i| Maker::new(inner_rate(sr), i)),
+            double: Halfband::new(32),
+        }
+    }
+
+    fn reset(&mut self) {
+        for s in self.shelves.iter_mut().chain(&mut self.splits) {
+            s.reset();
+        }
+        self.makers.iter_mut().for_each(Maker::reset);
+        self.double.reset();
+    }
+}
+
+/// Rate, mit der die Obertoene entstehen.
+fn inner_rate(sr: f32) -> f32 {
+    if sr < FAST_SR { 2.0 * sr } else { sr }
+}
+
+struct Band {
+    /// Spitze des Bandes seit dem letzten Schritt und ihre Huellkurve.
+    peak: f32,
+    env: f32,
+    /// Anhebung ohne den Regler in dB.
+    lift: f32,
+    amount: Ramp,
+    release: f32,
+}
+
+/// Auffrischung in fuenf Baendern, siehe Moduldoku.
+pub struct Vital {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<7>,
+    bands: [Band; BANDS],
+    channels: [Channel; 2],
+    /// Anhebung des tiefsten Bandes, sie gilt fuer das ganze Signal.
+    base: Ramp,
+    /// Wurzel aus dem Verhaeltnis der Anhebungen an jeder Grenze.
+    roots: [Ramp; BANDS - 1],
+    smooth: f32,
+    /// Abweichung der Breite von 1.
+    width: Ramp,
+    /// Tiefpass der Seite fuer den Bass, der in der Mitte bleibt.
+    side_low: f32,
+    side_k: f32,
+    output: Ramp,
+}
+
+/// Anhebung eines Bandes mit der Spitze `db` bei vollem Regler.
+fn lift_db(db: f32) -> f32 {
+    let loud = smoothstep((db - LIFT_FROM_DB) / LIFT_SPAN_DB);
+    let awake = smoothstep((db - QUIET_DB) / QUIET_SPAN_DB);
+    MAX_LIFT_DB * awake * (1.0 - loud * 2.0 / 3.0)
+}
+
+impl Vital {
+    /// Baut den Effekt, hier wird allokiert.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        let inner = inner_rate(sr);
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            bands: RELEASE_SECS.map(|secs| Band {
+                peak: 0.0,
+                env: 0.0,
+                lift: 0.0,
+                amount: steps.ramp(0.0),
+                release: 1.0 - coef(secs, inner),
+            }),
+            channels: [Channel::new(sr), Channel::new(sr)],
+            base: steps.ramp(1.0),
+            roots: [steps.ramp(1.0); BANDS - 1],
+            smooth: coef(SMOOTH_SECS, inner),
+            width: steps.ramp(0.0),
+            side_low: 0.0,
+            side_k: 1.0 - (-TAU * WIDE_HZ / sr).exp(),
+            output: steps.ramp(1.0),
+        }
+    }
+
+    /// Ein Rechenschritt: Huellkurven, Anhebungen und Regler.
+    fn step(&mut self) {
+        let (_, jump) = self.knobs.advance();
+        let rate = self.steps.rate(self.sr);
+        let mut gains = [0.0; BANDS];
+        for (i, ((band, (attack, release)), gain)) in
+            self.bands.iter_mut().zip(TIMES).zip(&mut gains).enumerate()
+        {
+            let peak = std::mem::take(&mut band.peak);
+            band.env = peak.max(flush_denormal(band.env * (1.0 - coef(0.05, rate))));
+            let target = lift_db(level_db(band.env));
+            follow(
+                &mut band.lift,
+                target,
+                coef(attack, rate),
+                coef(release, rate),
+            );
+            let amount = self.knobs.get(i);
+            *gain = amount * band.lift;
+            aim(&mut band.amount, amount, jump);
+        }
+        aim(&mut self.base, db_gain(gains[0]), jump);
+        for (root, pair) in self.roots.iter_mut().zip(gains.windows(2)) {
+            if let [below, above] = pair {
+                aim(root, db_gain(0.5 * (above - below)), jump);
+            }
+        }
+        aim(&mut self.width, self.knobs.get(WIDTH) - 1.0, jump);
+        aim(&mut self.output, db_gain(self.knobs.get(OUTPUT)), jump);
+    }
+
+    /// Obertoene beider Kanaele fuer ein Sample. Misst nebenbei die Baender.
+    fn harmonics(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut weights = STRENGTH;
+        for ((even, odd), band) in weights.iter_mut().zip(&mut self.bands) {
+            let amount = band.amount.tick();
+            *even *= amount;
+            *odd *= amount;
+        }
+        let double = self.sr < FAST_SR;
+        let smooth = self.smooth;
+        let bands = &mut self.bands;
+        let mut shape = |splits: &mut [Split; BANDS - 1], makers: &mut [Maker; BANDS], x: f32| {
+            let mut sources = [x; BANDS];
+            let mut rest = x;
+            for (split, source) in splits.iter_mut().zip(&mut sources) {
+                let (low, _, high) = split.run(rest);
+                *source = low;
+                rest = high;
+            }
+            sources[BANDS - 1] = rest;
+            let mut sum = 0.0;
+            for (((maker, band), weight), source) in makers
+                .iter_mut()
+                .zip(bands.iter_mut())
+                .zip(weights)
+                .zip(sources)
+            {
+                band.peak = band.peak.max(linked_peak(source, 0.0));
+                sum += maker.tick(source, weight, band.release, smooth);
+            }
+            sum
+        };
+        let mut out = [0.0; 2];
+        for ((ch, x), out) in self.channels.iter_mut().zip(input).zip(&mut out) {
+            let Channel {
+                splits,
+                makers,
+                double: half,
+                ..
+            } = ch;
+            *out = if double {
+                let pair = half.up(x).map(|x| shape(splits, makers, x));
+                half.down(pair)
+            } else {
+                shape(splits, makers, x)
+            };
+        }
+        out
+    }
+}
+
+impl Effect for Vital {
+    fn reset(&mut self) {
+        self.channels.iter_mut().for_each(Channel::reset);
+        for band in &mut self.bands {
+            (band.peak, band.env, band.lift) = (0.0, 0.0, 0.0);
+        }
+        self.side_low = 0.0;
+        self.steps = Steps::new(self.sr);
+        let mut knobs = Knobs::new(&PARAMS, self.steps.rate(self.sr));
+        knobs.restart(&self.knobs);
+        self.knobs = knobs;
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            let mut next = Self::new(sr);
+            next.knobs.restart(&self.knobs);
+            *self = next;
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let input = [clean_input(*l), clean_input(*r)];
+            let made = self.harmonics(input);
+            let base = self.base.tick();
+            let mut out = input.map(|x| x * base);
+            let roots: [f32; BANDS - 1] = std::array::from_fn(|i| self.roots[i].tick());
+            for (y, (ch, made)) in out.iter_mut().zip(self.channels.iter_mut().zip(made)) {
+                for (shelf, root) in ch.shelves.iter_mut().zip(roots) {
+                    *y = shelf.shelf(*y, root);
+                }
+                *y += made;
+            }
+            let [a, b] = out;
+            let side = 0.5 * (a - b);
+            self.side_low = flush_denormal(self.side_low + self.side_k * (side - self.side_low));
+            let width = self.width.tick();
+            // Schmaler wirkt auf die ganze Seite, breiter nur ueber dem Bass.
+            let low = if width > 0.0 { self.side_low } else { 0.0 };
+            let more = width * (side - low);
+            let output = self.output.tick();
+            (*l, *r) = (sanitize((a + more) * output), sanitize((b - more) * output));
+        }
+    }
+}
+
+impl RackEffect for Vital {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
