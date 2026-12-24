@@ -7,6 +7,7 @@
 //! Haupt Thread allein.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,6 +26,8 @@ use clack_extensions::params::{
     HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamRescanFlags,
 };
 use clack_extensions::posix_fd::{FdFlags, HostPosixFd, HostPosixFdImpl};
+use clack_extensions::preset_discovery::preset_data::Location;
+use clack_extensions::preset_discovery::{HostPresetLoad, HostPresetLoadImpl};
 use clack_extensions::state::{HostState, HostStateImpl};
 use clack_extensions::tail::{HostTail, HostTailImpl};
 use clack_extensions::thread_check::{HostThreadCheck, HostThreadCheckImpl};
@@ -253,6 +256,7 @@ impl HostHandlers for Host {
             .register::<HostNotePorts>()
             .register::<HostParams>()
             .register::<HostPosixFd>()
+            .register::<HostPresetLoad>()
             .register::<HostState>()
             .register::<HostTail>()
             .register::<HostThreadCheck>()
@@ -351,6 +355,17 @@ impl HostParamsImplMainThread for HostMain {
 
 impl HostStateImpl for HostMain {
     fn mark_dirty(&self) {
+        self.signals.changed.store(true, Ordering::Release);
+    }
+}
+
+impl HostPresetLoadImpl for HostMain {
+    fn on_error(&self, _at: Location, _key: Option<&CStr>, code: i32, message: Option<&CStr>) {
+        let message = message.map(CStr::to_string_lossy).unwrap_or_default();
+        eprintln!("Plugin: Preset nicht geladen ({code}): {message}");
+    }
+
+    fn loaded(&self, _at: Location, _key: Option<&CStr>) {
         self.signals.changed.store(true, Ordering::Release);
     }
 }
