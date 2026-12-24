@@ -40,7 +40,7 @@ pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCur
 pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use chord::{ChordEvent, ChordSym, KeyChange, KeyMode};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
-pub use document::{AssetEntry, InsertValues, PluginState, ProjectDocument, StateBlob};
+pub use document::{AssetEntry, BeatRow, InsertValues, PluginState, ProjectDocument, StateBlob};
 pub use frozen::FrozenTrack;
 pub use id::{
     AssetId, ChordId, ClipId, MarkerId, PadId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,

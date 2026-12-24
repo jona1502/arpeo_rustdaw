@@ -98,6 +98,17 @@ pub struct PluginState {
     pub state: StateBlob,
 }
 
+/// Die Steps einer Zeile der Beat Seite: die eine Schleife der Engine, solange es noch keine
+/// Patterns gibt (ADR 0016).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeatRow {
+    /// Zeile im Step Grid. Kein [`crate::Track`] des Projekts, die Zeilen gehören der Engine.
+    pub row: TrackId,
+    /// Ein Eintrag je Sechzehntel, `true` klingt.
+    #[serde(default)]
+    pub steps: Vec<bool>,
+}
+
 /// Alles, was eine Projektdatei enthält.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -111,6 +122,8 @@ pub struct ProjectDocument {
     pub inserts: Vec<InsertValues>,
     /// Zustände der Plugins, nur für Instanzen im Projekt.
     pub plugins: Vec<PluginState>,
+    /// Das Pattern der Beat Seite, nur Zeilen mit einem Step. Alle anderen sind leer.
+    pub beat: Vec<BeatRow>,
     /// Master Lautstärke in dB, `f32::NEG_INFINITY` für stumm.
     #[serde(with = "db")]
     pub master_volume_db: f32,
@@ -147,6 +160,28 @@ impl ProjectDocument {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_without_a_beat_pattern_has_an_empty_one() {
+        let old: ProjectDocument = serde_json::from_str("{}").expect("lesen");
+        assert!(old.beat.is_empty());
+        let doc = ProjectDocument {
+            beat: vec![BeatRow {
+                row: TrackId(2),
+                steps: vec![true, false],
+            }],
+            ..old
+        };
+        let text = serde_json::to_string(&doc).expect("schreiben");
+        assert!(
+            text.contains(r#""beat":[{"row":2,"steps":[true,false]}]"#),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_str::<ProjectDocument>(&text).expect("lesen"),
+            doc
+        );
+    }
 
     #[test]
     fn a_plugin_state_survives_the_file_as_base64() {
