@@ -183,6 +183,84 @@ pub trait RackEffect: Effect + Send {
     }
 }
 
+macro_rules! kinds {
+    ($($kind:ident = $name:literal in $module:ident,)*) => {
+        /// Art eines Studio Effekts.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum RackKind {
+            $($kind,)*
+        }
+
+        impl RackKind {
+            /// Alle Arten in der Reihenfolge der Auswahl.
+            pub const ALL: &'static [Self] = &[$(Self::$kind,)*];
+
+            /// Kurzname. Er steht im Projekt und aendert sich deshalb nie.
+            #[must_use]
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)*
+                }
+            }
+
+            /// Die Regler der Art.
+            #[must_use]
+            pub fn params(self) -> &'static [Param] {
+                match self {
+                    $(Self::$kind => &$module::PARAMS,)*
+                }
+            }
+
+            /// Baut den Effekt, hier wird allokiert (nicht im Audio Thread).
+            #[must_use]
+            pub fn build(self, sample_rate: f32) -> Box<dyn RackEffect> {
+                match self {
+                    $(Self::$kind => Box::new($module::$kind::new(sample_rate)),)*
+                }
+            }
+        }
+    };
+}
+
+kinds! {
+    Preamp73 = "Pre 73" in preamp73,
+    ChannelStrip = "Kanal E" in channel_strip,
+    PassiveEq = "P1 EQ" in passive_eq,
+    DynamicEq = "Dyn EQ" in dynamic_eq,
+    VintageComp = "Vintage" in vintage_comp,
+    VocalComp = "V Comp" in vocal_comp,
+    Rider = "Rider" in rider,
+    Multiband = "Multi 4" in multiband,
+    LevelLift = "MV Lift" in level_lift,
+    Maximizer = "Maxi" in maximizer,
+    TransientShaper = "Trans" in transient_shaper,
+    NoiseFader = "NS Eins" in noise_fader,
+    HumRemover = "X Brumm" in hum_remover,
+    Declick = "X Klick" in declick,
+    Tuner = "Tune" in tuner,
+    PitchShifter = "Pitch" in pitch_shifter,
+    Doubler = "Doubler" in doubler,
+    Vocoder = "Vocoder" in vocoder,
+    Tape = "Band" in tape,
+    Console = "Konsole" in console,
+    Amp = "Amp" in amp,
+    Exciter = "Exciter" in exciter,
+    BassEnhancer = "R Bass" in bass_enhancer,
+    Imager = "S Breite" in imager,
+    Tremolo = "Tremolo" in tremolo,
+    AutoFilter = "Filter" in auto_filter,
+    TapeEcho = "Bandecho" in tape_echo,
+    Plate = "Plate" in plate,
+}
+
+impl RackKind {
+    /// Die Art zum Kurznamen.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.name() == name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +308,14 @@ mod tests {
     #[test]
     fn a_simple_effect_passes_the_checks() {
         checks::check(|_| Box::new(Level(1.0)));
+    }
+
+    #[test]
+    fn every_kind_is_found_by_its_name_and_builds_its_table() {
+        for &kind in RackKind::ALL {
+            assert_eq!(RackKind::from_name(kind.name()), Some(kind));
+            assert_eq!(kind.build(48_000.0).params(), kind.params(), "{kind:?}");
+        }
+        assert_eq!(RackKind::from_name("Fremd"), None);
     }
 }
