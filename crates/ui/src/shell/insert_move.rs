@@ -58,10 +58,14 @@ impl Shell {
             self.resend_params();
         }
         for state in inserts.lost.into_iter().chain(inserts.values) {
+            let (key, kind) = (state.key, state.kind);
             if let Some(panel) = self.effects.preset_panel(state.key) {
                 panel.update(cx, |p, cx| p.clear_loaded(cx));
             }
             self.apply_insert_state(state, cx);
+            if self.effect_at(key, cx).map(|(_, k)| k) == Some(kind) {
+                self.send_params(key, kind);
+            }
         }
     }
 

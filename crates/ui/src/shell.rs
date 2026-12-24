@@ -652,6 +652,7 @@ impl ShellState {
     }
 }
 
+mod chains;
 mod export;
 mod insert_move;
 #[cfg(test)]
@@ -802,6 +803,7 @@ pub struct Shell {
     export: export::ExportHost,
     /// Ablage der Effekt Presets (ADR 0068).
     presets: presets::PresetHost,
+    chains: chains::ChainHost,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
@@ -936,6 +938,7 @@ impl Shell {
                 SongEvent::OpenEffect { track, slot } => {
                     shell.effects.request((InsertOwner::Track(*track), *slot))
                 }
+                SongEvent::OpenChains { owner, at } => shell.request_chains(*owner, *at, cx),
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
                 SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
                 SongEvent::FreezeRequest(track) => shell.begin_freeze(*track, cx),
@@ -1101,6 +1104,7 @@ impl Shell {
             stretch_request: None,
             export: export::ExportHost::default(),
             presets: presets::PresetHost::default(),
+            chains: chains::ChainHost::default(),
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
@@ -2653,6 +2657,10 @@ impl Shell {
             cx.notify();
             return;
         }
+        if let MixerEvent::OpenChains { owner, at } = *event {
+            self.request_chains(owner, at, cx);
+            return;
+        }
         if let MixerEvent::OpenMasterEffect { slot } = *event {
             self.effects.request((InsertOwner::Master, slot));
             cx.notify();
@@ -3720,6 +3728,7 @@ impl Render for Shell {
         let audio_window = self.audio_settings.view();
         let bpm_dialog = self.bpm_dialog.as_ref().map(|(d, _)| d.clone());
         let stretch_dialog = self.stretch_dialog.as_ref().map(|(d, _)| d.clone());
+        let chains = self.chains_element(window, cx);
         let export_dialog = self.export.dialog.as_ref().map(|(d, _)| d.clone());
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
@@ -3928,6 +3937,7 @@ impl Render for Shell {
             .children(effect_windows)
             // Effektfenster sind verzögert gezeichnet (Priorität 3). Palette, Tastenkürzel und
             // Audio Einstellungen sind modal und liegen deshalb mit höherer Priorität darüber.
+            .children(chains)
             .children(palette.map(|p| deferred(p).with_priority(5)))
             .children(shortcuts.map(|s| deferred(s).with_priority(5)))
             .children(settings_window.map(|w| deferred(w).with_priority(5)))

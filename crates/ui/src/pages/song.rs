@@ -246,6 +246,13 @@ pub enum SongEvent {
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
     },
+    /// Zeile "Ketten" im Menü eines Platzes: die Shell zeigt die Liste der Effektketten (ADR 0073).
+    OpenChains {
+        /// Wessen Plätze eine Kette belegt.
+        owner: crate::popup::effect_logic::InsertOwner,
+        /// Wo das Menü stand.
+        at: Point<Pixels>,
+    },
     /// Der Nutzer hat den Abspielkopf versetzt (Klick ins Lineal, Marker, Sektion). Die
     /// Zeitleiste zeigt ihn schon dort, die Shell schickt den Sprung an die Engine.
     Seek(Tick),
