@@ -300,7 +300,7 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
     if side.iter().all(|s| *s) {
         side.fill(false);
     }
-    for (index, side) in audio.into_iter().zip(side) {
+    for side in side {
         let port = usize::from(side);
         inputs.push((port, channels[port]));
         channels[port] += 1;
