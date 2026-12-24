@@ -336,7 +336,7 @@ impl Effect for DeEsser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, power_at, rms, sine, to_db};
+    use crate::testutil::{SR, power_at, rms, sine, to_db, turn_click};
 
     fn de_esser() -> DeEsser {
         let mut d = DeEsser::new(SR);
@@ -509,5 +509,14 @@ mod tests {
         d.set_release_ms(-1e9);
         let out = run(&mut d, &high);
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn toggling_listen_quickly_does_not_click() {
+        // Vor dem schnellen Hin und Her steht der Hoermodus auf an.
+        for hz in [41.3, 223.7] {
+            let click = turn_click(|| DeEsser::new(SR), |d, t| d.set_listen(t < 0.5), hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }
