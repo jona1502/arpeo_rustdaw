@@ -391,7 +391,7 @@ fn jumps_of_the_song_do_not_click() {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let at = 256 * n as i64;
             if n % 9 == 8 {
-                let song = Some(u64::from(seed >> 15)).filter(|_| n % 4 != 0);
+                let song = (n % 4 != 0).then_some(u64::from(seed >> 15));
                 spans.push(Span { at, song });
             }
             fx.process_cued(l, r, &Cue::new(&steps, &spans, at));
