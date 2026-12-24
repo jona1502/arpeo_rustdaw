@@ -222,7 +222,8 @@ impl NoteBank {
     }
 
     /// Ein Ein oder Aus fuer das Instrument der Spur `track`. Ein Ein auf stummen Spuren (Mute
-    /// oder Solo einer anderen Spur, auch live) faellt weg, ein Aus geht immer durch, sonst
+    /// oder Solo einer anderen Spur, auch live) faellt weg, ausser ein Kabel haengt an der Spur
+    /// (Sidechain oder weitere Ausgaenge, ihr Fader schweigt dann allein). Ein Aus geht immer durch, sonst
     /// hinge eine Note, die vor dem Stummschalten begann, und klaenge nach dem Einschalten
     /// wieder. Spuren ohne Eintrag im Plan oder ohne Instrument verwerfen alles.
     ///
@@ -243,10 +244,14 @@ impl NoteBank {
         offset: usize,
     ) {
         let solo = plan.tracks.iter().any(|t| t.solo);
+        let wired = || {
+            plan.keys.iter().any(|k| k.source == track)
+                || plan.taps.iter().any(|t| t.track == track)
+        };
         let audible = plan
             .tracks
             .get(track)
-            .is_some_and(|t| !on || (!t.mute && (!solo || t.solo)));
+            .is_some_and(|t| !on || (!t.mute && (!solo || t.solo)) || wired());
         if audible {
             let note = ExternalNote {
                 offset: offset as u32,

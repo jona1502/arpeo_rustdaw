@@ -733,6 +733,12 @@ impl InsertChain {
         self.slots.iter().map(InsertSlot::latency).sum()
     }
 
+    /// Latenz der Plaetze bis einschliesslich `slot`.
+    pub(crate) fn latency_through(&self, slot: usize) -> usize {
+        let slots = self.slots.iter().take(slot.saturating_add(1));
+        slots.map(InsertSlot::latency).sum()
+    }
+
     /// Merkt, dass die Kette zur laufenden Wiedergabe gehoert, auch wenn sie gerade nichts
     /// verarbeitet (leer oder ganz umgangen). Danach blendet der Bypass ueber statt zu schalten,
     /// sonst knackte das Zurueckschalten eines Effekts, der von Anfang an umgangen war.
@@ -1058,14 +1064,17 @@ impl InsertChain {
                 if !s.bypass || !s.wet.is_settled() {
                     run_fx(fx, (index, s.sidechain), l, r, cables, done);
                 }
-                for (((l, r), (&dl, &dr)), (&wl, &wr)) in l
+                let mut gains = [0.0f32; FADE_BLOCK];
+                for ((((l, r), (&dl, &dr)), (&wl, &wr)), gain) in l
                     .iter_mut()
                     .zip(r.iter_mut())
                     .zip(dl.iter().zip(dr.iter()))
                     .zip(wl.iter().zip(wr.iter()))
+                    .zip(gains.iter_mut())
                 {
                     let g = s.wet.tick();
                     let h = s.intro.tick();
+                    *gain = g * h;
                     *l = crossfade(dl, crossfade(wl, *l, g), h);
                     *r = crossfade(dr, crossfade(wr, *r, g), h);
                     if s.wet_wait > 0 {
@@ -1081,6 +1090,7 @@ impl InsertChain {
                         }
                     }
                 }
+                cables.fade_taps(index, done..end, &gains);
                 done = end;
             }
             // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
@@ -1096,13 +1106,19 @@ impl InsertChain {
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
                 run_fx(fx, (index, s.sidechain), l, r, cables, done);
-                for ((l, r), (&dl, &dr)) in
-                    l.iter_mut().zip(r.iter_mut()).zip(dl.iter().zip(dr.iter()))
+                let mut gains = [0.0f32; FADE_BLOCK];
+                for (((l, r), (&dl, &dr)), gain) in l
+                    .iter_mut()
+                    .zip(r.iter_mut())
+                    .zip(dl.iter().zip(dr.iter()))
+                    .zip(gains.iter_mut())
                 {
                     let g = s.wet.tick();
+                    *gain = g;
                     *l = crossfade(dl, *l, g);
                     *r = crossfade(dr, *r, g);
                 }
+                cables.fade_taps(index, done..end, &gains);
                 done = end;
             }
             // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
@@ -1132,6 +1148,8 @@ pub(crate) trait Cables {
     ) -> Option<(&[f32], &[f32])>;
     /// Nimmt die weiteren Ausgaenge der Instanz im Platz ab, direkt nach ihrem Stueck.
     fn take_taps(&mut self, _slot: usize, _range: Range<usize>, _fx: &mut ExternalInsert) {}
+    /// Blendet sie danach mit `gains` wie den Haupt Ausgang des Platzes, ein Wert je Frame.
+    fn fade_taps(&mut self, _slot: usize, _range: Range<usize>, _gains: &[f32]) {}
 }
 
 /// Schluessel aus den Kanaelen der Spuren des Testmusters.

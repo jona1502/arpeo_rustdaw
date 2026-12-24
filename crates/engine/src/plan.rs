@@ -976,10 +976,7 @@ impl Plan {
         self.keys
             .retain(|k| track(k.track) && track(k.source) && k.track != k.source && slot(k.slot));
         self.keys.sort_by_key(|k| (k.track, k.slot));
-        self.keys.truncate(PLAN_MAX_CABLES);
         self.mix_order = self.graph_order(mixed).unwrap_or_default();
-        // Erst jetzt, damit eine Quelle im Kreis nicht der gueltigen dahinter den Platz nimmt.
-        self.keys.dedup_by_key(|k| (k.track, k.slot));
     }
 
     /// Reihenfolge der ersten `mixed` Spuren aus dem Routing Graphen. `None`, wenn der Graph
@@ -1031,7 +1028,18 @@ impl Plan {
             )
         };
         self.taps.retain(|t| connect(t.track, t.target));
-        self.keys.retain(|k| connect(k.source, k.track));
+        // Je Platz gilt die erste Quelle ohne Kreis.
+        let mut last = None;
+        let mut left = PLAN_MAX_CABLES;
+        self.keys.retain(|k| {
+            let place = Some((k.track, k.slot));
+            let keep = left > 0 && last != place && connect(k.source, k.track);
+            if keep {
+                last = place;
+                left -= 1;
+            }
+            keep
+        });
         let order = graph.topological_order().ok()?;
         order
             .into_iter()

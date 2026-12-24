@@ -14,7 +14,8 @@
 //! **Uebergaenge.** Aendert sich die Latenz einer Kette, schalten die Abgriffe erst um, wenn die
 //! Aenderung an ihrer Stelle ankommt: nach der Latenz des neuen Effekts, hinter einem Weg, der
 //! schon verzoegert, dazu dessen Verzoegerung. Eine neue Spur und ein neuer Send beginnen gleich
-//! an ihrem Ziel. Eine geloeschte Spur spielt aus, was in ihren Leitungen steckt (`delay_removed`).
+//! an ihrem Ziel. Weitere Ausgaenge von Plugins haben eigene Leitungen (`delay_taps`), sie zaehlen
+//! mit der Latenz der Kette bis zu ihrem Platz. Eine geloeschte Spur spielt aus, was in ihren Leitungen steckt (`delay_removed`).
 //!
 //! **Ohne latente Effekte** sind alle Verzoegerungen 0, [`Compensation::begin`] liefert `false`
 //! und die Mischung geht den Weg ohne Leitungen: bitgleich und ohne messbare Kosten.
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::delay_line::{Line, Tap};
 use crate::delay_removed::{Exit, Removed};
+use crate::delay_taps::TapDelays;
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{MAX_SENDS, Plan};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -96,6 +98,8 @@ pub(crate) struct Compensation {
     used_was: Box<[bool]>,
     /// Latenz der Kette je Platz beim letzten [`Compensation::recompute`].
     chain: Box<[usize]>,
+    /// Weitere Ausgaenge von Plugins.
+    cables: TapDelays,
     /// Wege und Fahnen geloeschter Spuren.
     removed: Removed,
     /// Spuren des Plans, so weit sie ueber Busse laufen. Die geloeschten liegen dahinter.
@@ -139,6 +143,7 @@ impl Compensation {
             used: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             used_was: vec![false; PLAN_MIX_TRACKS].into_boxed_slice(),
             chain: zero(),
+            cables: TapDelays::new(),
             removed: Removed::new(),
             mixed: 0,
             wait: 0,
@@ -166,8 +171,13 @@ impl Compensation {
     }
 
     /// Rechnet alle Verzoegerungen aus `plan` neu. `latency(i)` ist die Latenz der Insert Kette
-    /// der Spur `i`. Ohne Allokation.
-    pub(crate) fn recompute(&mut self, plan: &Plan, latency: impl Fn(usize) -> usize) {
+    /// der Spur `i`, `through(i, s)` nur die bis einschliesslich Platz `s`. Ohne Allokation.
+    pub(crate) fn recompute(
+        &mut self,
+        plan: &Plan,
+        latency: impl Fn(usize) -> usize,
+        through: impl Fn(usize, usize) -> usize,
+    ) {
         let mixed = plan.tracks.len().min(PLAN_MIX_TRACKS);
         let valid = plan.mix_order.len() == mixed;
         self.slot_was.copy_from_slice(&self.slot);
@@ -208,10 +218,12 @@ impl Compensation {
                     arrive(&mut self.arrival, s.target);
                 }
             }
-            // Ein weiterer Ausgang eines Plugins kommt mit der Latenz der ganzen Kette an, er selbst
-            // hat keine Leitung.
+            // Ein weiterer Ausgang verlaesst die Kette hinter seinem Platz.
             for tap in plan.taps.iter().filter(|t| valid && t.track == i) {
-                arrive(&mut self.arrival, tap.target);
+                let out = self.arrival.get(i).copied().unwrap_or(0) + through(i, tap.slot);
+                if let Some(a) = self.arrival.get_mut(tap.target) {
+                    *a = (*a).max(out);
+                }
             }
         }
         let mut saturated = false;
@@ -263,6 +275,18 @@ impl Compensation {
                 };
             }
         }
+        for tap in plan.taps.iter().filter(|_| valid) {
+            clamp(at(tap.target).saturating_sub(at(tap.track) + through(tap.track, tap.slot)));
+        }
+        let place = |i: usize| slot.get(i).copied().unwrap_or(0);
+        self.cables
+            .assign(if valid { plan.taps.len() } else { 0 }, |k| {
+                let t = plan.taps.get(k)?;
+                let own = at(t.track) + through(t.track, t.slot);
+                let goal = at(t.target).saturating_sub(own);
+                let id = (place(t.track), t.slot, t.output, place(t.target));
+                Some((id, goal.min(MAX_COMPENSATION_FRAMES)))
+            });
         self.goal_direct = clamp(longest);
         self.saturated = saturated;
         self.wanted = wanted;
@@ -597,15 +621,33 @@ impl Compensation {
                 }
             }
         }
+        busy |= self.cables.begin(set);
         // Zurueck auf 0 und verklungen: die Leitungen vergessen ihren Inhalt.
         if self.active && !busy {
             self.direct.clear();
             for bank in [&mut self.content, &mut self.post, &mut self.pre] {
                 bank.iter_mut().for_each(Line::clear);
             }
+            self.cables.clear();
         }
         self.active = busy;
         busy
+    }
+
+    /// Ob in der Leitung des Abgriffs `k` im Plan noch etwas steckt.
+    pub(crate) fn cable_holds(&self, k: usize) -> bool {
+        self.cables.holds(k)
+    }
+
+    /// Schickt ein Stueck des Abgriffs `k` im Plan durch seine Leitung, siehe [`TapDelays::run`].
+    pub(crate) fn run_cable(
+        &mut self,
+        k: usize,
+        signal: Option<(&[f32], &[f32])>,
+        n: usize,
+        sink: impl FnMut(usize, f32, f32),
+    ) -> bool {
+        self.cables.run(k, signal, n, self.fade_len, sink)
     }
 
     fn slot_of(&self, track: usize) -> usize {
