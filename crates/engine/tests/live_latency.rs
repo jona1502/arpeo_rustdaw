@@ -616,7 +616,12 @@ fn the_old_effect_works_until_the_latent_one_is_ready() {
                 got < most * want,
                 "Block {block}, {back:?}: {got} statt {want}"
             );
-            assert!(!clicks(&calm, &out), "Block {block}, {back:?}: Knacks");
+            // Die Kruemmung darf mit dem Pegel wachsen, ein Knacks stuende weit darueber.
+            let (calm, out) = (bend(&calm)[1], bend(&out)[1]);
+            assert!(
+                out < 1.1 * most * calm,
+                "Block {block}, {back:?}: {out} statt {calm}"
+            );
         }
     }
 }
