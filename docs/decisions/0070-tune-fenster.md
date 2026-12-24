@@ -22,7 +22,8 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 * **Regler nach Namen.** Die Ansicht sucht Tonart, Grundton, Tonleiter und die zwölf Noten in der Tabelle. Was fehlt, bleibt weg. Damit hängt `ui` weiter nicht von `dsp` ab.
 * **Tonart.** "Übernehmen" stellt die erkannte Tonart fest ein, "Aus Projekt" die des Projekts an der Abspielstelle. Beides ist ein Undo Schritt, der nur die geänderten Regler zurücknimmt. Eine Wahl in Grundton oder Tonleiter schaltet die Automatik ab.
 * **Klaviatur.** Sie zeigt die erlaubten Noten. Ein Klick macht aus einer Tonleiter oder der Automatik die Tonleiter "Eigene" mit denselben Noten bis auf die geklickte, auch das ist ein Undo Schritt. Danach schaltet jeder Klick nur noch seine Note.
-* **Wirkungslose Regler.** Im Modus "Hart" sind Tempo, Übergang, Toleranz und Natürlich blass, aber bedienbar.
+* **Wirkungslose Regler.** Im Modus "Hart" sind Tempo, Flex, Übergang, Toleranz, Natürlich und Vibrato blass, aber bedienbar.
+* **Regler um die Mitte.** Vibrato, Formant und Transponieren zeichnen ihren Bogen von der Null aus und zeigen ein Vorzeichen.
 
 * **Werkspresets.** Sie lassen Tonart, Grundton, Tonleiter, Stimmung und Stimmlage stehen.
 
