@@ -658,6 +658,84 @@ mod tests {
         }
     }
 
+    /// Klang aus `partials` Obertoenen (1 / k) je Note.
+    fn chord(notes: &[f64], partials: i32) -> Vec<f32> {
+        (0..43_200)
+            .map(|i| {
+                let t = TAU * f64::from(i) / f64::from(SR);
+                let tone = |n: &f64| -> f64 {
+                    let part = |k| (t * note_hz(*n) * f64::from(k)).sin() / f64::from(k);
+                    (1..=partials).map(part).sum()
+                };
+                (0.1 * notes.iter().map(tone).sum::<f64>()) as f32
+            })
+            .collect()
+    }
+
+    /// Prueft Gesamtpegel und Pegel jeder Note gegen den Eingang.
+    fn check_levels(name: &str, notes: &[f64], partials: i32, knobs: &[(f32, f32)]) {
+        let x = chord(notes, partials);
+        let (mut worst, mut total) = (0.0f64, 0.0f64);
+        for &(shift, formant) in knobs {
+            let mut fx = PitchShifter::new(SR);
+            fx.set_param(0, shift);
+            fx.set_param(2, formant);
+            let (l, _) = run(&mut fx, &x);
+            let gain = db(rms(&l[19_200..]) / rms(&x[19_200..]));
+            let each: Vec<f64> = notes
+                .iter()
+                .map(|&n| {
+                    let after = level_at(&l[19_200..], SR, note_hz(n + f64::from(shift)));
+                    db(after / level_at(&x[19_200..], SR, note_hz(n)))
+                })
+                .collect();
+            println!(
+                "{name} {shift:+} Formant {formant:+}: gesamt {gain:.1} dB, je Note {each:.1?}"
+            );
+            total = total.max(gain.abs());
+            worst = each.iter().fold(worst, |a, v| a.max(v.abs()));
+        }
+        assert!(
+            total < 3.0 && worst < 6.0,
+            "{name}: {total:.1} dB, Note {worst:.1} dB"
+        );
+    }
+
+    const SHIFTS: [(f32, f32); 4] = [(-12.0, 0.0), (-5.0, 0.0), (4.0, 0.0), (12.0, 0.0)];
+
+    #[test]
+    fn a_major_chord_keeps_the_level_of_every_note() {
+        check_levels("Dur C4", &[60.0, 64.0, 67.0, 72.0], 4, &SHIFTS);
+    }
+
+    #[test]
+    fn a_low_major_chord_keeps_the_level_of_every_note() {
+        check_levels("Dur C3", &[48.0, 52.0, 55.0], 4, &SHIFTS);
+    }
+
+    #[test]
+    fn intervals_keep_the_level_of_every_note() {
+        check_levels("Quinte E3", &[52.0, 59.0], 4, &SHIFTS);
+        check_levels("Quarte A3", &[57.0, 62.0], 4, &SHIFTS);
+    }
+
+    #[test]
+    fn a_sine_keeps_its_level_for_every_knob() {
+        let knobs = [
+            (-12.0, 0.0),
+            (2.0, 0.0),
+            (5.0, 0.0),
+            (12.0, 0.0),
+            (0.0, -3.0),
+        ];
+        check_levels("Sinus A4", &[69.0], 1, &knobs);
+    }
+
+    #[test]
+    fn a_tone_with_two_partials_keeps_its_level() {
+        check_levels("Zwei Teiltoene", &[57.0], 2, &SHIFTS);
+    }
+
     #[test]
     fn shifter_keeps_the_timing_of_a_voice() {
         let tone = voice(SR, 0.3, |_| 180.0);
