@@ -196,6 +196,31 @@ mod tests {
     }
 
     #[test]
+    fn only_valid_cables_are_active() {
+        let mut p = project();
+        let mut cables = PluginCables {
+            sidechain: Some(BUS),
+            ..PluginCables::default()
+        };
+        for (i, t) in [BASS, DRUMS, KEYS, TrackId(9)].into_iter().enumerate() {
+            cables.set_output(i, Some(t));
+        }
+        plug(&mut p, 2, cables.clone());
+        let active = |p: &Project| p.active_cables(&p.tracks[2]);
+        let mut want = PluginCables {
+            sidechain: Some(BUS),
+            ..PluginCables::default()
+        };
+        want.set_output(1, Some(DRUMS));
+        assert_eq!(active(&p), [(1, want.clone())]);
+        // Ein später gelegter Ausgang schließt den Kreis, er geht vor.
+        p.tracks[2].output = Some(BUS);
+        want.sidechain = None;
+        assert_eq!(active(&p), [(1, want)]);
+        assert_eq!(p.tracks[2].cables().next(), Some((1, &cables)), "gemerkt");
+    }
+
+    #[test]
     fn free_outputs_leave_no_gaps_at_the_end() {
         let mut c = PluginCables::default();
         c.set_output(3, Some(BUS));

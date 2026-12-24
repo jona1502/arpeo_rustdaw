@@ -675,6 +675,22 @@ mod tests {
         cables.set_output(2, Some(TrackId(99)));
         plug(&mut p, 1, cables.clone());
         assert_eq!(freeze_blocker(&p, own, has), None);
+        // Auf sich selbst auch nicht.
+        cables.set_output(2, Some(own));
+        cables.sidechain = Some(own);
+        plug(&mut p, 1, cables.clone());
+        assert_eq!(freeze_blocker(&p, own, has), None);
+        // Bekommt ein eingefrorenes Kabel ins Leere sein Ziel zurück, spielt die Spur live.
+        cables = rustdaw_model::PluginCables::default();
+        cables.sidechain = Some(TrackId(99));
+        plug(&mut p, 1, cables.clone());
+        let frozen = frozen_for(&p, own.0);
+        assert!(frozen.is_frozen(&p, own, 120.0));
+        let mut back = p.tracks[0].clone();
+        back.id = TrackId(99);
+        p.tracks.push(back);
+        assert!(!frozen.is_frozen(&p, own, 120.0));
+        cables.sidechain = None;
         // Und umgekehrt: der Ausgang einer anderen Spur spielt hier.
         let mut p = project();
         cables.set_output(2, Some(own));

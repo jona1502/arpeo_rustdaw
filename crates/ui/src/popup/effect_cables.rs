@@ -396,6 +396,28 @@ mod tests {
             labels(&w, PluginList::Sidechain)[1],
             row("Drums (Kreis)", false)
         );
+        // Ein später gelegter Weg schließt den Kreis, das Fenster sagt es.
+        let mut circle = p.clone();
+        circle.tracks[0].output = Some(BASS);
+        assert_eq!(
+            of(&circle).buttons(&view(false, 2))[0].1,
+            "Ausgänge: 0 von 2"
+        );
+        let rows = labels(&of(&circle), PluginList::Outputs);
+        assert_eq!(rows[1], row("Ausgang 3: Drums (Kreis)", true));
+        // Ein Kabel auf die eigene Spur, etwa nach dem Verschieben, zählt als frei.
+        let mut own = p.clone();
+        if let Slot::Plugin {
+            external: Some(plugin),
+            ..
+        } = &mut own.tracks[1].inserts[4]
+        {
+            plugin.cables.sidechain = Some(BASS);
+        }
+        let rows = of(&own)
+            .rows(&view(true, 0), PluginList::Sidechain)
+            .unwrap();
+        assert!(rows[0].marked);
         let frozen = Wiring::of(&p, KEY, &HashSet::from([DRUMS])).unwrap();
         assert_eq!(
             labels(&frozen, PluginList::Output(0))[1],

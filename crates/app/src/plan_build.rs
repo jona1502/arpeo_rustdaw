@@ -997,6 +997,19 @@ pub(crate) mod tests {
             target: 2,
         };
         assert_eq!((plan.keys, plan.taps), (vec![key], vec![tap]));
+        // Auf sich selbst oder im Kreis gilt ein Kabel nicht, auch nicht im Export.
+        for source in [ids[1], ids[2]] {
+            let mut p = p.clone();
+            let slot = &mut p.tracks[1].inserts[6];
+            if let rustdaw_model::Slot::Plugin {
+                external: Some(plugin),
+                ..
+            } = slot
+            {
+                plugin.cables.sidechain = Some(source);
+            }
+            assert!(build_plan(1, SR, &p, &[], |_| None).keys.is_empty());
+        }
         // Die Quelle verschwindet, das Kabel auch.
         p.tracks.remove(0);
         let plan = build_plan(2, SR, &p, &[], |_| None);
