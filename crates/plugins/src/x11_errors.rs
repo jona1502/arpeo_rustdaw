@@ -4,7 +4,6 @@
 //! falsch, etwa ein Bild in alter Größe nach dem Vergrößern. Das darf nicht den Klang kosten.
 
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
-use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
@@ -23,25 +22,22 @@ struct ErrorEvent {
 
 type Handler = unsafe extern "C" fn(*mut c_void, *mut ErrorEvent) -> c_int;
 
-/// Ersetzt die Behandlung einmal je Prozess. Ohne Xlib auf dem Rechner gibt es nichts zu tun.
-/// Setzt ein Plugin danach eine eigene, gilt die.
+/// Ersetzt die Behandlung. Ohne Xlib auf dem Rechner gibt es nichts zu tun. Setzt ein Plugin danach
+/// eine eigene, gilt die, bis zum nächsten Aufruf.
 pub(crate) fn survive() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // SAFETY: Xlib ist eine Bibliothek des Systems, ihr Laden hat keine Bedingungen. Name und
-        // Form von `XSetErrorHandler` stehen in `Xlib.h`, `log` hat die verlangte Form.
-        unsafe {
-            let Ok(library) = Library::open(Some("libX11.so.6"), RTLD_NOW | RTLD_LOCAL) else {
-                return;
-            };
-            type Set = unsafe extern "C" fn(Option<Handler>) -> Option<Handler>;
-            if let Ok(set) = library.get::<Set>(b"XSetErrorHandler\0") {
-                set(Some(log));
-            }
-            // Bleibt geladen, sonst verlöre Xlib die Einstellung wieder.
-            std::mem::forget(library);
+    // SAFETY: Xlib ist eine Bibliothek des Systems, ihr Laden hat keine Bedingungen. Name und
+    // Form von `XSetErrorHandler` stehen in `Xlib.h`, `log` hat die verlangte Form.
+    unsafe {
+        let Ok(library) = Library::open(Some("libX11.so.6"), RTLD_NOW | RTLD_LOCAL) else {
+            return;
+        };
+        type Set = unsafe extern "C" fn(Option<Handler>) -> Option<Handler>;
+        if let Ok(set) = library.get::<Set>(b"XSetErrorHandler\0") {
+            set(Some(log));
         }
-    });
+        // Bleibt geladen, sonst verlöre Xlib die Einstellung wieder.
+        std::mem::forget(library);
+    }
 }
 
 unsafe extern "C" fn log(_display: *mut c_void, event: *mut ErrorEvent) -> c_int {

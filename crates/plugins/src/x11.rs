@@ -309,6 +309,27 @@ impl HostWindow {
         self.send(r)
     }
 
+    /// Zeigt das Fenster `child` eines anderen Programmteils, der nach XEmbed im eigenen Fenster
+    /// steckt, und gibt ihm die Tastatur.
+    pub fn embed(&mut self, child: u32) -> io::Result<()> {
+        let mut r = begin(8, 0);
+        push32(&mut r, child);
+        self.send(r)?;
+        let xembed = self.intern("_XEMBED")?;
+        // Eingebettet (mit dem eigenen Fenster als Wirt), Fenster aktiv, Tastatur beim Kind.
+        for (message, data) in [(0, self.window), (1, 0), (4, 0)] {
+            let mut r = begin(25, 0); // SendEvent
+            push32(&mut r, child);
+            push32(&mut r, 0);
+            r.extend_from_slice(&[EVENT_CLIENT_MESSAGE, 32, 0, 0]);
+            for v in [child, xembed, 0, message, 0, data, 0] {
+                push32(&mut r, v);
+            }
+            self.send(r)?;
+        }
+        Ok(())
+    }
+
     /// Kennung des Fensters für `set_parent`.
     pub fn id(&self) -> u32 {
         self.window

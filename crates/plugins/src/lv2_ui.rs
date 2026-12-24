@@ -1,8 +1,10 @@
-//! Das Fenster eines LV2 Plugins im Host Prozess (Erweiterung `ui`), nur die Art `X11UI`.
+//! Das Fenster eines LV2 Plugins im Host Prozess (Erweiterung `ui`): die Arten `X11UI`, `Gtk3UI`
+//! und `GtkUI`.
 //!
 //! LV2 trennt Oberfläche und Plugin: die Oberfläche ist eine eigene Bibliothek und spricht mit dem
 //! Plugin nur über dessen Anschlüsse. Reglerwerte gehen über den Briefkasten des Host Prozesses,
-//! Ereignisse über zwei Rohre ([`Pipe`]). Alles hier läuft im Haupt Thread.
+//! Ereignisse über zwei Rohre ([`Pipe`]). Mit X11 läuft alles hier im
+//! Haupt Thread, mit GTK in dem aus `gtk_thread`.
 
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -14,10 +16,11 @@ use clack_extensions::gui::GuiSize;
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
 use livi::{Features, World};
 use lv2_sys::{
-    LV2_Feature, LV2_Options_Option, LV2_URID_Map, LV2_URID_Unmap, LV2UI_Descriptor, LV2UI_Handle,
-    LV2UI_Idle_Interface, LV2UI_Port_Map, LV2UI_Resize,
+    LV2_Extension_Data_Feature, LV2_Feature, LV2_Options_Option, LV2_URID_Map, LV2_URID_Unmap,
+    LV2UI_Descriptor, LV2UI_Handle, LV2UI_Idle_Interface, LV2UI_Port_Map, LV2UI_Resize,
 };
 
+use crate::gtk::{self, Plug};
 use crate::host_callbacks::Signals;
 use crate::plugin_host::Mailbox;
 use crate::plugin_host::lv2::{MAX_UI_EVENT, Shared};
@@ -100,7 +103,11 @@ pub(crate) struct Link {
     pub(crate) features: Arc<Features>,
     pub(crate) mailbox: Arc<Mailbox>,
     pub(crate) sample_rate: f32,
+    /// Fragt das Plugin nach einer Erweiterung, für `data-access`.
+    pub(crate) extension_data: DataAccess,
 }
+
+pub(crate) type DataAccess = Option<extern "C" fn(*const c_char) -> *const c_void>;
 
 /// Eine Oberfläche, die Arpeo öffnen kann.
 pub(crate) struct Found {
@@ -108,6 +115,10 @@ pub(crate) struct Found {
     plugin: CString,
     binary: PathBuf,
     bundle: CString,
+    /// Aus welcher Version von GTK die Oberfläche ist, sonst X11.
+    gtk: Option<gtk::Version>,
+    /// Der Nutzer soll die Größe nicht ändern.
+    fixed: bool,
 }
 
 /// Was die Rückrufe der Oberfläche erreichen. Liegt fest auf dem Heap, solange sie lebt.
@@ -124,6 +135,9 @@ pub(crate) struct Ui {
     handle: LV2UI_Handle,
     idle: Option<LV2UI_Idle_Interface>,
     resize: Option<LV2UI_Resize>,
+    /// Der Platz im Fenster und die Kennung zum Einbetten, nur mit GTK.
+    plug: Option<(Plug, u32)>,
+    fixed: bool,
     controller: Box<Controller>,
     _support: Support,
 }
@@ -134,6 +148,7 @@ struct Support {
     _unmap: Box<LV2_URID_Unmap>,
     _resize: Box<LV2UI_Resize>,
     _ports: Box<LV2UI_Port_Map>,
+    _data: Box<LV2_Extension_Data_Feature>,
     _numbers: Box<[f32; 3]>,
     _options: Box<[LV2_Options_Option; 4]>,
     _features: Vec<LV2_Feature>,
@@ -141,28 +156,59 @@ struct Support {
 
 const UI: &str = "http://lv2plug.in/ns/extensions/ui#";
 
+const PARENT: &CStr = c"http://lv2plug.in/ns/extensions/ui#parent";
+const FIXED: &CStr = c"http://lv2plug.in/ns/extensions/ui#noUserResize";
+
 /// Was der Host einer Oberfläche bietet.
-const OFFERED: [&CStr; 9] = [
+const OFFERED: [&CStr; 11] = [
     c"http://lv2plug.in/ns/ext/urid#map",
     c"http://lv2plug.in/ns/ext/urid#unmap",
     c"http://lv2plug.in/ns/extensions/ui#resize",
     c"http://lv2plug.in/ns/extensions/ui#portMap",
     c"http://lv2plug.in/ns/ext/options#options",
-    c"http://lv2plug.in/ns/extensions/ui#parent",
+    PARENT,
     c"http://lv2plug.in/ns/ext/instance-access",
     c"http://lv2plug.in/ns/extensions/ui#idleInterface",
     // Die Bibliothek bleibt ohnehin geladen.
     c"http://lv2plug.in/ns/extensions/ui#makeResident",
+    c"http://lv2plug.in/ns/ext/data-access",
+    FIXED,
 ];
 
+impl Found {
+    /// Ob die Oberfläche GTK braucht und damit dessen Thread.
+    pub(crate) fn needs_gtk(&self) -> bool {
+        self.gtk.is_some()
+    }
+}
+
 impl Ui {
-    /// Sucht eine Oberfläche der Art `X11UI`, die nichts Unbekanntes verlangt.
+    /// Sucht eine Oberfläche, die nichts Unbekanntes verlangt. X11 geht vor, GTK zählt nur, wenn es
+    /// auf dem Rechner ist.
     pub(crate) fn find(world: &World, plugin: &livi::Plugin) -> Option<Found> {
+        let kinds = [
+            ("X11UI", None),
+            ("Gtk3UI", Some(gtk::Version::Three)),
+            ("GtkUI", Some(gtk::Version::Two)),
+        ];
+        kinds.into_iter().find_map(|(kind, version)| {
+            Self::find_kind(world, plugin, &format!("{UI}{kind}"), version)
+        })
+    }
+
+    fn find_kind(
+        world: &World,
+        plugin: &livi::Plugin,
+        kind: &str,
+        gtk: Option<gtk::Version>,
+    ) -> Option<Found> {
         let raw = world.raw();
-        let x11 = raw.new_uri(&format!("{UI}X11UI"));
+        let kind = raw.new_uri(kind);
         let required = raw.new_uri("http://lv2plug.in/ns/lv2core#requiredFeature");
+        let optional = raw.new_uri("http://lv2plug.in/ns/lv2core#optionalFeature");
+        let fixed = raw.new_uri(&FIXED.to_string_lossy());
         let uis = plugin.raw().uis()?;
-        uis.iter().filter(|ui| ui.is_a(&x11)).find_map(|ui| {
+        uis.iter().filter(|ui| ui.is_a(&kind)).find_map(|ui| {
             let uri = ui.uri();
             // Die Beschreibung steht oft in einer eigenen Datei.
             let _ = raw.load_resource(&uri);
@@ -170,14 +216,20 @@ impl Ui {
                 let name = f.as_uri().unwrap_or_default();
                 !OFFERED.iter().any(|o| o.to_bytes() == name.as_bytes())
             });
-            if unknown {
+            if unknown || gtk.is_some_and(|v| !gtk::available(v)) {
                 return None;
             }
+            let has = |predicate| {
+                let found = raw.find_nodes(Some(&uri), predicate, Some(&fixed));
+                found.iter().next().is_some()
+            };
             Some(Found {
                 uri: CString::new(uri.as_uri()?).ok()?,
                 plugin: CString::new(plugin.uri()).ok()?,
                 binary: PathBuf::from(ui.binary_uri()?.path()?.1),
                 bundle: CString::new(ui.bundle_uri()?.path()?.1).ok()?,
+                gtk,
+                fixed: has(&required) || has(&optional),
             })
         })
     }
@@ -194,6 +246,7 @@ impl Ui {
         parent: u32,
         instance: *mut c_void,
     ) -> Result<Self, String> {
+        let mut plug = found.gtk.map(|v| Plug::new(v, parent)).transpose()?;
         // SAFETY: Vertrag von `open`, das Laden führt fremden Code aus.
         let library = unsafe { Library::open(Some(&found.binary), RTLD_NOW | RTLD_LOCAL) }
             .map_err(|e| format!("Oberfläche nicht ladbar: {e}"))?;
@@ -217,8 +270,15 @@ impl Ui {
         });
         let this: *const Controller = &raw const *controller;
         let support = Support::new(this, parent, instance, &controller.link);
-        let mut list: Vec<*const LV2_Feature> =
-            support._features.iter().map(|f| &raw const *f).collect();
+        // Mit GTK liefert die Oberfläche ein Bedienelement, statt sich selbst einzubetten.
+        let wanted = |uri: &CStr| plug.is_none() || uri != PARENT;
+        let mut list: Vec<*const LV2_Feature> = support
+            ._features
+            .iter()
+            .zip(OFFERED)
+            .filter(|(_, uri)| wanted(uri))
+            .map(|(f, _)| &raw const *f)
+            .collect();
         list.push(std::ptr::null());
         let mut widget = std::ptr::null_mut();
         // SAFETY: Alle Zeiger leben mindestens so lange wie die Oberfläche: die Texte bis zum Ende
@@ -256,7 +316,23 @@ impl Ui {
                 .cast::<LV2UI_Resize>()
                 .as_ref()
         };
+        let mut embedded = 0;
+        if let Some(plug) = &mut plug {
+            if widget.is_null() {
+                if let Some(cleanup) = table.cleanup {
+                    // SAFETY: Der Griff ist gültig und wird danach nicht mehr benutzt.
+                    unsafe { cleanup(handle) };
+                }
+                return Err("Oberfläche ohne Inhalt".into());
+            }
+            // SAFETY: Die Art der Oberfläche verspricht hier ein `GtkWidget` dieser Version.
+            let (id, size) = unsafe { plug.fill(widget) };
+            controller.link.signals.wish_size(size);
+            embedded = id;
+        }
         let mut ui = Self {
+            plug: plug.map(|plug| (plug, embedded)),
+            fixed: found.fixed,
             descriptor,
             handle,
             idle: idle.copied(),
@@ -272,10 +348,15 @@ impl Ui {
     /// `false`, wenn sie sich geschlossen hat.
     pub(crate) fn idle(&mut self) -> bool {
         self.report();
+        if let Some((plug, _)) = &mut self.plug
+            && let Some(size) = plug.idle()
+        {
+            self.controller.link.signals.wish_size(size);
+        }
         let Some(idle) = self.idle.and_then(|i| i.idle) else {
             return true;
         };
-        // SAFETY: Der Griff gehört dieser Oberfläche und lebt, im Haupt Thread wie verlangt.
+        // SAFETY: Der Griff gehört dieser Oberfläche und lebt, immer im selben Thread wie verlangt.
         unsafe { idle(self.handle) == 0 }
     }
 
@@ -309,10 +390,19 @@ impl Ui {
 
     /// Ob die Oberfläche eine Größe vom Nutzer annimmt.
     pub(crate) fn resizable(&self) -> bool {
-        self.resize.is_some_and(|r| r.ui_resize.is_some())
+        let own = self.resize.is_some_and(|r| r.ui_resize.is_some());
+        !self.fixed && (own || self.plug.is_some())
+    }
+
+    /// Das Fenster, das der Host noch einbetten und zeigen muss.
+    pub(crate) fn embedded(&self) -> Option<u32> {
+        self.plug.as_ref().map(|(_, id)| *id)
     }
 
     pub(crate) fn resized(&mut self, size: GuiSize) {
+        if let Some((plug, _)) = &self.plug {
+            return plug.resize(size);
+        }
         let (Ok(width), Ok(height)) = (c_int::try_from(size.width), c_int::try_from(size.height))
         else {
             return;
@@ -326,6 +416,9 @@ impl Ui {
 
 impl Drop for Ui {
     fn drop(&mut self) {
+        if let Some((plug, _)) = &mut self.plug {
+            plug.release();
+        }
         // SAFETY: Der Griff gehört dieser Oberfläche und wird danach nicht mehr benutzt.
         unsafe {
             if let Some(cleanup) = (*self.descriptor).cleanup {
@@ -385,6 +478,9 @@ impl Support {
             handle,
             port_index: Some(port_index),
         });
+        let access = Box::new(LV2_Extension_Data_Feature {
+            data_access: link.extension_data.map(|f| f as _),
+        });
         let numbers = Box::new([link.sample_rate, UPDATE_RATE, 1.0]);
         let float = link.features.urid(c"http://lv2plug.in/ns/ext/atom#Float");
         let option = |key: &CStr, at: usize| LV2_Options_Option {
@@ -409,7 +505,7 @@ impl Support {
             },
         ]);
         // In der Reihenfolge von `OFFERED`.
-        let data: [*mut c_void; 9] = [
+        let data: [*mut c_void; 11] = [
             (&raw const *map).cast_mut().cast(),
             (&raw const *unmap).cast_mut().cast(),
             (&raw const *resize).cast_mut().cast(),
@@ -418,6 +514,8 @@ impl Support {
             std::ptr::without_provenance_mut(parent as usize),
             instance,
             std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            (&raw const *access).cast_mut().cast(),
             std::ptr::null_mut(),
         ];
         let features = OFFERED
@@ -433,6 +531,7 @@ impl Support {
             _unmap: unmap,
             _resize: resize,
             _ports: ports,
+            _data: access,
             _numbers: numbers,
             _options: options,
             _features: features,

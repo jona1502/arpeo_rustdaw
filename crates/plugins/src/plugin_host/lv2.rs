@@ -17,6 +17,7 @@ use livi::{EmptyPortConnections, Features, FeaturesBuilder, PortIndex, PortType,
 
 use super::*;
 use crate::discover::default_search_paths;
+use crate::gtk_thread::{GtkThread, Opened};
 use crate::lv2::{has_property, has_sound_ports, midi_inputs, open_bundle, supports};
 use crate::lv2_presets::{Presets, restore};
 use crate::lv2_ui::{Link as UiLink, Pipe, Ui};
@@ -119,7 +120,9 @@ struct Lv2 {
     sample_rate: f64,
     audio: Option<AudioThread<Lv2Processor>>,
     mailbox: Option<Arc<Mailbox>>,
-    ui: Option<Ui>,
+    ui: Option<OpenUi>,
+    /// Läuft ab dem ersten Fenster aus GTK.
+    gtk: Option<GtkThread>,
 }
 
 /// Die Anschlüsse ohne Regler, je Art nach Index sortiert.
@@ -221,6 +224,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         audio: None,
         mailbox: None,
         ui: None,
+        gtk: None,
     };
     loaded.warm_up(max_frames as usize);
     Ok(Box::new(loaded))
@@ -518,7 +522,9 @@ impl Instance for Lv2 {
         if self.core.watches.due(Instant::now()).is_empty() {
             return;
         }
-        if self.ui.as_mut().is_some_and(|ui| !ui.idle()) {
+        if let Some(OpenUi::X11(ui)) = &mut self.ui
+            && !ui.idle()
+        {
             self.close_gui();
         }
     }
@@ -542,21 +548,47 @@ impl Instance for Lv2 {
             features: self.features.clone(),
             mailbox,
             sample_rate: self.sample_rate as f32,
+            extension_data: lock(&self.instance)
+                .raw()
+                .instance()
+                .descriptor()
+                .and_then(|d| d.extension_data),
         };
         // Was das Plugin ohne Fenster meldete, ist alt.
         self.shared.to_ui.clear();
         let handle = lock(&self.instance).raw().instance().handle();
         // SAFETY: Eigener Host Prozess (Vertrag von `run`). Das Fenster lebt, bis `close_gui` die
-        // Oberfläche zerstört hat, die Instanz lebt bis zum Ende des Prozesses.
-        let ui = unsafe { Ui::open(found, link, window.id(), handle) }?;
-        self.ui = Some(ui);
+        // Oberfläche zerstört hat, die Instanz lebt bis zum Ende des Prozesses. Hält ein Dialog die
+        // Oberfläche länger, meldet der X Server nur Fehler, siehe `x11_errors`.
+        unsafe {
+            if found.needs_gtk() {
+                let gtk = match &mut self.gtk {
+                    Some(gtk) => gtk,
+                    None => self
+                        .gtk
+                        .insert(GtkThread::start(self.core.signals.clone())?),
+                };
+                let opened = gtk.open(found, link, window.id(), handle)?;
+                self.ui = Some(OpenUi::Gtk(opened));
+                if let Err(e) = window.embed(opened.window) {
+                    self.close_gui();
+                    return Err(e.to_string());
+                }
+            } else {
+                let ui = Ui::open(found, link, window.id(), handle)?;
+                self.ui = Some(OpenUi::X11(ui));
+                self.core.watches.add_timer(UI_PERIOD);
+            }
+        }
         self.core.window = Some(window);
-        self.core.watches.add_timer(UI_PERIOD);
         Ok(())
     }
 
     fn close_gui(&mut self) {
-        if self.ui.take().is_some() {
+        if let Some(ui) = self.ui.take() {
+            if let (OpenUi::Gtk(_), Some(gtk)) = (ui, &mut self.gtk) {
+                gtk.close();
+            }
             self.core.signals.changed.store(true, Ordering::Release);
         }
         self.core.watches.clear_timers();
@@ -568,14 +600,26 @@ impl Instance for Lv2 {
     }
 
     fn resizable(&self) -> bool {
-        self.ui.as_ref().is_some_and(Ui::resizable)
+        match &self.ui {
+            Some(OpenUi::X11(ui)) => ui.resizable(),
+            Some(OpenUi::Gtk(opened)) => opened.resizable,
+            None => false,
+        }
     }
 
     fn resized(&mut self, size: GuiSize) {
-        if let Some(ui) = &mut self.ui {
-            ui.resized(size);
+        match (&mut self.ui, &self.gtk) {
+            (Some(OpenUi::X11(ui)), _) => ui.resized(size),
+            (Some(OpenUi::Gtk(_)), Some(gtk)) => gtk.resize(size),
+            _ => {}
         }
     }
+}
+
+/// Eine offene Oberfläche, die aus GTK lebt in ihrem eigenen Thread.
+enum OpenUi {
+    X11(Ui),
+    Gtk(Opened),
 }
 
 /// Kennungen der Ereignisse, vorab geholt: das Nachschlagen nimmt eine Sperre.

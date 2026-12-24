@@ -16,6 +16,8 @@ pub mod clap_scan;
 pub mod client;
 pub mod control;
 pub mod discover;
+mod gtk;
+mod gtk_thread;
 pub mod harden;
 pub mod host_callbacks;
 pub mod info;
