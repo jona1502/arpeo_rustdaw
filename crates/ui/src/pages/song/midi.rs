@@ -1,6 +1,8 @@
 //! MIDI Dateien auf der Song Seite (ADR 0069): im Hintergrund lesen, als einen Schritt anlegen.
+//! Was daraus wird, plant [`plan_midi_import`].
 
 use super::*;
+use crate::song::midi_files::{ReadMidi, plan_midi_import, read_midi_files};
 
 impl SongPage {
     /// Setzt die Schicht, die MIDI Dateien liest.
@@ -9,14 +11,54 @@ impl SongPage {
     }
 
     /// Legt aus den Dateien `midi` Clips auf Instrumentenspuren an, dazu Clips aus den Audio
-    /// Dateien `audio` derselben Ablage. Noch ohne Wirkung.
+    /// Dateien `audio` derselben Ablage. Gelesen wird im Hintergrund, danach folgt ein Edit
+    /// ([`SongEvent::ImportMidi`], für Audio davor ein eigener) und eine gemeinsame Meldung.
     pub fn import_midi(
         &mut self,
         midi: Vec<PathBuf>,
-        _audio: Vec<PathBuf>,
-        _target: DropTarget,
-        _cx: &mut Context<Self>,
+        audio: Vec<PathBuf>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
     ) {
-        drop((self.midi.clone(), midi));
+        if self.pad_playing() {
+            cx.emit(SongEvent::Status(READ_ONLY_NOTE.to_owned()));
+            return;
+        }
+        let (files, probe) = (self.midi.clone(), self.probe.clone());
+        self.background_job(
+            async move {
+                (
+                    read_midi_files(files.as_ref(), midi),
+                    probe_files(probe.as_ref(), &audio),
+                )
+            },
+            move |page, (midi, audio), cx| page.finish_midi_import(midi, audio, target, cx),
+            cx,
+        );
+    }
+
+    /// Zweiter Teil von [`SongPage::import_midi`] im UI Thread.
+    fn finish_midi_import(
+        &mut self,
+        midi: Vec<ReadMidi>,
+        audio: Vec<crate::song::import::Probed>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let report = (!audio.is_empty()).then(|| self.place_audio(audio, target, cx));
+        let plan = plan_midi_import(&mut self.project, &self.theme, midi, target);
+        if let Some(edit) = plan.edit {
+            edit.apply_project(&mut self.project);
+            cx.emit(SongEvent::ImportMidi(Box::new(edit)));
+        }
+        let text = match &report {
+            Some(report) => format!("{}, {}", plan.message, report.message()),
+            None => plan.message,
+        };
+        cx.emit(SongEvent::Status(text));
+        if let Some(report) = report.filter(|r| !r.file_paths.is_empty()) {
+            cx.emit(SongEvent::AudioImported(report.file_paths));
+        }
+        self.project_edited(cx);
     }
 }
