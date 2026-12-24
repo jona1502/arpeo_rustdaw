@@ -141,8 +141,9 @@
 //!
 //! **Einsetzen, Ersetzen und Entfernen im Betrieb** knacken nicht. Ein neuer Effekt ohne Latenz
 //! bekommt seinen Eingang ueber dieselben 10 ms eingeblendet, waehrend das Trockensignal
-//! ausblendet: so beginnen auch ein Echo und ein Hall weich. Der alte Effekt rechnet so lange
-//! weiter und blendet aus (`Leaving`), erst dann holt ihn die Engine mit
+//! ausblendet: so beginnen auch ein Echo und ein Hall weich. Ein ersetzter Effekt arbeitet weiter,
+//! bis der neue nach seiner Latenz etwas liefert, und blendet dann direkt auf ihn (`Leaving`),
+//! unbearbeitet kommt dazwischen nichts durch. Erst dann holt ihn die Engine mit
 //! [`InsertChain::take_left`] ab. Fremde Instanzen gehen sofort zurueck, ihr Rack braucht sie,
 //! dort gleicht `Declick` den Pegelsprung aus. Laeuft beim Ersetzen noch eine andere Blende, etwa
 //! beim Umschalten der Latenz, nimmt der alte Effekt sie mit ([`Mix`]).
@@ -152,6 +153,7 @@ use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::notes::NOTE_BLOCK;
 use crate::reduction::ReductionWriter;
 use std::ops::Range;
 
@@ -710,6 +712,8 @@ struct Mix {
     bypass: bool,
     /// Ob `wet` gerade den Eingang eines neuen Effekts einblendet statt seinen Ausgang.
     fresh: bool,
+    /// Ob dabei das Trockensignal die Luecke fuellt. Nicht, wenn das ein Vorgaenger tut.
+    alone: bool,
     /// Anteil des Effekts, 1 aktiv, 0 im Bypass, dazwischen laeuft die Ueberblendung.
     wet: Ramp,
     /// Frames, die ein latenter Effekt nach dem Bypass noch mitrechnet, bevor `wet` steigt.
@@ -731,6 +735,7 @@ impl Mix {
         Self {
             bypass,
             fresh: false,
+            alone: true,
             wet: Ramp::new(if bypass { 0.0 } else { 1.0 }, fade),
             wet_wait: 0,
             intro: Ramp::new(1.0, fade),
@@ -856,11 +861,18 @@ impl InsertSlot {
         if matches!(*old, InsertFx::External(_)) {
             return (Some(old), true);
         }
+        // Ist der Vorgaenger noch voll zu hoeren, war dieser hier es nie.
+        let working = self.leaving.as_mut().filter(|b| b.left == fade as usize);
+        if let Some(before) = working {
+            before.wait = 0;
+            return (Some(old), false);
+        }
         // Blendet schon einer aus, hoert er jetzt auf.
         let before = self.leaving.replace(Leaving {
             fx: old,
             sidechain,
             mix,
+            wait: 0,
             left: fade as usize,
             seen: usize::MAX,
         });
@@ -875,10 +887,19 @@ struct Leaving {
     sidechain: Option<usize>,
     /// Seine eigenen Blenden laufen weiter.
     mix: Mix,
-    /// Frames, die er noch zu hoeren ist.
+    /// Frames, die er noch allein zu hoeren ist, bis der neue Effekt etwas liefert.
+    wait: usize,
+    /// Laenge der Blende danach, die noch uebrig ist.
     left: usize,
-    /// `left` beim letzten Abholen. Ohne Fortschritt laeuft die Kette nicht mehr.
+    /// `rest` beim letzten Abholen. Ohne Fortschritt laeuft die Kette nicht mehr.
     seen: usize,
+}
+
+impl Leaving {
+    /// Frames, die er noch zu hoeren ist.
+    fn rest(&self) -> usize {
+        self.wait + self.left
+    }
 }
 
 /// Blendet vom Ausgang des alten Effekts auf den des Platzes, `fade` ist die Laenge der Blende.
@@ -893,6 +914,11 @@ fn fade_out_old(
     };
     let new = left.iter_mut().zip(right.iter_mut());
     for ((l, r), (&ol, &or)) in new.zip(old_l.iter().zip(old_r)) {
+        if old.wait > 0 {
+            old.wait -= 1;
+            (*l, *r) = (ol, or);
+            continue;
+        }
         if old.left == 0 {
             break;
         }
@@ -918,7 +944,7 @@ pub struct InsertChain {
     sample_rate: f32,
     /// Puffer der laufenden Ueberblendungen.
     scratch: Scratch,
-    /// Ausgang eines ausblendenden Effekts, so lang wie die Blende.
+    /// Ausgang eines ausblendenden Effekts, so lang wie ein Stueck der Engine.
     old_l: Box<[f32]>,
     old_r: Box<[f32]>,
     declick: Declick,
@@ -949,8 +975,8 @@ impl InsertChain {
                 late_l: [0.0; FADE_BLOCK],
                 late_r: [0.0; FADE_BLOCK],
             },
-            old_l: vec![0.0; fade as usize].into_boxed_slice(),
-            old_r: vec![0.0; fade as usize].into_boxed_slice(),
+            old_l: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
+            old_r: vec![0.0; NOTE_BLOCK].into_boxed_slice(),
             declick: Declick {
                 len: fade,
                 ..Declick::default()
@@ -1088,14 +1114,22 @@ impl InsertChain {
         let latency = fx.latency_samples();
         s.switch = fx.latency_switch();
         s.fx = Some(fx);
-        // In einer laufenden Kette faengt die Leitung leer an: erst fuellen, dann blenden.
-        if self.primed && latency > 0 {
-            s.mix.hold_back(0, latency);
+        // In einer laufenden Kette faengt die Leitung leer an: erst fuellen, dann blenden. So lange
+        // arbeitet der Vorgaenger weiter, ohne ihn bleibt das Trockensignal.
+        let fade = self.declick.len as usize;
+        let working = s.leaving.as_mut().filter(|old| old.left == fade);
+        if latency > 0 {
+            if let Some(old) = working {
+                old.wait = latency;
+            } else if self.primed {
+                s.mix.hold_back(0, latency);
+            }
         } else if self.primed && !s.mix.bypass {
             s.mix.wet.set_target(0.0);
             s.mix.wet.snap();
             s.mix.wet.set_target(1.0);
             s.mix.fresh = true;
+            s.mix.alone = working.is_none();
         }
         old
     }
@@ -1123,7 +1157,7 @@ impl InsertChain {
             .find(|s| {
                 s.leaving
                     .as_ref()
-                    .is_some_and(|l| l.left == 0 || l.seen == l.left)
+                    .is_some_and(|l| l.left == 0 || l.seen == l.rest())
             })
             .and_then(|s| s.leaving.take())
             .map(|l| l.fx)
@@ -1132,7 +1166,7 @@ impl InsertChain {
     /// Merkt fuer [`Self::take_left`], wie weit die Blenden in diesem Block kamen.
     pub(crate) fn mark_leaving(&mut self) {
         for l in self.slots.iter_mut().filter_map(|s| s.leaving.as_mut()) {
-            l.seen = l.left;
+            l.seen = l.rest();
         }
     }
 
@@ -1330,10 +1364,16 @@ impl InsertChain {
     /// sind. Eine leere Kette fasst die Puffer nicht an. Kompressor und Gate hoeren auf sein eigenes
     /// Eingangssignal.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.process_keyed(left, right, &[], &[]);
+        // Solange einer ausblendet, reicht dessen Puffer nur fuer ein Stueck.
+        let whole = left.len().max(right.len()).max(1);
+        let step = if self.is_leaving() { NOTE_BLOCK } else { whole };
+        for (l, r) in left.chunks_mut(step).zip(right.chunks_mut(step)) {
+            self.process_keyed(l, r, &[], &[]);
+        }
     }
 
-    /// Wie `process`, ein Kompressor oder Gate mit Quelle hoert aber auf deren Schluessel: `key_l[i]` und
+    /// Wie `process` mit hoechstens `NOTE_BLOCK` Frames, ein Kompressor oder Gate mit Quelle hoert aber
+    /// auf deren Schluessel: `key_l[i]` und
     /// `key_r[i]` sind die Kanaele der Spur `i` im selben Block (mindestens so lang wie `left`).
     /// Fehlt die Spur oder ist ihr Puffer zu kurz, hoeren sie auf sich selbst.
     pub fn process_keyed(
@@ -1371,13 +1411,13 @@ impl InsertChain {
             reduction,
             ..
         } = self;
-        let fade = old_l.len();
+        let fade = declick.len as usize;
         for (index, s) in slots.iter_mut().enumerate() {
             s.aim_duck();
             // Der Vorgaenger rechnet auf dem Eingang des Platzes, solange er ausblendet.
-            let fading = s.leaving.as_ref().map_or(0, |old| old.left.min(n));
-            let (ol, _) = old_l.split_at_mut(fading.min(fade));
-            let (or, _) = old_r.split_at_mut(fading.min(fade));
+            let fading = s.leaving.as_ref().map_or(0, |old| old.rest().min(n));
+            let (ol, _) = old_l.split_at_mut(fading.min(NOTE_BLOCK));
+            let (or, _) = old_r.split_at_mut(fading.min(NOTE_BLOCK));
             if let Some(old) = s.leaving.as_mut().filter(|_| fading > 0) {
                 for ((ol, or), (&l, &r)) in ol
                     .iter_mut()
@@ -1581,8 +1621,9 @@ fn run_mixed(
             .zip(&gains)
         {
             if mix.fresh {
-                *l += dl * (1.0 - g);
-                *r += dr * (1.0 - g);
+                let dry = if mix.alone { 1.0 - g } else { 0.0 };
+                *l += dl * dry;
+                *r += dr * dry;
             } else {
                 *l = crossfade(dl, *l, g);
                 *r = crossfade(dr, *r, g);
