@@ -12,7 +12,11 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 * **Beschreibung statt Code.** Ein `Look` in `fx_look` nennt je Effekt nur Namen: Hauptwahl, Anzeige, Hauptregler, Karten. `Plan` rechnet daraus ohne gpui Größe, Umbruch und Höhe, `fx_layout` zeichnet. Ohne Beschreibung gibt es eine Karte mit allen Reglern und eine mit dem Ausgang. Ein Regler, den die Beschreibung nicht nennt, steht unter "Weitere", ein Name ohne Regler fällt weg.
 * **Lange Wahlen.** Passen die Einträge nicht nebeneinander in eine Spalte, ist die Wahl eine aufklappende Liste.
 * **Einfach und Erweitert.** Ein `Look` kann eine einfache Ansicht nennen: Regler samt Beschriftung und die hörbaren Regler, die dort fehlen. Dann trägt die Titelleiste einen Umschalter. Vorgabe ist Einfach, die Wahl gilt für alle Effektfenster und steht in `ui.conf` (`advanced_effects`). Sie ändert keinen Wert. Steht ein fehlender hörbarer Regler nicht auf seiner Vorgabe, trägt der Umschalter eine Marke, ihr Hinweis nennt ihn. Bisher nutzt das nur Tune.
-* **Ausnahme EQ.** Er behält seine Kurve mit den Bandspalten (ADR 0050).
+* **Wer eine einfache Ansicht hat.** Alle Effekte mit mehr als sechs Reglern außer dem EQ, mit höchstens vier Reglern. Ein Test prüft beides. Ohne eigene Liste zählt die Marke am Umschalter jeden Regler, der dort fehlt.
+* **Bänder.** Große Effekte haben eine Karte je Band. Dort heißen die Regler kurz, in "Band 3" also "Freq" statt "3 Freq". Der Name aus der Tabelle bleibt, er steht in den Presets.
+* **Titel.** Der Effektname steht zuerst und fett. Gekürzt werden nur Spur und Platz dahinter.
+* **Beträge.** Regler in dB, deren Bereich bei 0 beginnt, zeigen kein Plus.
+* **Ausnahme EQ.** Er behält Kurve und Bedienung (ADR 0050), seine Bänder stehen auf Karten im selben Raster.
 
 ### Tune
 
