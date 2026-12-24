@@ -4,6 +4,7 @@
 //! 128 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
 //! laesst sich die Lage jedes Signals sample genau vergleichen.
 
+use rustdaw_dsp::rack::RackKind;
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
     MAX_COMPENSATION_FRAMES, Plan, PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack,
@@ -14,6 +15,9 @@ use std::sync::Arc;
 
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
+/// Die Art mit der groessten Latenz.
+const PITCH: InsertKind = InsertKind::Rack(RackKind::PitchShifter);
+const PITCH_FRAMES: usize = 3_744;
 const DENOISE: usize = 128;
 const LONG: usize = 200_000;
 /// Position des Impulses im Song, hinter der Einblendung.
@@ -376,8 +380,8 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     );
     let (mut e, mut tx) = demo_engine(SR as f32);
     tx.send(Command::SetMaster(1.0)).unwrap();
-    for slot in 0..9 {
-        insert(&mut tx, InsertTarget::Plan(1), slot, InsertKind::Denoise);
+    for slot in 0..3 {
+        insert(&mut tx, InsertTarget::Plan(1), slot, PITCH);
     }
     tx.set_plan(p).unwrap();
     tx.send(Command::Play).unwrap();
@@ -385,7 +389,7 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     assert!(!reader.saturated());
     e.prepare();
     assert!(reader.saturated());
-    let total = 9 * DENOISE;
+    let total = 3 * PITCH_FRAMES;
     assert_eq!(e.latency_samples(), base_latency() + total);
     let out = render(&mut e, AT as usize + total + 3_000, 256);
     // Die schlichte Spur wartet so lange wie moeglich, die latente kommt spaeter.
@@ -562,9 +566,16 @@ fn a_latent_insert_on_a_shorter_path_does_not_move_its_track() {
             vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
         )
     };
+    // Mit einem Effekt, dessen Latenz laenger ist als die Blende: sonst ueberlappen sich die Blenden
+    // im Effekt und im Ausgleich, und 10 ms lang klingen zwei Zeitpunkte zugleich.
+    let long = |tx: &mut CommandSender, chain: usize, count: usize| {
+        for slot in 0..count {
+            insert(tx, InsertTarget::Plan(chain), slot, PITCH);
+        }
+    };
     for block in BLOCKS {
-        let ((mut e, mut tx), (mut r, _keep), _) = twins(plan, |tx| delays(tx, 1, 2));
-        delays(&mut tx, 0, 1);
+        let ((mut e, mut tx), (mut r, _keep), _) = twins(plan, |tx| long(tx, 1, 2));
+        long(&mut tx, 0, 1);
         let out = render(&mut e, 12_000, block);
         let want = render(&mut r, 12_000, block);
         assert_eq!(differs(&out, &want, 0, 0, 12_000), None, "Block {block}");
