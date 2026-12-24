@@ -400,7 +400,7 @@ impl Plan {
                 hints: look.hints,
                 idle: idle.clone(),
                 display: look.display,
-                rows: arrange(cards.take(0).collect(), columns),
+                rows: arrange(cards.collect(), columns),
                 reduction,
             }
         };
