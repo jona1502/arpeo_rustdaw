@@ -1392,13 +1392,16 @@ impl SongPage {
 
     /// Linker Klick auf eine Spurzeile (Druck und Loslassen auf derselben Zeile): Seitenleiste
     /// öffnen, wechseln oder schließen (siehe [`Sidebar::click`]). Ein Knopf der Zeile wechselt
-    /// nur den Inhalt einer offenen Leiste.
+    /// nur den Inhalt einer offenen Leiste. Ein Doppelklick öffnet das Einstellungsfenster.
     pub(crate) fn row_click(&mut self, track: TrackId, click_count: usize, cx: &mut Context<Self>) {
         let Some((pressed, on_control)) = self.row_press.take() else {
             return;
         };
         if pressed != track {
             return;
+        }
+        if click_count == 2 && !on_control {
+            cx.emit(SongEvent::OpenTrackSettings(track));
         }
         let clicked = self
             .sidebar
