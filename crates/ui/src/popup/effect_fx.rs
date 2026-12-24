@@ -11,7 +11,7 @@
 //! ([`crate::popup::gr_meter`], ADR 0067).
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla, IntoElement,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement,
     ParentElement, Styled, Subscription, Window, canvas, div, fill, point, px, size,
 };
 
@@ -24,6 +24,7 @@ use crate::fx_look::{
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
 use crate::layer;
+use crate::midi_learn::ControlTarget;
 use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::popup::fx_layout::{
@@ -34,6 +35,7 @@ use crate::popup::gr_meter::GrMeter;
 use crate::popup::tune_view::{LiveSwitch, NoteLine, TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 use crate::tune::is_tune;
 use crate::widgets::checkbox::checkbox;
@@ -80,8 +82,8 @@ pub struct KnobSet {
     pub(crate) tune: Option<Entity<TuneView>>,
     /// Die Noten am Rand der einfachen Ansicht.
     pub(crate) note: Option<Entity<NoteLine>>,
-    /// Der Schalter "Live" neben der Hauptwahl.
-    live: Option<Entity<LiveSwitch>>,
+    /// Der Schalter "Live" neben der Hauptwahl mit seinem Engine Index.
+    live: Option<(usize, Entity<LiveSwitch>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -130,6 +132,11 @@ impl KnobSet {
                     }
                     TuneEvent::Set { changes, label } => {
                         shell.set_tune_params(key, kind, changes, label, cx);
+                    }
+                    TuneEvent::Menu { index, at } => {
+                        let index = *index;
+                        let target = ControlTarget::Effect { key, kind, index };
+                        shell.open_midi_menu(target, *at, cx);
                     }
                 },
             ));
@@ -378,8 +385,17 @@ pub fn fx_body(
         let knob = set.knobs.get(index)?.as_ref()?;
         Some(knob.clone().into_any_element())
     };
+    // Rechtsklick auf Regler, Schalter und Wahl: "MIDI zuweisen". `frame` ist der Rahmen, der den
+    // Klick fängt und so groß ist wie das Bedienelement.
+    let mut midi = |index: usize, frame: Div, el: AnyElement| {
+        let target = ControlTarget::Effect { key, kind, index };
+        with_midi_menu(frame.child(el), target, cx).into_any_element()
+    };
+    let tight = || div().flex_none();
+    let wide = || div().flex().justify_center().w_full();
     if kind == FxKind::Eq {
-        return eq_body(set, &current, theme, knob, toggle);
+        let midi = |index: usize, el: AnyElement| midi(index, tight(), el);
+        return eq_body(set, &current, theme, knob, toggle, midi);
     }
     let choice = |index: usize| {
         let param = kind.param(index)?;
@@ -429,30 +445,36 @@ pub fn fx_body(
             let (name, labels, options, active) = choice(index)?;
             let set = pick(index, options);
             let width = SIMPLE_CHOICE_W * labels.len() as f32;
-            Some(segmented_sized(name, labels, active, width, theme, set).into_any_element())
+            let main = segmented_sized(name, labels, active, width, theme, set);
+            Some(midi(index, tight(), main.into_any_element()))
         });
         let tune = set.tune.as_ref().map(|t| t.clone().into_any_element());
-        let live = set.live.clone().map(IntoElement::into_any_element);
+        let live = set
+            .live
+            .clone()
+            .map(|(index, live)| midi(index, tight(), live.into_any_element()));
         let head: Vec<AnyElement> = main.into_iter().chain(live).chain(tune).collect();
         let meter = set
             .meter
             .clone()
             .map(|meter| display(SIMPLE_W, REDUCTION_H, meter.into_any_element(), theme));
         let knobs = simple.knobs.iter();
-        let knobs = knobs.filter_map(|&(index, _)| Some(fade(index, knob(index)?)));
+        let knobs =
+            knobs.filter_map(|&(index, _)| Some(midi(index, tight(), fade(index, knob(index)?))));
         return simple_view(head, meter, knobs);
     }
-    let cell = |item: &Item| Some(fade(item.index, cell(item)?));
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;
         let height = plan.choice_height();
         let set = pick(index, options);
-        Some(main_choice(labels, plan.hints, active, height, theme, set))
+        let main = main_choice(labels, plan.hints, active, height, theme, set);
+        Some(midi(index, div().w_full(), main))
     });
     // "Live" steht rechts neben der Hauptwahl auf der letzten Spalte.
     let main = match set.live.clone() {
         None => main,
-        Some(live) => {
+        Some((index, live)) => {
+            let live = midi(index, tight(), live.into_any_element());
             let live = surface(span_w(1), plan.choice_height(), theme)
                 .items_center()
                 .justify_center()
@@ -477,10 +499,14 @@ pub fn fx_body(
             display(width, REDUCTION_H, meter, theme)
         }),
     };
+    let mut cell = |item: &Item| {
+        let el = fade(item.index, cell(item)?);
+        Some(midi(item.index, wide(), el))
+    };
     let rows = plan.rows.iter().map(|(height, cards)| {
         row(cards
             .iter()
-            .map(|card| control_card(card, *height, theme, cell).into_any_element()))
+            .map(|card| control_card(card, *height, theme, &mut cell).into_any_element()))
     });
     div()
         .flex()
@@ -499,12 +525,18 @@ fn eq_body<T: Fn(bool, &mut Window, &mut App) + 'static>(
     theme: &Theme,
     knob: impl Fn(usize) -> Option<AnyElement>,
     toggle: impl Fn(usize) -> T,
+    mut midi: impl FnMut(usize, AnyElement) -> AnyElement,
 ) -> AnyElement {
     let bands = eq_settings(values);
     let columns = (0..EQ_BANDS).map(|band| {
         let on = bands.get(band).is_some_and(|b| b.enabled);
-        let switch = checkbox("fx-band-on", "an", on, theme, toggle(EQ_BANDS * 3 + band));
-        let knobs = (0..3).filter_map(|field| knob(band * 3 + field));
+        let index = EQ_BANDS * 3 + band;
+        let switch = checkbox("fx-band-on", "an", on, theme, toggle(index));
+        let switch = midi(index, switch.into_any_element());
+        let knobs = (0..3).filter_map(|field| {
+            let index = band * 3 + field;
+            Some(midi(index, knob(index)?))
+        });
         // Frequenz und Güte nebeneinander, darunter der Gain.
         let knobs = div()
             .flex()

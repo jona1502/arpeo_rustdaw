@@ -4,7 +4,8 @@
 //! eigenen, unten das Feld zum Speichern. Die Ansicht liest und schreibt keine Dateien und kennt
 //! keine Reglerwerte, sie meldet Wünsche ([`PresetPanelEvent`]) an die Shell. Überschreiben und
 //! Löschen fragen vorher nach. Enter speichert oder bestätigt, Escape bricht die Frage ab, sonst
-//! schließt es die Liste.
+//! schließt es die Liste. Beim Öffnen und nach einem Klick in die Liste gehören die Tasten dem Feld,
+//! nach dem Laden wieder dem Fenster.
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
@@ -105,6 +106,18 @@ impl PresetPanel {
     /// Die eigenen Presets, `None` solange gelesen wird.
     pub fn own(&self) -> Option<&PresetList> {
         self.own.as_ref()
+    }
+
+    /// Das zuletzt geladene Preset, das die Liste hervorhebt.
+    pub fn loaded(&self) -> Option<&Choice> {
+        self.loaded.as_ref()
+    }
+
+    /// Undo oder Redo hat die Regler verstellt: nichts gilt mehr als geladen.
+    pub fn clear_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.loaded.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Die offene Rückfrage.
@@ -430,6 +443,7 @@ impl PresetPanel {
             _ => self.name.clone(),
         };
         let field = one_line(shown)
+            .debug_selector(|| "preset-name".into())
             .flex()
             .items_center()
             .h(px(ROW_H))

@@ -114,7 +114,7 @@ impl Sidebar {
     /// geschlossene Leiste öffnet sich, ein Klick auf die gezeigte Spur schließt sie, eine andere
     /// Spur wechselt den Inhalt. Ein Druck auf einen Knopf der Zeile (`on_control`: M, S, Rec,
     /// Pfeil, Regler) öffnet und schließt nichts, und ein Doppelklick (`click_count` ab 2) gehört
-    /// dem Umbenennen. Gibt zurück, ob sich etwas geändert hat.
+    /// dem Einstellungsfenster. Gibt zurück, ob sich etwas geändert hat.
     pub fn click(
         &mut self,
         mode: TrackViewMode,
@@ -326,7 +326,7 @@ mod tests {
         // M auf der offenen Spur schließt nicht.
         assert!(!s.click(TrackViewMode::Sidebar, A, true, 1));
         assert_eq!(s.track(), Some(A));
-        // Der zweite Druck eines Doppelklicks (Umbenennen) schließt nicht wieder.
+        // Der zweite Druck eines Doppelklicks (Einstellungen) schließt nicht wieder.
         assert!(!s.click(TrackViewMode::Sidebar, A, false, 2));
         assert_eq!(s.track(), Some(A));
     }

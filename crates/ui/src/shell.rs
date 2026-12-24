@@ -29,20 +29,23 @@ use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
     EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
     EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
-    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN,
-    FILE_SAVE, FILE_SAVE_AS, HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV,
-    MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN, TOOLS_DETECT_TEMPO,
-    TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND, TRACK_COLLAPSE_ALL,
-    TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME, TRACK_SETTINGS, TRANSPORT_PAUSE,
-    TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY,
-    TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY,
-    VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL,
-    VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS,
-    VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK,
-    VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
+    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_EXPORT_MIDI, FILE_IMPORT_MIDI,
+    FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN, FILE_SAVE, FILE_SAVE_AS, HELP_SHORTCUTS,
+    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
+    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
+    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
+    TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
+    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
+    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
+    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
+    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
+    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
+    default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::midi_learn::{ControlMove, ControlTarget, Gesture, Gestures, MidiControl};
+use crate::mixer::strip::{SetPanEdit, SetVolumeEdit};
 use crate::song::freeze::{SlotValues, TrackFreezer};
 use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
 use crate::song::warp::{WarpItem, WarpPlan, plan_drop, warp_message, without_stretched};
@@ -59,7 +62,7 @@ const BOTTOM_TAB_H: f32 = 28.0;
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
 use crate::chords::{ChordAnalyzer, ChordFlow, ChordPanel, NoAnalyzer};
 use crate::chords_view::{ChordsEvent, ChordsView};
-use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
+use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_song_file};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::fx_params::FxKind;
 use crate::history::{
@@ -100,6 +103,7 @@ use crate::song::chord_import::ImportGrid;
 use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
+use crate::song::midi_files::ImportMidiEdit;
 use crate::song::page_logic::recording_not_played_status;
 use crate::song::plugin_choice;
 use crate::song::publish::{SongFeed, SongKey, SongSink};
@@ -184,6 +188,8 @@ pub struct ShellState {
     events: Vec<Event>,
     /// Was der Nutzer geändert hat und sich rückgängig machen lässt.
     history: History,
+    /// Bewegungen von Controllern, die noch laufen (ADR 0071).
+    pub(crate) gestures: Gestures,
     /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
     loop_range: Option<Option<(Tick, Tick)>>,
     /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
@@ -209,6 +215,7 @@ impl ShellState {
             meter: MeterState::new(),
             events: Vec::new(),
             history: History::new(),
+            gestures: Gestures::default(),
             loop_range: None,
             play_wait: PlayWait::default(),
             paused: false,
@@ -352,7 +359,7 @@ impl ShellState {
     /// sofort ab. Ein [`Command::ToggleStep`] wird dabei als Edit aufgezeichnet.
     pub fn send_command(&mut self, cmd: Command) {
         if let Command::ToggleStep { track, step } = cmd {
-            self.history.push(ToggleStepEdit { track, step });
+            self.push(ToggleStepEdit { track, step });
         }
         self.send(cmd);
     }
@@ -369,13 +376,11 @@ impl ShellState {
         match cmds {
             [] => {}
             // Ein einzelner Step bleibt der bekannte Edit mit seinem eigenen Label.
-            [Command::ToggleStep { track, step }] => self.history.push(ToggleStepEdit {
+            [Command::ToggleStep { track, step }] => self.push(ToggleStepEdit {
                 track: *track,
                 step: *step,
             }),
-            _ => self
-                .history
-                .push(ToggleStepsEdit::from_commands(cmds, label)),
+            _ => self.push(ToggleStepsEdit::from_commands(cmds, label)),
         }
     }
 
@@ -383,6 +388,7 @@ impl ShellState {
     /// damit die Shell lokale Spiegel (Step Grid) mit denselben Befehlen nachziehen kann.
     /// Das Zurücknehmen selbst wird nicht aufgezeichnet. Leer, wenn es nichts zurückzunehmen gibt.
     pub fn undo(&mut self) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.undo().unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -390,6 +396,7 @@ impl ShellState {
 
     /// Wiederholt die zuletzt zurückgenommene Änderung, sonst wie [`ShellState::undo`].
     pub fn redo(&mut self) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.redo().unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -398,6 +405,7 @@ impl ShellState {
     /// Wie [`ShellState::undo`], nimmt aber auch Änderungen am Projekt zurück (M, S, Rec der
     /// Spurliste). Die Befehle für die Engine kommen wie bei `undo` zurück.
     pub fn undo_in(&mut self, project: &mut Project) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.undo_in(project).unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -405,14 +413,71 @@ impl ShellState {
 
     /// Wie [`ShellState::redo`], wendet aber auch Änderungen am Projekt erneut an.
     pub fn redo_in(&mut self, project: &mut Project) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.redo_in(project).unwrap_or_default();
         self.send_all(&cmds);
         cmds
     }
 
     /// Zeichnet eine Änderung auf, die die Ansicht schon am Projekt vorgenommen hat.
+    ///
+    /// Eine laufende Bewegung eines Controllers kommt davor in die Historie: sie geschah zuerst.
     pub fn record(&mut self, edit: impl Edit + 'static) {
+        self.push(edit);
+    }
+
+    /// Der einzige Weg in die Historie.
+    fn push(&mut self, edit: impl Edit + 'static) {
+        self.finish_gestures();
         self.history.push(edit);
+    }
+
+    /// Schließt alle laufenden Bewegungen ab, vor allem, was die Historie liest oder ändert.
+    pub(crate) fn finish_gestures(&mut self) {
+        for gesture in self.gestures.take_all() {
+            self.push_gesture(gesture);
+        }
+    }
+
+    /// Schließt die Bewegungen ab, die ruhen.
+    pub(crate) fn finish_idle_gestures(&mut self, now: Instant) {
+        for gesture in self.gestures.take_idle(now) {
+            self.push_gesture(gesture);
+        }
+    }
+
+    fn push_gesture(&mut self, gesture: Gesture) {
+        let Gesture {
+            target,
+            name,
+            from,
+            to,
+            ..
+        } = gesture;
+        match target {
+            ControlTarget::TrackVolume(track) => self.history.push(SetVolumeEdit {
+                track,
+                name,
+                from,
+                to,
+            }),
+            ControlTarget::TrackPan(track) => self.history.push(SetPanEdit {
+                track,
+                name,
+                from,
+                to,
+            }),
+            // Wie mit der Maus: kein Undo für Master und Effekte.
+            ControlTarget::MasterVolume
+            | ControlTarget::Effect { .. }
+            | ControlTarget::Plugin { .. } => {}
+        }
+    }
+
+    /// Leert die Historie für ein anderes Projekt.
+    fn clear_history(&mut self) {
+        self.gestures = Gestures::default();
+        self.history.clear();
     }
 
     /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
@@ -493,7 +558,7 @@ impl ShellState {
         if let Command::SetTempo { bpm: to } = cmd
             && to != from
         {
-            self.history.push(SetTempoEdit { from, to });
+            self.push(SetTempoEdit { from, to });
         }
         self.send(cmd);
     }
@@ -506,7 +571,7 @@ impl ShellState {
         if let Command::SetTempo { bpm: to } = cmd
             && to != from
         {
-            self.history.push(SetTempoEdit { from, to });
+            self.push(SetTempoEdit { from, to });
         }
         self.send(cmd);
     }
@@ -517,7 +582,23 @@ impl ShellState {
     /// gehen mit dem nächsten Stand des Songs an die app.
     pub fn record_tempo(&mut self, edit: TempoEdit) {
         let start = edit.after.tempo_at(Tick::ZERO) as f32;
-        self.history.push(edit);
+        self.push(edit);
+        self.follow_start_tempo(start);
+    }
+
+    /// Zeichnet einen MIDI Import auf (schon am Projekt angewendet), mit dem Tempo der Datei wie
+    /// bei [`ShellState::record_tempo`].
+    pub fn record_midi_import(&mut self, edit: ImportMidiEdit) {
+        let after = edit.tempo.as_ref().map(|t| &t.after);
+        let start = after.map(|map| map.tempo_at(Tick::ZERO) as f32);
+        self.push(edit);
+        if let Some(start) = start {
+            self.follow_start_tempo(start);
+        }
+    }
+
+    /// Schickt der Engine das Tempo am Anfang der Karte, ohne Schritt in der Historie.
+    fn follow_start_tempo(&mut self, start: f32) {
         if start != self.transport.bpm {
             self.send(self.transport.set_bpm(start));
         }
@@ -529,11 +610,11 @@ impl ShellState {
         let from = self.transport.bpm;
         let cmd = self.transport.set_bpm(bpm);
         match cmd {
-            Command::SetTempo { bpm: to } if to != from => self.history.push(TempoAlignEdit {
+            Command::SetTempo { bpm: to } if to != from => self.push(TempoAlignEdit {
                 tempo: SetTempoEdit { from, to },
                 clips,
             }),
-            _ => self.history.push(clips),
+            _ => self.push(clips),
         }
         self.send(cmd);
     }
@@ -595,6 +676,21 @@ impl ShellState {
     /// Die Noten, die ein MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
     pub fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
         self.link.take_played_notes()
+    }
+
+    /// Die bewegten Controller, siehe [`EngineLink::take_controls`].
+    pub fn take_controls(&mut self) -> Vec<ControlMove> {
+        self.link.take_controls()
+    }
+
+    /// Zählt neu verbundene MIDI Eingänge, siehe [`EngineLink::controls_epoch`].
+    pub fn controls_epoch(&self) -> u64 {
+        self.link.controls_epoch()
+    }
+
+    /// Beansprucht Controller für die Oberfläche, siehe [`EngineLink::claim_controls`].
+    pub fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
+        self.link.claim_controls(controls, learning);
     }
 
     /// Spielt eine Live Note auf dem Instrument einer Spur (ADR 0045).
@@ -663,8 +759,11 @@ impl ShellState {
 }
 
 mod export;
+mod insert_move;
 #[cfg(test)]
 mod loop_record_tests;
+mod midi;
+pub(crate) mod midi_learn;
 mod pads;
 mod presets;
 mod project;
@@ -812,6 +911,8 @@ pub struct Shell {
     export: export::ExportHost,
     /// Ablage der Effekt Presets (ADR 0068).
     presets: presets::PresetHost,
+    /// MIDI Dateien im Menü "File", siehe [`midi`].
+    midi: midi::MidiHost,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
@@ -834,6 +935,8 @@ pub struct Shell {
     lane_params_of: Option<(u64, u64)>,
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
+    /// MIDI Zuweisungen und Lernen, siehe [`midi_learn`].
+    midi_learn: midi_learn::MidiLearn,
     _poller: Task<()>,
 }
 
@@ -865,6 +968,10 @@ impl Shell {
                 SongEvent::SetColor(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ToggleLoop => shell.toggle_looping(cx),
                 SongEvent::ImportAudio(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ImportMidi(edit) => {
+                    shell.state.record_midi_import((**edit).clone());
+                    shell.forward_events(cx);
+                }
                 SongEvent::Status(text) => {
                     shell.status = Some((text.clone().into(), Instant::now()));
                 }
@@ -882,13 +989,21 @@ impl Shell {
                 SongEvent::RecordLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::AddLane(edit) => shell.state.record((**edit).clone()),
                 SongEvent::RemoveLane(edit) => shell.state.record((**edit).clone()),
-                SongEvent::Manage(edit) => shell.state.record((**edit).clone()),
+                SongEvent::Manage(edit) => {
+                    shell.state.record((**edit).clone());
+                    if let TrackManageEdit::Duplicate(copy) = &**edit {
+                        shell.fill_duplicate(copy, cx);
+                    }
+                }
                 SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
-                    InsertEdit::Move(e) => shell.state.record(e.clone()),
+                    InsertEdit::Move(e) => {
+                        shell.move_effects(e.slot_order(true), cx);
+                        shell.state.record(e.clone());
+                    }
                 },
                 SongEvent::FxDrop { target, drag, ctrl } => shell.apply_mixer(
                     &MixerEvent::FxDrop {
@@ -925,6 +1040,7 @@ impl Shell {
                 SongEvent::MasterBypass { slot } => {
                     shell.apply_mixer(&MixerEvent::MasterBypass { slot: *slot }, cx)
                 }
+                SongEvent::MidiMenu { target, at } => shell.open_midi_menu(*target, *at, cx),
                 SongEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 SongEvent::DetectTempo(Some(path)) => {
                     let targets = shell.song_page.read(cx).tempo_target_clips(path);
@@ -954,6 +1070,7 @@ impl Shell {
                 event,
                 SongEvent::Edit(_)
                     | SongEvent::ImportAudio(_)
+                    | SongEvent::ImportMidi(_)
                     | SongEvent::Manage(_)
                     | SongEvent::ClipEdit(_)
                     | SongEvent::ClipGroupEdit(_)
@@ -1108,6 +1225,7 @@ impl Shell {
             stretch_request: None,
             export: export::ExportHost::default(),
             presets: presets::PresetHost::default(),
+            midi: midi::MidiHost::default(),
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
@@ -1117,6 +1235,7 @@ impl Shell {
             lane_params: Arc::default(),
             lane_params_of: None,
             files: ProjectFiles::new(),
+            midi_learn: midi_learn::MidiLearn::default(),
             _poller: poller,
         };
         shell.reset_saved_state(cx);
@@ -1161,6 +1280,7 @@ impl Shell {
         self.sync_chords(cx);
         self.sync_typing(cx);
         self.sync_midi(cx);
+        self.midi_tick(now, cx);
         self.sync_live_take(cx);
         self.sync_spectrum(dt, cx);
         let state = &self.state;
@@ -2018,7 +2138,7 @@ impl Shell {
             return;
         }
         eprintln!("{}", crate::song::import::drop_log_line(paths.len()));
-        let dropped = paths.iter().filter(|p| is_audio_path(p)).count();
+        let dropped = paths.iter().filter(|p| is_song_file(p)).count();
         self.status = Some((
             drop_message(dropped, paths.len().saturating_sub(dropped)).into(),
             Instant::now(),
@@ -2513,6 +2633,8 @@ impl Shell {
             FILE_SAVE => self.file_command(FileCommand::Save, cx),
             FILE_SAVE_AS => self.file_command(FileCommand::SaveAs, cx),
             FILE_EXPORT => self.request_export(cx),
+            FILE_IMPORT_MIDI => self.request_midi_import(cx),
+            FILE_EXPORT_MIDI => self.request_midi_export(cx),
             // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
             TRACK_RENAME if self.page == Page::Song => self
                 .song_page
@@ -2640,13 +2762,19 @@ impl Shell {
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     pub(crate) fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        if let MixerEvent::MidiMenu { target, at } = *event {
+            self.open_midi_menu(target, at, cx);
+            return;
+        }
         // Pegel, Pan, Send und Mute sind Regler für die Aufnahme von Automation, vor dem Wert.
         self.rec_mixer_event(event, cx);
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
             let plan =
                 crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
+            let copied = self.dragged_values(drag, cx);
             for step in &plan {
                 self.apply_mixer(step, cx);
+                self.fill_copy(step, copied.as_ref(), cx);
             }
             return;
         }
@@ -2695,7 +2823,11 @@ impl Shell {
             MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
-            MixerEdit::Reorder(e) => self.state.record(e),
+            MixerEdit::Reorder(e) => {
+                self.move_effects(e.slot_order(true), cx);
+                self.state.record(e);
+            }
+            MixerEdit::MoveEffect(e) => self.state.record(e),
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }
@@ -2855,10 +2987,8 @@ impl Shell {
         {
             self.effects.close_presets(window, cx);
         }
-        let project = self.song_page.read(cx).project();
-        self.effects.prune(|key| {
-            effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
-        });
+        let lost = self.prune_effects(cx);
+        self.state.history.keep_for_undo(lost);
         let closed = self.effects.close_stale(self.song_page.read(cx).project());
         if !closed.is_empty() {
             let focus = self.focus.clone();
@@ -3450,23 +3580,23 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        let values = self.state.history().undo_insert_values();
+        let inserts = self.leave_step(History::undo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
-        self.apply_insert_state(values, cx);
+        self.enter_step(inserts, History::keep_for_redo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
-        let values = self.state.history().redo_insert_values();
+        let inserts = self.leave_step(History::redo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
-        self.apply_insert_state(values, cx);
+        self.enter_step(inserts, History::keep_for_undo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
@@ -3595,6 +3725,8 @@ impl Shell {
     /// Springt zum Zustand `index` der Verlaufsliste, indem es über das gewöhnliche Undo und
     /// Redo schrittweise dorthin läuft. Die Engine bekommt so dieselben Befehle wie sonst.
     pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Eine laufende Bewegung ist ein Schritt und verschiebt das Ende des Verlaufs.
+        self.state.finish_gestures();
         match self.state.history().jump_steps(index) {
             Some(HistoryJump::Undo(n)) => (0..n).for_each(|_| self.undo(cx)),
             Some(HistoryJump::Redo(n)) => (0..n).for_each(|_| self.redo(cx)),
@@ -3604,6 +3736,8 @@ impl Shell {
 
     /// Bewegt die Position im Verlauf per Taste (Pfeile, Pos1, Ende).
     pub(crate) fn navigate_history(&mut self, nav: HistoryNav, cx: &mut Context<Self>) {
+        // Vor dem Ziel, sonst zählt der Schritt der laufenden Bewegung nicht mit.
+        self.state.finish_gestures();
         let target = self.history_list.get(self.state.history()).target(nav);
         self.jump_to_history(target, cx);
     }
@@ -3715,6 +3849,8 @@ impl Render for Shell {
             self.track_settings
                 .render(&settings_infos, &project, &t, window, cx)
         };
+        let midi_menu = self.midi_menu(cx);
+        let midi_banner = self.midi_banner(cx);
         let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {
             Page::Song => self.song_page.clone().into_any_element(),
@@ -3941,6 +4077,8 @@ impl Render for Shell {
             .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
             .children(stretch_dialog.map(|d| deferred(d).with_priority(5)))
             .children(export_dialog.map(|d| deferred(d).with_priority(5)))
+            .children(midi_menu)
+            .children(midi_banner)
             .children(frame_overlay)
     }
 }

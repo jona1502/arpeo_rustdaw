@@ -6,9 +6,70 @@
 //! man es vom Ziehen in einer Liste erwartet. Ein Oberflächen Edit über die vorhandenen
 //! Modelltypen, `model` bleibt unverändert.
 
-use rustdaw_model::{INSERT_SLOTS, Project, Slot, TrackId};
+use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot, TrackId};
 
 use crate::history::{Commands, Edit};
+use crate::popup::effect_logic::{InsertOwner, Key};
+
+/// Eine neue Reihenfolge der Insert Plätze einer Spur. Reglerwerte, Fenster und Automation hängen
+/// am Platz und müssen mit ihrem Effekt umziehen, alle lesen den Umzug hier ab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotOrder {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Je neuem Platz der alte.
+    old: [usize; INSERT_SLOTS],
+}
+
+impl SlotOrder {
+    /// Der Umzug, den `change` an den Plätzen vornimmt.
+    pub fn new(track: TrackId, change: impl FnOnce(&mut [usize])) -> Self {
+        let mut old = std::array::from_fn(|slot| slot);
+        change(&mut old);
+        Self { track, old }
+    }
+
+    /// Der neue Platz zum alten, außerhalb unverändert.
+    pub fn new_slot(&self, old: usize) -> usize {
+        self.old.iter().position(|o| *o == old).unwrap_or(old)
+    }
+
+    /// Wohin `key` zieht. Plätze anderer Spuren und des Masters bleiben.
+    pub fn moved(&self, (owner, slot): Key) -> Key {
+        if owner == InsertOwner::Track(self.track) {
+            (owner, self.new_slot(slot))
+        } else {
+            (owner, slot)
+        }
+    }
+
+    /// Die Plätze, deren Inhalt sich ändert.
+    pub fn changed(&self) -> impl Iterator<Item = Key> + '_ {
+        let changed = self.old.iter().enumerate().filter(|(new, old)| new != *old);
+        changed.map(|(slot, _)| (InsertOwner::Track(self.track), slot))
+    }
+
+    /// Ordnet die Plätze der Spur um, ihre Automation zieht mit.
+    pub fn apply(&self, project: &mut Project) {
+        let Some(track) = project.track_mut(self.track) else {
+            return;
+        };
+        let inserts = std::mem::take(&mut track.inserts);
+        for (slot, &old) in track.inserts.iter_mut().zip(&self.old) {
+            if let Some(effect) = inserts.get(old) {
+                slot.clone_from(effect);
+            }
+        }
+        for lane in &mut track.lanes {
+            if let AutoTarget::Insert { track, slot, .. } = &mut lane.target
+                && *track == self.track
+                && let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot)))
+            {
+                *slot = new;
+            }
+        }
+    }
+}
 
 /// Verschiebt das Plugin einer Spur von Platz `from` nach Platz `to`, die Plätze dazwischen
 /// rücken nach. Zurücknehmen verschiebt von `to` zurück nach `from`.
@@ -28,7 +89,7 @@ pub struct ReorderSlotEdit {
 
 /// Nimmt den Platz `from` heraus und setzt ihn bei `to` ein. Plätze außerhalb lassen alles
 /// unberührt.
-pub fn move_slot(inserts: &mut [Slot], from: usize, to: usize) {
+pub fn move_slot<T>(inserts: &mut [T], from: usize, to: usize) {
     if from >= inserts.len() || to >= inserts.len() {
         return;
     }
@@ -39,21 +100,32 @@ pub fn move_slot(inserts: &mut [Slot], from: usize, to: usize) {
     }
 }
 
+impl ReorderSlotEdit {
+    fn order(&self, redo: bool) -> SlotOrder {
+        let (from, to) = if redo {
+            (self.from, self.to)
+        } else {
+            (self.to, self.from)
+        };
+        SlotOrder::new(self.track, |slots| move_slot(slots, from, to))
+    }
+}
+
 impl Edit for ReorderSlotEdit {
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        if let Some(track) = project.track_mut(self.track) {
-            move_slot(&mut track.inserts, self.from, self.to);
-        }
+        self.order(true).apply(project);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        if let Some(track) = project.track_mut(self.track) {
-            move_slot(&mut track.inserts, self.to, self.from);
-        }
+        self.order(false).apply(project);
+    }
+
+    fn slot_order(&self, redo: bool) -> Option<SlotOrder> {
+        Some(self.order(redo))
     }
 
     fn label(&self) -> String {

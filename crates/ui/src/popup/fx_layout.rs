@@ -83,7 +83,7 @@ pub fn control_card(
     plan: &Card,
     height: f32,
     t: &Theme,
-    cell: impl Fn(&Item) -> Option<AnyElement>,
+    cell: &mut impl FnMut(&Item) -> Option<AnyElement>,
 ) -> Div {
     let lines = plan.lines.iter().enumerate().map(|(at, line)| {
         div()

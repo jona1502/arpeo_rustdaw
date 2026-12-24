@@ -1,7 +1,7 @@
 //! Logik der Effektfenster: welche Fenster offen sind, ihre Reihenfolge, Position und Titel.
 //!
 //! Reine Logik ohne gpui. Ein Effektfenster gehört zu einem belegten Insert Platz, also zu
-//! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
+//! Spur und Platz ([`Key`]), und zieht mit, wenn sein Effekt den Platz wechselt. Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
 //! entschieden wird.
 
 use crate::fx_look::{Plan, Width};
@@ -9,6 +9,8 @@ use crate::fx_params::FxKind;
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
+
+use crate::mixer::full::insert_move::SlotOrder;
 
 /// Wem eine Insert Kette gehört: einer Spur oder dem Master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,8 +48,9 @@ pub type Key = (InsertOwner, usize);
 const CASCADE: f32 = 28.0;
 /// Obere Kante des ersten neuen Fensters in Pixeln.
 const DEFAULT_Y: f32 = 120.0;
-/// Breite eines Effektfensters in Pixeln.
-pub const EFFECT_W: f32 = 380.0;
+/// Breite eines Effektfensters in Pixeln: Platz für den Titel neben Bypass, Presets und
+/// Zurücksetzen.
+pub const EFFECT_W: f32 = 460.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
 /// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0050).
@@ -152,6 +155,12 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     })
 }
 
+/// Zieht die Einträge je Platz mit ihren Effekten um.
+pub fn moved_keys<T>(map: HashMap<Key, T>, order: &SlotOrder) -> HashMap<Key, T> {
+    let moved = map.into_iter().map(|(key, v)| (order.moved(key), v));
+    moved.collect()
+}
+
 /// Die offenen Effektfenster, ihre Stapelreihenfolge und die gemerkten Positionen.
 #[derive(Debug, Default)]
 pub struct EffectWindows {
@@ -248,6 +257,15 @@ impl EffectWindows {
             self.remembered
                 .insert(key, clamp_position_for(pos, view, size));
         }
+    }
+
+    /// Zieht Fenster und gemerkte Positionen mit ihren Effekten um.
+    pub fn reorder(&mut self, order: &SlotOrder) {
+        for key in &mut self.order {
+            *key = order.moved(*key);
+        }
+        self.remembered = moved_keys(std::mem::take(&mut self.remembered), order);
+        self.sizes = moved_keys(std::mem::take(&mut self.sizes), order);
     }
 
     /// Schließt alle Fenster, deren Platz leer oder deren Spur weg ist (Entfernen, Undo,
@@ -482,8 +500,8 @@ mod tests {
     fn windows_remember_their_size_for_the_position() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
-        w.move_to(A, (900.0, 300.0), VIEW);
-        assert_eq!(w.position(A, VIEW), Some((900.0, 300.0)));
+        w.move_to(A, (800.0, 300.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((800.0, 300.0)));
         w.set_size(A, window_size("EQ"));
         let (ew, eh) = window_size("EQ");
         assert_eq!(

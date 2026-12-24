@@ -6,10 +6,10 @@
 //! herein, solange das Fenster offen ist. Ohne neue Werte zeichnet nichts neu.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Entity, EventEmitter,
+    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Div, Entity, EventEmitter,
     FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, Styled, Subscription, Window, canvas, div, fill, point, prelude::FluentBuilder, px,
-    relative, size,
+    Pixels, Point, Render, Styled, Subscription, Window, canvas, div, fill, point,
+    prelude::FluentBuilder, px, relative, size,
 };
 use rustdaw_model::KeyMode;
 
@@ -61,6 +61,13 @@ pub enum TuneEvent {
         /// Name des Schritts.
         label: String,
     },
+    /// Rechtsklick auf einen Regler: das Menü "MIDI zuweisen" (ADR 0071).
+    Menu {
+        /// Engine Index.
+        index: usize,
+        /// Stelle im Fenster.
+        at: Point<Pixels>,
+    },
 }
 
 impl EventEmitter<TuneEvent> for TuneView {}
@@ -80,6 +87,18 @@ pub struct TuneView {
     root: Option<Entity<Dropdown>>,
     scale: Option<Entity<Dropdown>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Öffnet bei einem Rechtsklick auf `el` das MIDI Menü des Reglers `index`.
+fn with_menu<E: InteractiveElement>(el: E, index: usize, cx: &Context<TuneView>) -> E {
+    el.on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            let at = e.position;
+            cx.emit(TuneEvent::Menu { index, at });
+        }),
+    )
 }
 
 impl TuneView {
@@ -431,6 +450,18 @@ impl TuneView {
             .into_any_element()
     }
 
+    /// Eine der beiden Listen mit ihrem MIDI Menü.
+    fn list(
+        &self,
+        id: &'static str,
+        list: &Option<Entity<Dropdown>>,
+        index: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let frame = div().debug_selector(move || id.into()).flex_none();
+        Some(with_menu(frame.child(list.clone()?), index?, cx))
+    }
+
     /// Automatik, Grundton, Tonleiter, die erkannte Tonart und die des Projekts.
     fn key_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
@@ -443,7 +474,7 @@ impl TuneView {
             let values: Vec<Option<f32>> = (0..self.map.labels(index).len())
                 .map(|at| self.map.choice_value(index, at))
                 .collect();
-            segmented_sized(
+            let switch = segmented_sized(
                 "tune-key-mode",
                 self.map.labels(index),
                 self.map.chosen(index, &self.values),
@@ -454,7 +485,8 @@ impl TuneView {
                         view.update(cx, |_, cx| cx.emit(TuneEvent::Param { index, value }));
                     }
                 },
-            )
+            );
+            with_menu(div().flex_none().child(switch), index, cx)
         });
         let fields = div()
             .flex()
@@ -466,8 +498,8 @@ impl TuneView {
                     .flex()
                     .gap(px(8.0))
                     .when(auto, |d| d.opacity(0.55))
-                    .children(self.root.clone())
-                    .children(self.scale.clone()),
+                    .children(self.list("tune-root-all", &self.root, self.map.root, cx))
+                    .children(self.list("tune-scale-all", &self.scale, self.map.scale, cx)),
             );
         let found = self.live.detected();
         let sure = f32::from(found.map_or(0, |d| d.percent)) / 100.0;
@@ -563,7 +595,7 @@ impl TuneView {
         let white_w = KEYS_W / WHITE.len() as f32;
         let black_w = white_w * 0.62;
         let key = |note: usize, black: bool| {
-            let can = self.map.notes[note].is_some();
+            let index = self.map.notes[note];
             let on = allowed >> note & 1 == 1;
             let now = usize::try_from(target.unwrap_or(-1)) == Ok(note);
             // Aus ist blass, bei den schwarzen Tasten dunkler als bei den weißen.
@@ -601,13 +633,16 @@ impl TuneView {
                     )
                 })
                 .child(NOTE_NAMES[note])
-                .when(can, |d| {
-                    d.cursor_pointer().occlude().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            view.toggle_note(note, cx);
-                        }),
-                    )
+                .when_some(index, |d, index| {
+                    with_menu(d, index, cx)
+                        .cursor_pointer()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                view.toggle_note(note, cx);
+                            }),
+                        )
                 })
         };
         let mut keys = div().relative().w(px(KEYS_W)).h(px(KEYS_H));
@@ -719,10 +754,10 @@ pub struct LiveSwitch {
 }
 
 impl LiveSwitch {
-    /// Der Schalter zu `tune`, `None`, wenn der Effekt den Regler nicht hat.
-    pub fn new(tune: &Entity<TuneView>, cx: &mut App) -> Option<Entity<Self>> {
-        tune.read(cx).map.live?;
-        Some(cx.new(|cx| {
+    /// Der Schalter zu `tune` und der Engine Index seines Reglers, `None`, wenn der Effekt den Regler nicht hat.
+    pub fn new(tune: &Entity<TuneView>, cx: &mut App) -> Option<(usize, Entity<Self>)> {
+        let index = tune.read(cx).map.live?;
+        let switch = cx.new(|cx| {
             let (on, delay) = tune.read(cx).live_state();
             Self {
                 tune: tune.clone(),
@@ -736,7 +771,8 @@ impl LiveSwitch {
                     }
                 }),
             }
-        }))
+        });
+        Some((index, switch))
     }
 }
 
@@ -757,15 +793,11 @@ impl Render for LiveSwitch {
 impl Render for TuneView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.simple {
-            let list = |id: &'static str, list: &Option<Entity<Dropdown>>| {
-                let list = list.clone()?;
-                Some(div().debug_selector(move || id.into()).child(list))
-            };
             return div()
                 .flex()
                 .gap(px(GAP))
-                .children(list("tune-root", &self.root))
-                .children(list("tune-scale", &self.scale));
+                .children(self.list("tune-root", &self.root, self.map.root, cx))
+                .children(self.list("tune-scale", &self.scale, self.map.scale, cx));
         }
         let live = div()
             .flex()
@@ -811,7 +843,7 @@ mod tests {
             }
         });
         Host {
-            switch: LiveSwitch::new(&tune, cx),
+            switch: LiveSwitch::new(&tune, cx).map(|(_, switch)| switch),
             tune,
             _subscription,
         }

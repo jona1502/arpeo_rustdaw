@@ -1101,7 +1101,8 @@ impl BridgeCore {
     /// Setzt den Zugang zu den MIDI Ports (der Start mit Audio nimmt `midir`).
     pub fn set_midi_backend(&mut self, backend: Box<dyn MidiBackend>) {
         let input = self.midi.input().map(str::to_owned);
-        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot));
+        let surface = Arc::clone(self.midi.surface());
+        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot)).with_surface(surface);
         self.midi.set_input(input);
     }
 
@@ -1133,6 +1134,11 @@ impl BridgeCore {
     /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
     pub fn take_midi_played(&mut self) -> Vec<(u8, u8)> {
         self.midi.take_played()
+    }
+
+    /// Die Plätze der Regler, die der Oberfläche gehören (ADR 0071).
+    pub fn control_surface(&self) -> &crate::midi_surface::ControlSurface {
+        self.midi.surface()
     }
 
     /// Schickt ein Live Ereignis an die aktuelle Engine, `false` wenn es verloren ging.
@@ -2097,6 +2103,30 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
 
     fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
         self.core.borrow_mut().take_midi_played()
+    }
+
+    fn take_controls(&mut self) -> Vec<rustdaw_ui::midi_learn::ControlMove> {
+        use rustdaw_ui::midi_learn::{ControlMove, MidiControl};
+        let moves = self.core.borrow().control_surface().take();
+        moves
+            .into_iter()
+            .filter_map(|((channel, number), value)| {
+                let control = MidiControl::new(channel, number)?;
+                Some(ControlMove { control, value })
+            })
+            .collect()
+    }
+
+    fn controls_epoch(&self) -> u64 {
+        self.core.borrow().control_surface().epoch()
+    }
+
+    fn claim_controls(&mut self, controls: &[rustdaw_ui::midi_learn::MidiControl], learning: bool) {
+        let claimed: Vec<_> = controls.iter().map(|c| (c.channel(), c.number())).collect();
+        self.core
+            .borrow()
+            .control_surface()
+            .claim(&claimed, learning);
     }
 
     fn set_audio_log(&mut self, minutes: u32) {
@@ -3629,6 +3659,50 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_effect_sounds_the_same_once_its_knobs_are_sent_for_the_new_slot() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![eq_on(4, 2)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        core.set_insert_param(TrackId(4), 2, InsertKind::Eq, 2, 6.0);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+        // Der Wert gehört zum Platz: im neuen beginnt der EQ sonst neutral.
+        out.send_inserts(vec![eq_on(4, 3)]);
+        let _ = events(&mut core);
+        let moved = last_left(&mut engine, 4800);
+        assert!((moved - flat).abs() < 0.01, "{flat} {moved}");
+        // Die Oberfläche schickt ihn deshalb für den neuen Platz, noch vor dem Song Stand.
+        core.set_insert_param(TrackId(4), 5, InsertKind::Eq, 2, 6.0);
+        out.send_inserts(vec![eq_on(4, 5)]);
+        let _ = events(&mut core);
+        let moved = last_left(&mut engine, 4800);
+        assert!((moved - boosted).abs() < 0.01, "{boosted} {moved}");
+    }
+
+    #[test]
+    fn knobs_of_a_new_track_wait_for_its_plan() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        // Eine duplizierte Spur: die Oberfläche schickt ihre Werte vor dem Song Stand.
+        core.set_insert_param(TrackId(5), 2, InsertKind::Eq, 2, 6.0);
+        out.send_inserts(vec![eq_on(5, 2)]);
+        out.send_plan(dc_plan(2), vec![TrackId(5)]);
+        let _ = events(&mut core);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+    }
+
+    #[test]
     fn the_analyzer_follows_the_chain_of_a_song_track_and_the_master() {
         use rustdaw_engine::InsertTarget;
         let (mut core, mut engine) = BridgeCore::demo(SR);
@@ -3691,6 +3765,40 @@ mod tests {
         let (_fresh, handle) = new_engine(SR);
         core.adopt(handle);
         assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn the_link_reads_the_reduction_of_a_track_and_of_the_master() {
+        use rustdaw_ui::link::EngineLink;
+        use rustdaw_ui::popup::effect_logic::InsertOwner;
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_master(limiter_on(0, 1).slots);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.set_insert_param(TrackId(4), 0, InsertKind::Limiter, 0, -20.0);
+        core.set_master_insert_param(1, InsertKind::Limiter, 0, -30.0);
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        let want = [
+            core.insert_reduction(Some(TrackId(4)), 0),
+            core.insert_reduction(None, 1),
+        ];
+        assert!(
+            want[0] > 3.0 && want[1] > 3.0 && want[0] != want[1],
+            "{want:?}"
+        );
+        let bridge = EngineBridge::silent();
+        *bridge.core.borrow_mut() = core;
+        let track = InsertOwner::Track(TrackId(4));
+        assert_eq!(bridge.insert_reduction((track, 0)), want[0]);
+        assert_eq!(bridge.insert_reduction((InsertOwner::Master, 1)), want[1]);
+        for other in [(track, 1), (InsertOwner::Master, 0)] {
+            assert_eq!(bridge.insert_reduction(other), 0.0, "{other:?}");
+        }
     }
 
     #[test]
