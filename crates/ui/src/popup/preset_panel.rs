@@ -112,6 +112,13 @@ impl PresetPanel {
         self.loaded.as_ref()
     }
 
+    /// Undo oder Redo hat die Regler verstellt: nichts gilt mehr als geladen.
+    pub fn clear_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.loaded.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Die offene Rückfrage.
     pub fn question(&self) -> Option<&Question> {
         self.question.as_ref()

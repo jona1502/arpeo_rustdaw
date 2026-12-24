@@ -169,13 +169,24 @@ impl Shell {
         cx.notify();
     }
 
-    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
-    /// inzwischen ein anderer Effekt, passiert nichts.
-    pub(super) fn apply_insert_state(
+    /// Setzt nach Undo oder Redo die Regler, die der Schritt nennt.
+    pub(super) fn restore_insert_state(
         &mut self,
         state: Option<InsertState>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(panel) = state
+            .as_ref()
+            .and_then(|s| self.effects.preset_panel(s.key))
+        {
+            panel.update(cx, |p, cx| p.clear_loaded(cx));
+        }
+        self.apply_insert_state(state, cx);
+    }
+
+    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
+    /// inzwischen ein anderer Effekt, passiert nichts.
+    fn apply_insert_state(&mut self, state: Option<InsertState>, cx: &mut Context<Self>) {
         let Some(InsertState { key, kind, values }) = state else {
             return;
         };

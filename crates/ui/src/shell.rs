@@ -3442,7 +3442,7 @@ impl Shell {
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
-        self.apply_insert_state(values, cx);
+        self.restore_insert_state(values, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
@@ -3453,7 +3453,7 @@ impl Shell {
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
-        self.apply_insert_state(values, cx);
+        self.restore_insert_state(values, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
