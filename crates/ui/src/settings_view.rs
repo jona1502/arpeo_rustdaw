@@ -204,7 +204,11 @@ fn labeled(label: &str, chips: Vec<gpui::Stateful<gpui::Div>>, t: &Theme) -> gpu
                 .min_h(px(BUTTON_H))
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
-                .child(label.to_owned()),
+                .child(
+                    div()
+                        .debug_selector(|| format!("settings-text-{label}"))
+                        .child(label.to_owned()),
+                ),
         )
         .child(
             div()

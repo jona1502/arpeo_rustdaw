@@ -13,6 +13,13 @@ use crate::prefs::MemoryPreferences;
 
 const SECTIONS: [&str; 5] = ["Allgemein", "Bearbeiten", "Browser", "Plugins", "Audio"];
 
+const LABELS: [&str; 4] = [
+    "Theme",
+    "BPM automatisch erkennen?",
+    "Audio Logger (Master, im Speicher)",
+    "Standard-Raster",
+];
+
 fn long(name: &str) -> PathBuf {
     PathBuf::from(format!("/home/{}/{name}", "sehr-langer-ordner/".repeat(12)))
 }
@@ -78,12 +85,7 @@ fn open(
 /// Alle Beschriftungen und Bedienelemente des Inhalts.
 fn content(full: bool) -> Vec<String> {
     let mut ids: Vec<String> = SECTIONS.map(|s| format!("settings-section-{s}")).into();
-    for label in [
-        "Theme",
-        "BPM automatisch erkennen?",
-        "Audio Logger (Master, im Speicher)",
-        "Standard-Raster",
-    ] {
+    for label in LABELS {
         ids.push(format!("settings-label-{label}"));
     }
     for (name, count) in [
@@ -211,5 +213,14 @@ fn wrapped_buttons_stay_in_their_column(cx: &mut TestAppContext) {
                 line = Some(b.top());
             }
         }
+    }
+}
+
+#[gpui::test]
+fn long_labels_wrap_before_the_buttons(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    for label in LABELS {
+        let cell = bounds(cx, &format!("settings-label-{label}"));
+        assert_inside(cx, &format!("settings-text-{label}"), cell);
     }
 }
