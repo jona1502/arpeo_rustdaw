@@ -280,6 +280,7 @@ mod recording {
         live_takes: VecDeque<LiveTake>,
         analyzers: Vec<Option<(InsertOwner, usize)>>,
         spectra: VecDeque<SpectrumFrame>,
+        reductions: Vec<((InsertOwner, usize), f32)>,
         held: bool,
     }
 
@@ -325,6 +326,11 @@ mod recording {
         /// Stellt ein Spektrum für `poll_spectrum` bereit.
         pub(crate) fn push_spectrum(&self, frame: SpectrumFrame) {
             self.0.borrow_mut().spectra.push_back(frame);
+        }
+
+        /// Stellt ein, was `insert_reduction` für den Platz `target` liefert.
+        pub(crate) fn set_reduction(&self, target: (InsertOwner, usize), db: f32) {
+            self.0.borrow_mut().reductions.push((target, db));
         }
 
         /// Die Aufrufe von `set_live_target` in Reihenfolge.
@@ -439,6 +445,12 @@ mod recording {
 
         fn poll_spectrum(&mut self) -> Option<SpectrumFrame> {
             self.0.borrow_mut().spectra.pop_front()
+        }
+
+        fn insert_reduction(&self, target: (InsertOwner, usize)) -> f32 {
+            let inner = self.0.borrow();
+            let mut set = inner.reductions.iter().rev();
+            set.find(|(t, _)| *t == target).map_or(0.0, |(_, db)| *db)
         }
 
         fn position_held(&self) -> bool {

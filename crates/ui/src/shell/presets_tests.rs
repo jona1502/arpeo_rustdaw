@@ -381,3 +381,31 @@ fn after_loading_escape_still_closes_the_list_first(cx: &mut TestAppContext) {
     t.keys("escape");
     assert_eq!(windows(&mut t), 0);
 }
+
+#[gpui::test]
+fn the_reduction_of_the_engine_arrives_in_every_open_window(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    let first = t.key;
+    let second = open_second(&mut t);
+    let master = (InsertOwner::Master, 0);
+    t.shell.update(t.cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |project| {
+                project.master_inserts[0] = project.tracks[0].inserts[0].clone();
+            });
+        });
+        s.effects.request(master);
+        cx.notify();
+    });
+    t.cx.run_until_parked();
+    for (key, db) in [(first, 6.0), (second, 3.0), (master, 9.0)] {
+        t.probe.set_reduction(key, db);
+    }
+    t.shell.update(t.cx, |s, cx| s.tick(cx));
+    for (key, db) in [(first, 6.0), (second, 3.0), (master, 9.0)] {
+        let shown = t
+            .shell
+            .read_with(t.cx, |s, cx| s.effects.shown_reduction(key, cx));
+        assert_eq!(shown, Some(db), "{key:?}");
+    }
+}

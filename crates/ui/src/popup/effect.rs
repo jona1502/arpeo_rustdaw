@@ -151,6 +151,13 @@ impl EffectLayer {
         }
     }
 
+    /// Was die Anzeige der Absenkung im Fenster `key` zeigt, `None` ohne Anzeige.
+    #[cfg(test)]
+    pub(crate) fn shown_reduction(&self, key: Key, cx: &App) -> Option<f32> {
+        let meter = self.knobs.get(&key)?.meter.as_ref()?;
+        Some(meter.read(cx).reading().db())
+    }
+
     /// Gibt der Kurve des Fensters `key` das neue Spektrum, oder keines, wenn nichts kam.
     pub fn tick_spectrum(
         &mut self,
