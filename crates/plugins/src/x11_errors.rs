@@ -48,9 +48,11 @@ unsafe extern "C" fn log(_display: *mut c_void, event: *mut ErrorEvent) -> c_int
     // SAFETY: Xlib übergibt ein gültiges Ereignis, es lebt während des Aufrufs.
     if let Some(event) = unsafe { event.as_ref() } {
         // Manche Baukästen lösen denselben Fehler bei jedem Bild aus, einmal melden genügt.
-        static LAST: AtomicU32 = AtomicU32::new(0);
-        let this = u32::from_be_bytes([0, event.error, event.request, event.minor]);
-        if LAST.swap(this, Ordering::Relaxed) == this {
+        static SEEN: [AtomicU32; 32] = [const { AtomicU32::new(0) }; 32];
+        if !is_new(
+            &SEEN,
+            u32::from_be_bytes([0, event.error, event.request, event.minor]),
+        ) {
             return 0;
         }
         eprintln!(
@@ -59,4 +61,29 @@ unsafe extern "C" fn log(_display: *mut c_void, event: *mut ErrorEvent) -> c_int
         );
     }
     0
+}
+
+/// Merkt sich `code` und sagt, ob er neu ist. Ist kein Platz mehr, gilt nichts mehr als neu. 0 steht
+/// für einen freien Platz und ist kein Fehler.
+fn is_new(seen: &[AtomicU32], code: u32) -> bool {
+    for slot in seen {
+        match slot.compare_exchange(0, code, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(known) if known == code => return false,
+            Err(_) => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alternating_errors_are_reported_once_each() {
+        let seen = [const { AtomicU32::new(0) }; 2];
+        let got = [3, 5, 3, 5, 7, 3].map(|code| is_new(&seen, code));
+        assert_eq!(got, [true, true, false, false, false, false]);
+    }
 }
