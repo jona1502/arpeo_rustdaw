@@ -486,7 +486,8 @@ impl TuneView {
                     }
                 },
             );
-            with_menu(div().flex_none().child(switch), index, cx)
+            let frame = div().debug_selector(|| "tune-key-mode".into()).flex_none();
+            with_menu(frame.child(switch), index, cx)
         });
         let fields = div()
             .flex()

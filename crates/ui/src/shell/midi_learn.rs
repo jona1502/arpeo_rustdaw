@@ -93,6 +93,12 @@ impl Shell {
         cx.notify();
     }
 
+    /// Der Regler, dessen Menü offen ist.
+    #[cfg(test)]
+    pub(super) fn midi_menu_target(&self) -> Option<ControlTarget> {
+        self.midi_learn.menu.map(|(target, _)| target)
+    }
+
     fn close_midi_menu(&mut self, cx: &mut Context<Self>) {
         self.midi_learn.menu = None;
         self.watch_midi_escape(cx);

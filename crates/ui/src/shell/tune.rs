@@ -103,5 +103,9 @@ impl Shell {
 }
 
 #[cfg(test)]
+#[path = "effect_menu_tests.rs"]
+mod menu_tests;
+
+#[cfg(test)]
 #[path = "tune_tests.rs"]
 mod tests;
