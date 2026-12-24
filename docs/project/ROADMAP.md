@@ -242,9 +242,9 @@ Zuständig für alles, was man sieht und bedient.
 **Ziel** Ein vollwertiger Mix mit fremden Plugins. Aufwand je Spur L, der schwierigste Abschnitt.
 
 ### Spur A
-* [ ] CLAP Hosting, danach VST3 und LV2 prüfen
-* [ ] Plugin Scan in einem eigenen Prozess, Absturz Isolation
-* [ ] Plugin Zustand speichern und laden
+* [x] CLAP Hosting (VST3 und LV2 noch zu prüfen)
+* [x] Plugin Scan in einem eigenen Prozess, Absturz Isolation
+* [x] Plugin Zustand speichern und laden
 * [ ] Automatischer Latenzausgleich im ganzen Graph
 * [ ] Mehrkern Rendering des Graphs
 * [ ] Aux Spuren, Sends, VCA und Gruppen
@@ -255,7 +255,7 @@ Zuständig für alles, was man sieht und bedient.
 ### Spur B
 * [ ] Vollständiger Mixer mit Inserts, Sends, Aux, VCA, Gruppen, Ordnern und Farben
 * [ ] Effekte per Drag and Drop auf Spuren ziehen
-* [ ] Plugin Browser und Plugin Fenster Verwaltung
+* [x] Plugin Browser und Plugin Fenster Verwaltung
 * [ ] Ansicht für parallele Ketten im Kanal
 * [ ] Kanal Übersicht und Metering Panel
 * [ ] Spur Vorlagen und Preset Verwaltung

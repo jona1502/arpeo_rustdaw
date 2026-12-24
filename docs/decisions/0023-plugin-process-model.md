@@ -1,6 +1,6 @@
 # 0023 Plugin Prozess Modell
 
-Status: Vorschlag. Beantwortet die offene Entscheidung 7 in [TECHSTACK.md](../project/TECHSTACK.md) (Prozess Modell, ohne die Frage der Fenster). Umgesetzt sind Stufe 1 (Suche und Scan) und Stufe 2 (Host Prozess, siehe Nachtrag), die Engine nutzt den Host Prozess noch nicht. Alles, was `model` oder `protocol` berührt, braucht die Zustimmung beider Personen.
+Status: Vorschlag. Beantwortet die offene Entscheidung 7 in [TECHSTACK.md](../project/TECHSTACK.md) (Prozess Modell, ohne die Frage der Fenster). Umgesetzt sind Stufe 1 (Suche und Scan) und Stufe 2 (Host Prozess, siehe Nachtrag), Stufe 3 (Plugins in der Engine und im Song) steht in [0057](0057-plugins-im-song.md). Alles, was `model` oder `protocol` berührt, braucht die Zustimmung beider Personen.
 
 ## Kontext
 
