@@ -142,6 +142,7 @@ impl FxKind {
             Self::Rack(i) => match crate::rack_fx::name(i)? {
                 "Kanal E" | "Dyn EQ" | "Vintage" | "V Comp" | "Rider" | "Multi 4" | "MV Lift"
                 | "Maxi" => Some(24.0),
+                "Soft Clip" => Some(12.0),
                 "NS Eins" => Some(60.0),
                 _ => None,
             },

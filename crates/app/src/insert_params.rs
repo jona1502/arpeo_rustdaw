@@ -438,6 +438,20 @@ mod tests {
             }
         }
 
+        /// Das Fenster des Clippers zeichnet, was der Effekt rechnet.
+        #[test]
+        fn the_curve_of_the_clipper_is_the_one_of_the_effect() {
+            for threshold in [-24.0, -6.0, 0.0] {
+                for (x, want) in rustdaw_ui::clip_curve::curve(threshold, 9) {
+                    let mut fx = RackKind::SoftClip.build(48_000.0);
+                    fx.set_param(0, threshold);
+                    let (mut l, mut r) = ([x; 512], [x; 512]);
+                    fx.process(&mut l, &mut r);
+                    assert!((l[511] - want).abs() < 1e-3, "{threshold} {x}: {}", l[511]);
+                }
+            }
+        }
+
         #[test]
         fn every_parameter_maps_like_its_knob() {
             for effect in EFFECTS {

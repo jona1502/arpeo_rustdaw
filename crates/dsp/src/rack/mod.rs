@@ -316,6 +316,7 @@ kinds! {
     Pedal = "Pedal" in pedal,
     Refresher = "Frische" in refresher,
     Breath = "Atem" in breath,
+    SoftClip = "Soft Clip" in soft_clip,
 }
 
 impl RackKind {
@@ -396,7 +397,8 @@ mod tests {
             | RackKind::Rider
             | RackKind::Multiband
             | RackKind::LevelLift
-            | RackKind::Maximizer => Some(0.9),
+            | RackKind::Maximizer
+            | RackKind::SoftClip => Some(0.9),
             _ => None,
         };
         for &kind in RackKind::ALL {
