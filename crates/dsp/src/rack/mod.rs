@@ -24,8 +24,6 @@ pub mod channel_strip;
 pub mod console;
 /// Knackser entfernen.
 pub mod declick;
-/// Raumhall in einer Aufnahme senken.
-pub mod dereverb;
 /// Zusaetzliche Stimmen mit kleiner Verstimmung und Verzoegerung.
 pub mod doubler;
 /// Equalizer, dessen Baender auf den Pegel reagieren.
