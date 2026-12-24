@@ -52,7 +52,7 @@ pub const PARAMS: [Param; 30] = [
     Param::linear("Verstimmung", (-100.0, 100.0), 0.0, Unit::None),
     Param::linear("Pulsbreite", (0.05, 0.95), 0.5, Unit::Percent),
     Param::percent("Breite", 0.0),
-    Param::choice("Filter", &["Tief", "Hoch", "Band"], 0),
+    Param::choice("Filtertyp", &["Tief", "Hoch", "Band"], 0),
     Param::log("Cutoff", (20.0, 20_000.0), 6_000.0, Unit::Hz),
     Param::percent("Resonanz", 0.1),
     // In Oktaven.
