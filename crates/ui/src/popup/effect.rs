@@ -186,17 +186,21 @@ impl EffectLayer {
         self.knobs.get(&key)?.tune.as_ref()
     }
 
-    /// Gibt den offenen Tune Fenstern den Messwert, den `read` für ihren Platz liefert, und die
-    /// Tonart des Projekts (ADR 0070).
+    /// Gibt den offenen Tune Fenstern Messwert und Verzögerung, die `read` für ihren Platz
+    /// liefert, und die Tonart des Projekts (ADR 0070).
     pub fn tick_tune(
         &self,
-        read: impl Fn(Key) -> Option<PitchFrame>,
+        read: impl Fn(Key) -> (Option<PitchFrame>, Option<f32>),
         project_key: Option<(u8, KeyMode)>,
         dt: f32,
         cx: &mut Context<Shell>,
     ) {
         for (key, tune) in self.open_tunes() {
-            tune.update(cx, |t, cx| t.tick(read(key), project_key, dt, cx));
+            let (frame, delay) = read(key);
+            tune.update(cx, |t, cx| {
+                t.set_delay(delay, cx);
+                t.tick(frame, project_key, dt, cx);
+            });
         }
     }
 

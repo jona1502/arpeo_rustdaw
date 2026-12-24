@@ -63,8 +63,12 @@ impl Shell {
             .key_at(page.playhead_at(now, cx))
             .map(|k| (k.tonic, k.mode));
         let state = &self.state;
-        self.effects
-            .tick_tune(|key| state.insert_pitch(key), project_key, dt, cx);
+        self.effects.tick_tune(
+            |key| (state.insert_pitch(key), state.insert_delay(key)),
+            project_key,
+            dt,
+            cx,
+        );
     }
 
     /// Setzt die Regler `changes` auf ihre neuen Werte, ein Undo Schritt mit dem Namen `label`.

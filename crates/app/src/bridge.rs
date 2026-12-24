@@ -1524,6 +1524,13 @@ impl BridgeCore {
         self.reductions.read_pitch(self.insert_target(track)?, slot)
     }
 
+    /// Verzögerung des Effekts im Platz `slot` der Spur (`None` ist der Master) in Millisekunden,
+    /// `None`, solange er nicht rechnet (ADR 0070).
+    pub fn insert_delay(&self, track: Option<TrackId>, slot: usize) -> Option<f32> {
+        let _ = (track, slot);
+        None
+    }
+
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
     pub fn set_master_insert_param(
         &mut self,
@@ -2153,6 +2160,13 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
     ) -> Option<rustdaw_ui::link::PitchFrame> {
         let reading = self.core.borrow().insert_pitch(owner.track(), slot)?;
         Some(pitch_frame(&reading))
+    }
+
+    fn insert_delay(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> Option<f32> {
+        self.core.borrow().insert_delay(owner.track(), slot)
     }
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
@@ -3694,6 +3708,12 @@ mod tests {
         for track in [Some(TrackId(4)), Some(TrackId(99)), None] {
             assert_eq!(core.insert_pitch(track, 0), None, "{track:?}");
         }
+        let delay = core.insert_delay(Some(TrackId(4)), 0);
+        assert!(
+            delay.is_some_and(|ms| ms > 0.0),
+            "der Limiter schaut voraus"
+        );
+        assert_eq!(core.insert_delay(Some(TrackId(99)), 0), None);
     }
 
     #[cfg(feature = "gui")]

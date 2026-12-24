@@ -17,6 +17,7 @@ use crate::fx_look::{
 };
 use crate::mixer::view::NameTip;
 use crate::theme::Theme;
+use crate::tune::LIVE;
 use crate::widgets::field_bg;
 use crate::widgets::knob::KNOB_TEXT_H;
 use crate::widgets::segmented::segmented_sized;
@@ -25,6 +26,9 @@ use crate::widgets::segmented::segmented_sized;
 pub const CARD_RADIUS: f32 = 8.0;
 /// Deckkraft eines Reglers, der im gewählten Modus nichts bewirkt.
 pub const IDLE_OPACITY: f32 = 0.4;
+
+/// Hinweis beim Darüberfahren über "Live".
+const LIVE_TIP: &str = "Ohne Verzögerung zum Einsingen. Aus ist genauer, gut fürs Mischen.";
 
 /// Farbe der Schrift auf einer Fläche in der Akzentfarbe, wie bei der Segmentwahl.
 pub fn on_accent(t: &Theme) -> Hsla {
@@ -302,6 +306,37 @@ pub fn view_switch(
                         .bg(Hsla::from(t.accent)),
                 )
         })
+        .into_any_element()
+}
+
+/// Schalter "Live" mit der Verzögerung `delay` als kleiner Zahl daneben.
+pub fn live_switch(
+    on: bool,
+    delay: Option<String>,
+    t: &Theme,
+    flip: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    let t = *t;
+    let button = switch(0, LIVE, on, &t, move |_, _, cx| flip(cx));
+    div()
+        .id("tune-live")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.0))
+        .tooltip(move |_, cx| cx.new(|_| NameTip(LIVE_TIP.into(), t)).into())
+        .child(
+            div()
+                .debug_selector(|| "tune-live".into())
+                .w(px(48.0))
+                .child(button),
+        )
+        // Feste Breite, damit beim Umschalten nichts springt.
+        .child(
+            div()
+                .w(px(40.0))
+                .children(delay.map(|text| small(text, &t))),
+        )
         .into_any_element()
 }
 

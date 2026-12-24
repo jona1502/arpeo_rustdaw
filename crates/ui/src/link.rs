@@ -201,6 +201,13 @@ pub trait EngineLink: 'static {
         None
     }
 
+    /// Verzögerung des Effekts im Insert Platz in Millisekunden (ADR 0070), `None`, solange er
+    /// nicht rechnet. Wer nichts misst, ignoriert es (Voreinstellung).
+    fn insert_delay(&self, target: (InsertOwner, usize)) -> Option<f32> {
+        let _ = target;
+        None
+    }
+
     /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
     fn take_recordings(&mut self) -> Vec<Recorded> {
         Vec::new()
@@ -315,6 +322,7 @@ mod recording {
         spectra: VecDeque<SpectrumFrame>,
         held: bool,
         pitch: Option<PitchFrame>,
+        delay: Option<f32>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -421,6 +429,11 @@ mod recording {
             self.0.borrow_mut().pitch = frame;
         }
 
+        /// Was `insert_delay` für jeden Platz liefert.
+        pub(crate) fn set_delay(&self, ms: Option<f32>) {
+            self.0.borrow_mut().delay = ms;
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -482,6 +495,10 @@ mod recording {
 
         fn insert_pitch(&self, _: (InsertOwner, usize)) -> Option<PitchFrame> {
             self.0.borrow().pitch
+        }
+
+        fn insert_delay(&self, _: (InsertOwner, usize)) -> Option<f32> {
+            self.0.borrow().delay
         }
 
         fn position_held(&self) -> bool {

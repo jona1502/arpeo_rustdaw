@@ -164,7 +164,14 @@ fn the_simple_view_sets_the_key_by_hand(cx: &mut TestAppContext) {
 fn the_reading_reaches_only_the_open_window(cx: &mut TestAppContext) {
     let (shell, probe, cx) = open(cx);
     probe.set_pitch(Some(sung()));
+    probe.set_delay(Some(42.7));
     tick(&shell, cx);
+    let delay = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            s.effects.tune_view(KEY).unwrap().read(cx).live_state().1
+        })
+    };
+    assert_eq!(delay(&shell, cx).as_deref(), Some("43 ms"));
     let voice = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             s.effects.tune_view(KEY).unwrap().read(cx).live().voice()
@@ -177,6 +184,7 @@ fn the_reading_reaches_only_the_open_window(cx: &mut TestAppContext) {
     });
     tick(&shell, cx);
     assert_eq!(voice(&shell, cx), None, "geschlossen und geleert");
+    assert_eq!(delay(&shell, cx), None);
 }
 
 #[gpui::test]

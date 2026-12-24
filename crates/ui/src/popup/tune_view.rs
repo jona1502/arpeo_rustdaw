@@ -6,10 +6,10 @@
 //! herein, solange das Fenster offen ist. Ohne neue Werte zeichnet nichts neu.
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, ContentMask, Context, Entity, EventEmitter, FontWeight,
-    Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render,
-    Styled, Subscription, Window, canvas, div, fill, point, prelude::FluentBuilder, px, relative,
-    size,
+    AnyElement, App, AppContext as _, Bounds, ContentMask, Context, Entity, EventEmitter,
+    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Render, Styled, Subscription, Window, canvas, div, fill, point, prelude::FluentBuilder, px,
+    relative, size,
 };
 use rustdaw_model::KeyMode;
 
@@ -18,11 +18,11 @@ use crate::fx_look::{CARD_PAD, GAP, TITLE_H, TUNE_KEY_H, TUNE_LIVE_H, span_w};
 use crate::fx_params::FxKind;
 use crate::layer;
 use crate::link::PitchFrame;
-use crate::popup::fx_layout::{card, small, surface};
+use crate::popup::fx_layout::{card, live_switch, small, surface};
 use crate::theme::{Color, Theme};
 use crate::tune::{
-    Live, NEEDLE_CENTS, NOTE_NAMES, ROWS, Stroke, TuneMap, cents_text, key_name, note_line,
-    note_name, visible_notes, x_of_age, y_of_pitch,
+    Live, NEEDLE_CENTS, NOTE_NAMES, ROWS, Stroke, TuneMap, cents_text, delay_text, key_name,
+    note_line, note_name, visible_notes, x_of_age, y_of_pitch,
 };
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::segmented::segmented_sized;
@@ -35,6 +35,10 @@ const KEYS_H: f32 = TUNE_KEY_H - TITLE_H - 2.0 * CARD_PAD - 2.0;
 /// Breite der Liste mit dem Grundton, in der einfachen Ansicht mit Platz für den Hinweis auf Auto.
 const ROOT_W: f32 = 76.0;
 const ROOT_SIMPLE_W: f32 = 156.0;
+/// Breite der Liste mit der Tonleiter. In der einfachen Ansicht schmaler, wenn der Schalter "Live"
+/// daneben Platz braucht.
+const SCALE_W: f32 = 180.0;
+const SCALE_NARROW_W: f32 = 160.0;
 /// Weiße Tasten einer Oktave, als Noten ab C.
 const WHITE: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
 /// Schwarze Tasten und nach der wievielten weißen sie sitzen.
@@ -71,6 +75,8 @@ pub struct TuneView {
     project_key: Option<(u8, KeyMode)>,
     /// Nur die Listen, für die einfache Ansicht.
     simple: bool,
+    /// Verzögerung des Effekts in Millisekunden, `None`, solange er sie nicht gemeldet hat.
+    delay: Option<f32>,
     root: Option<Entity<Dropdown>>,
     scale: Option<Entity<Dropdown>>,
     _subscriptions: Vec<Subscription>,
@@ -79,7 +85,10 @@ pub struct TuneView {
 impl TuneView {
     /// Eine Ansicht auf die Werte `values` der Art `kind`.
     pub fn new(kind: FxKind, values: &[f32], theme: Theme, cx: &mut Context<Self>) -> Self {
-        let map = TuneMap::of(kind);
+        Self::with_map(TuneMap::of(kind), values, theme, cx)
+    }
+
+    fn with_map(map: TuneMap, values: &[f32], theme: Theme, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let mut list = |index: Option<usize>, width: f32| {
             let index = index?;
@@ -95,13 +104,14 @@ impl TuneView {
             }));
             Some(list)
         };
-        let (root, scale) = (list(map.root, ROOT_W), list(map.scale, 180.0));
+        let (root, scale) = (list(map.root, ROOT_W), list(map.scale, SCALE_W));
         let view = Self {
             theme,
             values: values.to_vec(),
             live: Live::default(),
             project_key: None,
             simple: false,
+            delay: None,
             root,
             scale,
             map,
@@ -114,16 +124,22 @@ impl TuneView {
     /// Wechselt zwischen allen Anzeigen und nur den beiden Listen.
     pub fn set_simple(&mut self, simple: bool, cx: &mut Context<Self>) {
         self.simple = simple;
-        if let Some(root) = &self.root {
-            let width = if simple { ROOT_SIMPLE_W } else { ROOT_W };
-            root.update(cx, |l, cx| l.set_width(width, cx));
-        }
         self.show_key(cx);
         cx.notify();
     }
 
     /// Die Listen zeigen, was die Regler sagen.
     fn show_key(&self, cx: &mut Context<Self>) {
+        let (root, scale) = match (self.simple, self.map.live) {
+            (false, _) => (ROOT_W, SCALE_W),
+            (true, None) => (ROOT_SIMPLE_W, SCALE_W),
+            (true, Some(_)) => (ROOT_W, SCALE_NARROW_W),
+        };
+        for (list, width) in [(&self.root, root), (&self.scale, scale)] {
+            if let Some(list) = list {
+                list.update(cx, |l, cx| l.set_width(width, cx));
+            }
+        }
         for (index, list) in [(self.map.root, &self.root), (self.map.scale, &self.scale)] {
             if let (Some(index), Some(list)) = (index, list) {
                 let shown = self.map.shown(index, self.simple, &self.values);
@@ -163,10 +179,22 @@ impl TuneView {
             return;
         }
         *slot = value;
+        if self.map.live == Some(index) {
+            // Die alte Zahl gilt nicht mehr, die neue meldet der Effekt.
+            self.delay = None;
+        }
         if [self.map.key_mode, self.map.root, self.map.scale].contains(&Some(index)) {
             self.show_key(cx);
         }
         cx.notify();
+    }
+
+    /// Die gemeldete Verzögerung. Schweigt der Effekt, bleibt die letzte stehen.
+    pub fn set_delay(&mut self, ms: Option<f32>, cx: &mut Context<Self>) {
+        if ms.is_none() && self.delay != ms {
+            self.delay = ms;
+            cx.notify();
+        }
     }
 
     /// Ein Takt der Shell mit Messwert und Tonart des Projekts.
@@ -187,6 +215,7 @@ impl TuneView {
     /// Vergisst Ton und Verlauf, etwa beim Schließen des Fensters.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.live.clear();
+        self.delay = None;
         cx.notify();
     }
 
@@ -217,6 +246,11 @@ impl TuneView {
         } else if let Some((index, value)) = changes.pop() {
             cx.emit(TuneEvent::Param { index, value });
         }
+    }
+
+    /// Ob "Live" an ist und die gemeldete Verzögerung als Text.
+    pub(crate) fn live_state(&self) -> (bool, Option<String>) {
+        (self.map.live_on(&self.values), self.delay.map(delay_text))
     }
 
     /// Die erkannte Tonart als Grundton und Geschlecht.
@@ -675,6 +709,51 @@ impl Render for NoteLine {
     }
 }
 
+/// Der Schalter "Live" neben der Hauptwahl und daneben die Verzögerung, die der Effekt meldet. Wie
+/// [`NoteLine`] eine eigene Ansicht, damit neue Messwerte sie nicht neu zeichnen.
+pub struct LiveSwitch {
+    tune: Entity<TuneView>,
+    on: bool,
+    delay: Option<String>,
+    _subscription: Subscription,
+}
+
+impl LiveSwitch {
+    /// Der Schalter zu `tune`, `None`, wenn der Effekt den Regler nicht hat.
+    pub fn new(tune: &Entity<TuneView>, cx: &mut App) -> Option<Entity<Self>> {
+        tune.read(cx).map.live?;
+        Some(cx.new(|cx| {
+            let (on, delay) = tune.read(cx).live_state();
+            Self {
+                tune: tune.clone(),
+                on,
+                delay,
+                _subscription: cx.observe(tune, |switch: &mut Self, tune, cx| {
+                    let (on, delay) = tune.read(cx).live_state();
+                    if (switch.on, &switch.delay) != (on, &delay) {
+                        (switch.on, switch.delay) = (on, delay);
+                        cx.notify();
+                    }
+                }),
+            }
+        }))
+    }
+}
+
+impl Render for LiveSwitch {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.tune.read(cx).theme;
+        let tune = self.tune.clone();
+        live_switch(self.on, self.delay.clone(), &theme, move |cx| {
+            tune.update(cx, |tune, cx| {
+                if let Some((index, value)) = tune.map.flip_live(&tune.values) {
+                    cx.emit(TuneEvent::Param { index, value });
+                }
+            });
+        })
+    }
+}
+
 impl Render for TuneView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.simple {
@@ -699,5 +778,73 @@ impl Render for TuneView {
             .children(self.key_section(cx))
             .child(self.keyboard(cx));
         div().flex().flex_col().gap(px(GAP)).child(live).child(key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::*;
+    use crate::fx_params::{FxParam, choice, toggle};
+
+    /// Zeigt den Schalter und schreibt wie die Shell jede Änderung zurück.
+    struct Host {
+        tune: Entity<TuneView>,
+        switch: Option<Entity<LiveSwitch>>,
+        _subscription: Subscription,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().p(px(20.0)).children(self.switch.clone())
+        }
+    }
+
+    fn host(params: Vec<FxParam>, cx: &mut Context<Host>) -> Host {
+        let values = vec![0.0; params.len()];
+        let map = TuneMap::new(params);
+        let tune = cx.new(|cx| TuneView::with_map(map, &values, Theme::dark(), cx));
+        let _subscription = cx.subscribe(&tune, |_, tune, event: &TuneEvent, cx| {
+            if let TuneEvent::Param { index, value } = *event {
+                tune.update(cx, |t, cx| t.set_value(index, value, cx));
+            }
+        });
+        Host {
+            switch: LiveSwitch::new(&tune, cx),
+            tune,
+            _subscription,
+        }
+    }
+
+    #[gpui::test]
+    fn live_switches_and_shows_only_a_reported_delay(cx: &mut TestAppContext) {
+        let live = choice("Live", &["Aus", "An"], &[0.0, 1.0], 0);
+        let (host, cx) = cx.add_window_view(|_, cx| host(vec![live], cx));
+        let tune = host.read_with(cx, |h, _| h.tune.clone());
+        let state = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            tune.read_with(cx, |t, _| t.live_state())
+        };
+        assert_eq!(state(cx), (false, None));
+        let report = |ms, cx: &mut gpui::VisualTestContext| {
+            tune.update(cx, |t, cx| t.set_delay(ms, cx));
+        };
+        report(Some(42.7), cx);
+        report(None, cx);
+        assert_eq!(state(cx), (false, Some("43 ms".to_owned())));
+        let at = cx.debug_bounds("tune-live").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        assert_eq!(state(cx), (true, None), "die alte Zahl gilt nicht mehr");
+        report(Some(0.0), cx);
+        assert_eq!(state(cx), (true, Some("0 ms".to_owned())));
+        cx.simulate_click(at, Modifiers::default());
+        assert!(!state(cx).0);
+    }
+
+    #[gpui::test]
+    fn without_the_knob_there_is_no_live_switch(cx: &mut TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| host(vec![toggle("Mix", false)], cx));
+        host.read_with(cx, |h, _| assert!(h.switch.is_none()));
     }
 }

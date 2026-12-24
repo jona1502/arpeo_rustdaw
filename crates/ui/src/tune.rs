@@ -21,8 +21,25 @@ const ALL_NOTES: u16 = 0xfff;
 /// Beschriftung der festen Tonart im Regler "Tonart".
 const FIXED: &str = "Fest";
 
-/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht.
+/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht. Neben
+/// dem Schalter "Live" ist nur Platz für das erste Wort.
 const AUTO_TEXT: &str = "Auto (Erweitert)";
+
+/// Der Regler für den Betrieb ohne Verzögerung und sein Eintrag, bei dem er gilt.
+pub const LIVE: &str = "Live";
+const ON: &str = "An";
+
+/// Eine Verzögerung als kurzer Text, unter 10 ms mit einer Nachkommastelle.
+pub fn delay_text(ms: f32) -> String {
+    let tenths = (ms * 10.0).round() / 10.0;
+    if tenths == 0.0 {
+        "0 ms".to_owned()
+    } else if tenths < 10.0 {
+        format!("{tenths:.1} ms").replace('.', ",")
+    } else {
+        format!("{ms:.0} ms")
+    }
+}
 
 /// Ob die Art die Tonhöhen Korrektur ist.
 pub fn is_tune(kind: FxKind) -> bool {
@@ -95,6 +112,8 @@ pub struct TuneMap {
     pub scale: Option<usize>,
     /// Schalter je Note, ab C.
     pub notes: [Option<usize>; 12],
+    /// Betrieb ohne Verzögerung, "Aus" und "An".
+    pub live: Option<usize>,
 }
 
 impl TuneMap {
@@ -122,6 +141,7 @@ impl TuneMap {
             root: choice("Grundton"),
             scale: choice("Tonleiter"),
             notes: NOTE_NAMES.map(note),
+            live: choice(LIVE).filter(|_| false),
             params: Vec::new(),
         };
         map.params = params;
@@ -130,7 +150,7 @@ impl TuneMap {
 
     /// Ob die Ansicht von Tune den Regler `index` selbst bedient, außerhalb der Karten.
     pub fn claims(&self, index: usize) -> bool {
-        [self.key_mode, self.root, self.scale]
+        [self.key_mode, self.root, self.scale, self.live]
             .into_iter()
             .chain(self.notes)
             .any(|i| i == Some(index))
@@ -158,6 +178,20 @@ impl TuneMap {
             Control::Choice { values, .. } => values.get(at).copied(),
             _ => None,
         }
+    }
+
+    /// Ob der Betrieb ohne Verzögerung an ist.
+    pub fn live_on(&self, values: &[f32]) -> bool {
+        self.live
+            .is_some_and(|i| self.labels(i).get(self.chosen(i, values)) == Some(&ON))
+    }
+
+    /// Schaltet den Betrieb ohne Verzögerung um, `None` ohne den Regler.
+    pub fn flip_live(&self, values: &[f32]) -> Option<(usize, f32)> {
+        let index = self.live?;
+        let on = self.live_on(values);
+        let at = self.labels(index).iter().position(|l| (*l == ON) != on)?;
+        Some((index, self.choice_value(index, at)?))
     }
 
     /// Ob der Effekt seine Tonart selbst sucht. Ohne den Regler "Tonart" gilt immer die feste.
@@ -193,7 +227,11 @@ impl TuneMap {
         if !self.automatic(values) {
             Ok(at)
         } else if simple && self.root == Some(index) {
-            Err(AUTO_TEXT)
+            Err(if self.live.is_some() {
+                "Auto"
+            } else {
+                AUTO_TEXT
+            })
         } else {
             Err(self.labels(index).get(at).copied().unwrap_or_default())
         }
@@ -514,6 +552,38 @@ pub fn visible_notes(centre: f32) -> std::ops::RangeInclusive<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_is_found_by_name_and_flips_between_its_entries() {
+        use crate::fx_params::{choice, toggle};
+        let params = vec![
+            toggle("Mix", false),
+            choice(LIVE, &["Aus", "An"], &[0.0, 1.0], 0),
+            choice("Tonart", &["Auto", "Fest"], &[0.0, 1.0], 1),
+            choice("Grundton", &["C", "D"], &[0.0, 1.0], 0),
+        ];
+        let map = TuneMap::new(params);
+        assert!(map.claims(1) && !map.claims(0));
+        assert!(!map.live_on(&[1.0, 0.0]) && map.live_on(&[0.0, 1.0]));
+        assert_eq!(map.flip_live(&[0.0, 0.0]), Some((1, 1.0)));
+        assert_eq!(map.flip_live(&[0.0, 1.0]), Some((1, 0.0)));
+        assert_eq!(map.shown(3, true, &[0.0; 4]), Err("Auto"));
+        let without = TuneMap::new(vec![toggle("Mix", false)]);
+        assert!(!without.live_on(&[1.0]) && without.flip_live(&[1.0]).is_none());
+    }
+
+    #[test]
+    fn a_delay_reads_short() {
+        for (ms, text) in [
+            (0.0, "0 ms"),
+            (0.02, "0 ms"),
+            (4.33, "4,3 ms"),
+            (9.96, "10 ms"),
+            (42.7, "43 ms"),
+        ] {
+            assert_eq!(delay_text(ms), text);
+        }
+    }
     use crate::fx_params::{choice, knob, toggle};
     use crate::widgets::knob::{KnobSpec, Mapping, Unit};
 

@@ -319,7 +319,7 @@ mod tests {
             }
             assert_ne!(got, current, "{}", p.name);
         }
-        for name in ["Tonart", "Grundton", "Tonleiter"] {
+        for name in ["Tonart", "Grundton", "Tonleiter", "Live"] {
             assert!(factory::OF_THE_SONG.contains(&name), "{name}");
         }
     }

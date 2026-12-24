@@ -31,7 +31,7 @@ use crate::popup::fx_layout::{
     switch,
 };
 use crate::popup::gr_meter::GrMeter;
-use crate::popup::tune_view::{NoteLine, TuneEvent, TuneView};
+use crate::popup::tune_view::{LiveSwitch, NoteLine, TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -80,6 +80,8 @@ pub struct KnobSet {
     pub(crate) tune: Option<Entity<TuneView>>,
     /// Die Noten am Rand der einfachen Ansicht.
     pub(crate) note: Option<Entity<NoteLine>>,
+    /// Der Schalter "Live" neben der Hauptwahl.
+    live: Option<Entity<LiveSwitch>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -192,6 +194,7 @@ impl KnobSet {
         let note = tune
             .as_ref()
             .map(|tune| cx.new(|cx| NoteLine::new(tune, cx)));
+        let live = tune.as_ref().and_then(|tune| LiveSwitch::new(tune, cx));
         let mut set = Self {
             kind,
             plan,
@@ -203,6 +206,7 @@ impl KnobSet {
             meter,
             tune,
             note,
+            live,
             _subscriptions: subscriptions,
         };
         set.set_advanced(advanced, cx);
@@ -428,7 +432,8 @@ pub fn fx_body(
             Some(segmented_sized(name, labels, active, width, theme, set).into_any_element())
         });
         let tune = set.tune.as_ref().map(|t| t.clone().into_any_element());
-        let head: Vec<AnyElement> = main.into_iter().chain(tune).collect();
+        let live = set.live.clone().map(IntoElement::into_any_element);
+        let head: Vec<AnyElement> = main.into_iter().chain(live).chain(tune).collect();
         let meter = set
             .meter
             .clone()
@@ -444,6 +449,18 @@ pub fn fx_body(
         let set = pick(index, options);
         Some(main_choice(labels, plan.hints, active, height, theme, set))
     });
+    // "Live" steht rechts neben der Hauptwahl auf der letzten Spalte.
+    let main = match set.live.clone() {
+        None => main,
+        Some(live) => {
+            let live = surface(span_w(1), plan.choice_height(), theme)
+                .items_center()
+                .justify_center()
+                .child(live);
+            let main = div().flex_1().children(main).into_any_element();
+            Some(row([main, live.into_any_element()]).into_any_element())
+        }
+    };
     let width = span_w(plan.width.columns());
     let display = match plan.display {
         Display::Tune => set.tune.as_ref().map(|t| t.clone().into_any_element()),

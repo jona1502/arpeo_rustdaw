@@ -632,6 +632,11 @@ impl ShellState {
         self.link.insert_pitch(key)
     }
 
+    /// Die Verzögerung des Effekts im Platz in ms, siehe [`EngineLink::insert_delay`].
+    pub fn insert_delay(&self, key: Key) -> Option<f32> {
+        self.link.insert_delay(key)
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
