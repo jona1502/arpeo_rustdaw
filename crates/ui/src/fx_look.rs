@@ -274,7 +274,11 @@ const LOOKS: &[(&str, Look)] = &[
         Look {
             width: Some(Width::Small),
             display: Display::Clip,
-            main: &["Schwelle", "Ausgang"],
+            main: &["Eingang", "Schwelle", "Ausgang"],
+            groups: &[
+                ("Clipper", &["Eingang", "Schwelle"]),
+                (OUTPUT, &["Ausgang"]),
+            ],
             ..PLAIN
         },
     ),

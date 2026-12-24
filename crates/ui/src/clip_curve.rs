@@ -16,6 +16,15 @@ pub fn linear(threshold_db: f32) -> f32 {
     }
 }
 
+/// Der Regler Eingang als Faktor, nicht endlich zählt als 0 dB.
+pub fn gain(input_db: f32) -> f32 {
+    if input_db.is_finite() {
+        10f32.powf(input_db / 20.0)
+    } else {
+        1.0
+    }
+}
+
 /// Ausgang für den Eingang `x` ab 0.
 fn shape(x: f32, threshold: f32) -> f32 {
     let over = x - threshold;
@@ -29,13 +38,12 @@ fn shape(x: f32, threshold: f32) -> f32 {
 
 /// `count` Punkte (Eingang, Ausgang) mit dem Regler Eingang `input_db`, der Eingang läuft von 0 bis [`CLIP_MAX_IN`], mindestens 2.
 pub fn curve(input_db: f32, threshold_db: f32, count: usize) -> Vec<(f32, f32)> {
-    // Noch ohne Wirkung.
-    let _ = input_db;
+    let gain = gain(input_db);
     let threshold = linear(threshold_db);
     let last = count.max(2) - 1;
     (0..=last)
         .map(|i| CLIP_MAX_IN * i as f32 / last as f32)
-        .map(|x| (x, shape(x, threshold)))
+        .map(|x| (x, shape(x * gain, threshold)))
         .collect()
 }
 

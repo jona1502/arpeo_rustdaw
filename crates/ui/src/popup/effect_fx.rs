@@ -671,19 +671,19 @@ fn comp_curve_view(shape: CompShape, theme: &Theme) -> AnyElement {
 
 /// Kopf des Clippers: links die Kennlinie, rechts die Absenkung.
 fn clipper_head(values: &[f32], meter: Option<&Entity<GrMeter>>, theme: &Theme) -> AnyElement {
-    let threshold = values.get(1).copied().unwrap_or(0.0);
+    let value = |i: usize| values.get(i).copied().unwrap_or(0.0);
     div()
         .flex()
         .items_center()
         .gap(px(14.0))
-        .child(clip_curve_view(threshold, theme))
+        .child(clip_curve_view(value(0), value(1), theme))
         .child(div().flex_1().children(meter.cloned()))
         .into_any_element()
 }
 
 /// Kennlinie des Clippers: Eingang waagerecht bis [`CLIP_MAX_IN`], Ausgang senkrecht bis 0 dBFS,
 /// dazu die Diagonale (keine Wirkung), 0 dBFS am Eingang, die Schwelle und die Kurve.
-fn clip_curve_view(threshold_db: f32, theme: &Theme) -> AnyElement {
+fn clip_curve_view(input_db: f32, threshold_db: f32, theme: &Theme) -> AnyElement {
     let (bg, grid, line) = plot_colors(theme);
     canvas(
         |_, _, _| (),
@@ -694,7 +694,8 @@ fn clip_curve_view(threshold_db: f32, theme: &Theme) -> AnyElement {
             let x_of = |x: f32| x0 + w * x / CLIP_MAX_IN;
             // Etwas Luft, damit die Decke nicht auf dem Rand liegt.
             let y_of = |y: f32| y0 + h * (1.0 - y / CLIP_TOP);
-            let threshold = clip_curve::linear(threshold_db);
+            // Der Pegel, ab dem mit dem Regler Eingang die Schwelle erreicht ist.
+            let threshold = clip_curve::linear(threshold_db) / clip_curve::gain(input_db);
             for (x, color) in [(1.0, grid), (threshold, line.opacity(0.4))] {
                 let v = Bounds::new(point(px(x_of(x)), px(y0)), size(px(1.0), px(h)));
                 window.paint_quad(fill(v, color));
@@ -703,7 +704,7 @@ fn clip_curve_view(threshold_db: f32, theme: &Theme) -> AnyElement {
             window.paint_quad(fill(top, grid));
             let corner = [(0.0, 0.0), (CLIP_TOP, CLIP_TOP)];
             paint_line(window, corner.map(|(x, y)| (x_of(x), y_of(y))), grid);
-            let curve = clip_curve::curve(0.0, threshold_db, SHAPE_POINTS);
+            let curve = clip_curve::curve(input_db, threshold_db, SHAPE_POINTS);
             paint_line(
                 window,
                 curve.into_iter().map(|(x, y)| (x_of(x), y_of(y))),
