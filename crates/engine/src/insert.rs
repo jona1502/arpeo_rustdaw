@@ -222,16 +222,27 @@ impl DryDelay {
     }
 }
 
-/// Gleicht den Pegelsprung aus, der beim Entfernen eines latenten Effekts entsteht: der erste
+/// Gleicht den Pegelsprung aus, der beim Entfernen oder Ersetzen eines Effekts entsteht: der erste
 /// Frame danach beginnt beim letzten Ausgang davor, der Unterschied faellt linear auf 0.
 #[derive(Clone, Copy, Default)]
 struct Declick {
-    /// Letzter Frame des Ausgangs.
-    last: (f32, f32),
+    /// Die letzten drei Frames des Ausgangs, der neueste zuerst.
+    last: [(f32, f32); 3],
     pending: bool,
     offset: (f32, f32),
     left: u32,
     len: u32,
+}
+
+/// Wo ein glattes Signal nach `c`, `b`, `a` weiterginge. Bei Hoehen sagt die Steigung nichts, dann
+/// bleibt der letzte Wert.
+fn expect(a: f32, b: f32, c: f32) -> f32 {
+    let slope = a - b;
+    if (slope - (b - c)).abs() < 0.5 * slope.abs() {
+        a + slope
+    } else {
+        a
+    }
 }
 
 impl Declick {
@@ -244,7 +255,8 @@ impl Declick {
             && let (Some(&l), Some(&r)) = (left.first(), right.first())
         {
             self.pending = false;
-            self.offset = (self.last.0 - l, self.last.1 - r);
+            let [a, b, c] = self.last;
+            self.offset = (expect(a.0, b.0, c.0) - l, expect(a.1, b.1, c.1) - r);
             self.left = self.len;
         }
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
@@ -256,8 +268,9 @@ impl Declick {
             *r += self.offset.1 * g;
             self.left -= 1;
         }
-        if let (Some(&l), Some(&r)) = (left.last(), right.last()) {
-            self.last = (l, r);
+        let tail = left.len().saturating_sub(self.last.len());
+        for (&l, &r) in left.iter().zip(right.iter()).skip(tail) {
+            self.last = [(l, r), self.last[0], self.last[1]];
         }
     }
 
@@ -851,8 +864,13 @@ impl InsertChain {
         s.settle_waits();
         let latency = fx.latency_samples();
         let old = s.fx.replace(fx);
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
+        if self.primed && old.is_some() {
             self.declick.pending = true;
+        }
+        if self.primed && latency == 0 && !s.bypass {
+            // In einer laufenden Kette blendet auch ein Effekt ohne Latenz ein.
+            s.wet = Ramp::new(0.0, self.declick.len);
+            s.wet.set_target(1.0);
         }
         if latency > 0 {
             s.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
@@ -874,7 +892,7 @@ impl InsertChain {
             s.settle_waits();
             s.fx.take()
         });
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
+        if self.primed && old.is_some() {
             self.declick.pending = true;
         }
         old
@@ -1148,20 +1166,29 @@ impl InsertChain {
                 };
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
                 let mut gains = [0.0f32; FADE_BLOCK];
-                for (((l, r), (&dl, &dr)), gain) in l
+                let gains = gains.get_mut(..l.len()).unwrap_or(&mut []);
+                gains.iter_mut().for_each(|g| *g = s.wet.tick());
+                if fx.has_buffers() {
+                    // Ein Effekt mit Verzoegerung gaebe einen harten Anfang seines Eingangs erst
+                    // nach seiner Zeit wieder, wenn die Blende laengst vorbei ist.
+                    for ((l, r), &g) in l.iter_mut().zip(r.iter_mut()).zip(gains.iter()) {
+                        let feed = g * (2.0 - g);
+                        *l *= feed;
+                        *r *= feed;
+                    }
+                }
+                run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                for (((l, r), (&dl, &dr)), &g) in l
                     .iter_mut()
                     .zip(r.iter_mut())
                     .zip(dl.iter().zip(dr.iter()))
-                    .zip(gains.iter_mut())
+                    .zip(gains.iter())
                 {
-                    let g = s.wet.tick();
-                    *gain = g;
                     *l = crossfade(dl, *l, g);
                     *r = crossfade(dr, *r, g);
                 }
-                cables.fade_taps(index, done..end, &gains);
+                cables.fade_taps(index, done..end, gains);
                 done = end;
             }
             // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
