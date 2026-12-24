@@ -40,6 +40,10 @@ const NOTES: usize = 96;
 const FADE: f32 = 0.985;
 /// Kuerzere Noten zaehlen nicht, laengere als die zweite Zahl nicht mehr (Sekunden).
 const LENGTH: (f32, f32) = (0.07, 0.8);
+/// Ab diesem Gewicht zaehlt nur noch, was seit dem letzten Neustart gesungen ist.
+const ENOUGH: f32 = 5.0;
+/// Ab dieser Dauer zaehlt die laufende Note mit (Sekunden).
+const SOON: f32 = 0.2;
 /// Gewicht einer Note von einer Sekunde und eines Schlusstons.
 const WEIGHT: f32 = 1.6;
 const END_WEIGHT: f32 = 0.5;
@@ -94,6 +98,10 @@ pub struct KeyFinder {
     key: Option<Key>,
     sure: f32,
     offset: f32,
+    /// Ob die laufende Note schon eingetragen ist.
+    open: bool,
+    /// Ob die Toene sich ueber die Verstimmung einig sind.
+    agreed: bool,
 }
 
 impl KeyFinder {
@@ -111,6 +119,8 @@ impl KeyFinder {
             key: None,
             sure: 0.0,
             offset: 0.0,
+            open: false,
+            agreed: false,
         }
     }
 
@@ -144,13 +154,22 @@ impl KeyFinder {
     /// Verstimmung gegen einen festen Vorrat, bis etwa 1.3 Halbtoene. Wer jeden Ton gleich weit
     /// daneben singt, trifft um diesen Weg verschoben viel oefter Noten des Vorrats. Lassen die
     /// Noten es offen, gilt der kleinste Weg.
-    pub fn lean(&self, notes: u16) -> f32 {
-        if self.offset == 0.0 {
-            return 0.0;
-        }
+    /// `None`, solange zu wenig gesungen ist. Sind die Toene sich nicht einig, ist es 0.
+    /// Bis genug gesungen ist, entscheidet `learned` von frueher ueber die ganzen Halbtoene.
+    pub fn lean(&self, notes: u16, learned: Option<f32>) -> Option<f32> {
         let all: f32 = self.recent().map(|(_, w)| w).sum();
+        if all < FAR.0 {
+            return Some(self.offset)
+                .filter(|o| learned.is_none() && self.agreed && o.abs() < 0.35);
+        }
+        if !self.agreed {
+            return if all < ENOUGH { learned } else { Some(0.0) };
+        }
+        if let Some(before) = learned.filter(|_| all < ENOUGH) {
+            return Some(self.offset + (before - self.offset).round());
+        }
         // Wer genau auf Halbtoenen singt, trifft wohl, und die eingestellte Tonleiter passt nicht.
-        let doubt = FAR.1 + 2.0 * (0.25 - self.offset.abs()).max(0.0);
+        let doubt = FAR.1 + 2.0 * (0.2 - self.offset.abs()).max(0.0);
         let value = |off: f32| {
             let fits = (self.recent())
                 .filter(|(s, _)| allowed((s.pitch - off).round() as i32, notes))
@@ -159,16 +178,14 @@ impl KeyFinder {
             fits / all - doubt * off.abs()
         };
         let near = self.offset;
-        if all < FAR.0 {
-            return if near.abs() < 0.35 { near } else { 0.0 };
-        }
-        [near - 1.0, near + 1.0]
+        let lean = [near - 1.0, near + 1.0]
             .into_iter()
             .filter(|o| o.abs() < 1.35)
             .fold(
                 near,
                 |best, o| if value(o) > value(best) { o } else { best },
-            )
+            );
+        Some(lean)
     }
 
     /// Eine Auswertung der Erkennung, `None` ohne Ton.
@@ -194,6 +211,11 @@ impl KeyFinder {
         if !self.melody.wavers() && self.melody.age() > 0.03 {
             self.sum += pitch * hop;
             self.secs += hop;
+            // Ein langer Ton zaehlt schon, bevor er zu Ende ist.
+            if !self.open && self.secs >= SOON {
+                self.put(self.sum / self.secs, self.secs);
+                self.open = true;
+            }
         }
     }
 
@@ -204,8 +226,15 @@ impl KeyFinder {
         if secs < LENGTH.0 {
             return;
         }
+        if std::mem::take(&mut self.open) {
+            self.count -= 1;
+        }
+        self.put(sum / secs, secs);
+    }
+
+    fn put(&mut self, pitch: f32, secs: f32) {
         self.sung[self.count % NOTES] = Sung {
-            pitch: sum / secs,
+            pitch,
             weight: WEIGHT * secs.min(LENGTH.1).sqrt(),
             last: false,
         };
@@ -232,6 +261,7 @@ impl KeyFinder {
             all += w;
         }
         let clear = re.hypot(im) > TUNED.1 * all && all > TUNED.0;
+        self.agreed = clear;
         self.offset = if clear {
             im.atan2(re) / std::f32::consts::TAU
         } else {
@@ -573,10 +603,10 @@ mod tests {
         for off in [-1.2, -0.8, -0.5, -0.3, 0.0, 0.3, 0.5, 0.8, 1.2] {
             let mut finder = KeyFinder::new();
             sing(&mut finder, &tune.map(|n| n + off), 0.4);
-            let lean = finder.lean(MAJOR);
+            let lean = finder.lean(MAJOR, None).unwrap();
             assert!((lean - off).abs() < 0.06, "{off}: {lean}");
             // Chromatisch bleibt offen, ob es mehr als ein halber Halbton ist.
-            assert!(finder.lean(ALL).abs() < 0.51);
+            assert!(finder.lean(ALL, None).unwrap().abs() < 0.51);
         }
     }
 
@@ -586,6 +616,10 @@ mod tests {
         let tune = [60.0, 63.0, 65.0, 66.0, 67.0, 70.0, 72.0, 63.0, 60.0];
         let mut finder = KeyFinder::new();
         sing(&mut finder, &tune, 0.4);
-        assert!(finder.lean(MAJOR).abs() < 0.05, "{}", finder.lean(MAJOR));
+        assert!(
+            finder.lean(MAJOR, None).unwrap().abs() < 0.05,
+            "{}",
+            finder.lean(MAJOR, None).unwrap()
+        );
     }
 }

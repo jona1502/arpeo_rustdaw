@@ -195,6 +195,8 @@ const CHANGE_LIMIT: f32 = 4.0;
 /// Nachbarnote der Leiter: Beginn bei 0 % (bei 100 % ist er 0) und Breite des Uebergangs. Die
 /// Entfernung wird ueber diese Zeit geglaettet.
 const CATCH: (f32, f32) = (1.0, 0.85);
+/// So lange nach dem Beginn darf ein Ton wegen eines neu erkannten Versatzes noch springen.
+const EARLY_SECS: f32 = 0.35;
 const FLEX_SECS: f32 = 0.03;
 /// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
 const RELAX: (f32, f32) = (0.1, 0.4);
@@ -366,6 +368,11 @@ pub struct Tuner {
     apart: f32,
     /// Dauerhafte Verstimmung der Stimme in Halbtoenen.
     lean: f32,
+    /// Dieselbe gegen die feste Tonleiter, sobald sie sicher ist. Sie gehoert zur Stimme und
+    /// uebersteht `reset`, damit ein neuer Durchlauf nicht wieder von vorn lernt.
+    known: Option<f32>,
+    /// Was vor dem letzten `reset` bekannt war.
+    learned: Option<f32>,
     /// Zusatz fuer das gesungene Vibrato.
     sung: f32,
     turn: f32,
@@ -434,6 +441,8 @@ impl Tuner {
             centre: (0.0, 0.0),
             apart: 0.0,
             lean: 0.0,
+            known: None,
+            learned: None,
             sung: 0.0,
             turn: 0.0,
             shift: 0.0,
@@ -516,14 +525,20 @@ impl Tuner {
         let hard = self.choice(MODE) == 1;
         // Wer durchweg zu hoch oder zu tief singt, meint trotzdem die Noten. Auch das wechselt nie
         // mitten in einem Ton.
-        if new || self.melody.wavers() {
+        let early = self.melody.age() < EARLY_SECS;
+        if new || early || self.melody.wavers() {
+            let was = self.lean;
             self.lean = if self.auto() {
-                Some(self.finder.offset())
-                    .filter(|o| o.abs() < LEAN)
-                    .unwrap_or(0.0)
+                let small = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
+                small.unwrap_or(0.0)
             } else {
-                self.finder.lean(self.notes)
+                self.known = self.finder.lean(self.notes, self.learned).or(self.known);
+                self.known.unwrap_or(0.0)
             };
+            // Gerade begonnen, aber mit falschem Versatz: neu waehlen.
+            if !new && early && (self.lean - was).abs() > LEAN {
+                self.melody.clear();
+            }
         }
         let lean = self.lean;
         let patience = if hard {
@@ -883,6 +898,7 @@ impl Tuner {
 
 impl Effect for Tuner {
     fn reset(&mut self) {
+        self.learned = self.known;
         self.tracker.reset();
         for line in &mut self.lines {
             line.clear();
@@ -965,6 +981,11 @@ impl RackEffect for Tuner {
         let Some(value) = PARAMS.get(index).and_then(|p| p.accept(value)) else {
             return;
         };
+        let scale = matches!(index, ROOT | SCALE | KEY | FINE) || (OWN..OWN + 12).contains(&index);
+        if scale && self.values[index] != value {
+            // Der Versatz galt gegen die alte Tonleiter.
+            (self.known, self.learned) = (None, None);
+        }
         self.values[index] = value;
         match index {
             FINE => self.pitch.set(value / 100.0, -1.0, 1.0, !self.primed),
