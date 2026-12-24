@@ -157,8 +157,10 @@ const CENTRE_SECS: f32 = 0.1;
 const HOLD: f32 = 9.0;
 /// Der Wechsel dauert hoechstens so viele Male "Tempo". Tempo 0 springt also auch dort.
 const CHANGE_LIMIT: f32 = 4.0;
-/// Fangbereich von "Flex" in Halbtoenen fast bei 0 und bei 100 %, und wie schnell er folgt.
-const CATCH: (f32, f32) = (1.6, 0.16);
+/// "Flex" laesst frei, was weiter von der Note weg ist. Gemessen in Teilen des halben Wegs zur
+/// Nachbarnote der Leiter: Beginn bei 0 % (bei 100 % ist er 0) und Breite des Uebergangs. Die
+/// Entfernung wird ueber diese Zeit geglaettet.
+const CATCH: (f32, f32) = (1.0, 0.85);
 const FLEX_SECS: f32 = 0.03;
 /// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
 const RELAX: (f32, f32) = (0.1, 0.4);
@@ -462,10 +464,12 @@ impl Tuner {
         self.apart += (miss.abs() - self.apart) * coef(FLEX_SECS, 1.0 / hop);
         let flex = self.values[FLEX];
         if flex > 0.0 {
-            // Bis zum Rand voll, bis zum Anderthalbfachen weich auslaufend.
-            let catch = CATCH.0 * (CATCH.1 / CATCH.0).powf(flex);
-            let far = ease((self.apart - catch) / (0.5 * catch));
-            part *= 1.0 - far * (20.0 * flex).min(1.0);
+            let side = if pitch < note { -1 } else { 1 };
+            let next = (1..=6).find(|k| melody::allowed(note as i32 + side * k, self.notes));
+            let reach = 0.5 * next.unwrap_or(1) as f32;
+            let far = ease((self.apart / reach - CATCH.0 * (1.0 - flex)) / CATCH.1);
+            // Knapp ueber 0 % blendet der Regler ein.
+            part *= 1.0 - far * (10.0 * flex).min(1.0);
         }
         let tempo = self.values[TEMPO];
         let change = self.values[CHANGE].min(CHANGE_LIMIT * tempo);
