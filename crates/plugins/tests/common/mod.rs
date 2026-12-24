@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rustdaw_plugins::client::{HostCommand, HostConfig, PluginAudio, PluginControl, spawn};
+use rustdaw_plugins::client::{
+    Control, HostCommand, HostConfig, PluginAudio, PluginControl, Processed, spawn,
+};
 
 pub const GAIN_ID: &str = "org.rustdaw.test.gain";
 pub const MONO_ID: &str = "org.rustdaw.test.mono";
@@ -157,4 +159,35 @@ pub fn vst3_bundle() -> PathBuf {
 pub fn start_vst3(id: &str, max_frames: u32) -> (PluginControl, PluginAudio) {
     let config = HostConfig::new(vst3_bundle(), id, 48_000.0, max_frames);
     spawn(&host(), &config).unwrap()
+}
+
+/// Pitch und Modulation an einem der Test Synthesizer: Ausgang ist Anschlag mal Pitch (Mitte 1)
+/// plus Modulation. Die Note muss klingen, ihr Pegel ist 1.
+pub fn check_wheels(audio: &mut PluginAudio) {
+    let mut level = |controls: &[(u8, u16)]| {
+        for &(number, value) in controls {
+            audio.control(Control {
+                offset: 0,
+                number,
+                value,
+            });
+        }
+        let silent = [0.0f32; 64];
+        let (mut l, mut r) = (vec![9.0; 64], vec![9.0; 64]);
+        let slack = std::time::Duration::from_secs(2);
+        let got = audio.process([&silent, &silent], [&mut l, &mut r], slack);
+        assert_eq!(got, Processed::Wet);
+        l[63]
+    };
+    assert_eq!(level(&[]), 1.0);
+    assert_eq!(level(&[(Control::PITCH, 4096)]), 0.5);
+    assert_eq!(level(&[]), 0.5, "bleibt stehen");
+    assert_eq!(level(&[(Control::MODULATION, 127)]), 1.5);
+    let rest = [
+        (Control::PITCH, 100),
+        (Control::PITCH, 8192),
+        (Control::MODULATION, 0),
+    ];
+    assert_eq!(level(&rest), 1.0, "der letzte Wert gilt");
+    assert_eq!(level(&[(7, 3), (Control::PITCH, u16::MAX)]).floor(), 1.0);
 }

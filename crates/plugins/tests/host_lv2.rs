@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rustdaw_plugins::client::{
-    HostConfig, HostError, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
+    Control, HostConfig, HostError, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
 };
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 use rustdaw_plugins::{PluginFormat, PluginKind};
@@ -186,4 +186,22 @@ fn the_window_talks_to_the_plugin() {
     assert_eq!(param(&mut control, TICKS), ticks);
     control.open_gui("noch einmal").unwrap();
     control.close_gui().unwrap();
+}
+
+#[test]
+fn the_wheels_reach_the_instrument() {
+    let (_control, mut audio) = start_lv2(LV2_SYNTH, 64);
+    audio.note(Note {
+        offset: 0,
+        key: 60,
+        velocity: 1.0,
+        on: true,
+    });
+    check_wheels(&mut audio);
+    audio.control(Control {
+        offset: 0,
+        number: Control::PRESSURE,
+        value: 127,
+    });
+    assert!(block(&mut audio, 0.0, 0.0).0[63] < 1.0, "Druck");
 }

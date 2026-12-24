@@ -566,8 +566,16 @@ mod tests {
     #[test]
     fn everything_else_is_dropped() {
         assert_eq!(parse(&[]), None);
-        assert_eq!(parse(&[0xB0, 64, 127]), None, "Sustain");
-        assert_eq!(parse(&[0xE0, 0, 64]), None, "Pitch Bend");
+        let control = |number, value| Some(MidiMsg::Control { number, value });
+        assert_eq!(parse(&[0xB0, 64, 127]), control(64, 127), "Sustain");
+        assert_eq!(parse(&[0xB3, 1, 5]), control(1, 5), "Modulation");
+        assert_eq!(parse(&[0xE0, 0, 64]), control(129, 8192), "Pitch Rad");
+        assert_eq!(parse(&[0xE0, 127, 127]), control(129, 16383));
+        assert_eq!(parse(&[0xD0, 9]), control(128, 9), "Druck");
+        assert_eq!(parse(&[0xD0, 9, 9]), None);
+        assert_eq!(parse(&[0xE0, 0]), None);
+        assert_eq!(parse(&[0xB0, 126, 0]), None, "Betriebsarten");
+        assert_eq!(parse(&[0xC0, 1]), None, "Programmwechsel");
         assert_eq!(parse(&[0xF8]), None, "Takt");
         assert_eq!(parse(&[0x90, 60]), None, "abgeschnitten");
         assert_eq!(parse(&[0x90, 200, 100]), None, "Datenbyte mit Statusbit");
@@ -646,6 +654,35 @@ mod tests {
         assert_eq!(r.release(), [LiveNote::all_off(3)]);
         assert!(r.release().is_empty());
         assert_eq!(moved[1].kind, LiveKind::On);
+    }
+
+    #[test]
+    fn a_track_left_with_a_turned_wheel_gets_it_back_to_rest() {
+        let target = Arc::new(AtomicUsize::new(1));
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        let mut r = MidiRouter::new(LiveSlot::default(), Arc::clone(&target), tx);
+        let turn = |number, value| MidiMsg::Control { number, value };
+        assert_eq!(r.route(turn(129, 0)), [LiveNote::control(1, 129, 0)]);
+        r.route(turn(1, 90));
+        r.route(turn(64, 127));
+        r.route(turn(64, 0));
+        r.route(turn(7, 100)); // Lautstärke hat keine Ruhelage
+        target.store(2, Ordering::Relaxed);
+        assert_eq!(
+            r.route(turn(1, 91)),
+            [
+                LiveNote::all_off(1),
+                LiveNote::control(1, 129, 8192),
+                LiveNote::control(1, 1, 0),
+                LiveNote::control(2, 1, 91),
+            ]
+        );
+        assert_eq!(
+            r.release(),
+            [LiveNote::all_off(2), LiveNote::control(2, 1, 0)]
+        );
+        r.handle(&[0xE0, 0, 0]);
+        assert!(rx.try_recv().is_err(), "kein Ton für das Erfassen");
     }
 
     #[test]

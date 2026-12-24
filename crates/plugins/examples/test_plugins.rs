@@ -36,7 +36,7 @@ use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_extensions::timer::{HostTimer, PluginTimer, PluginTimerImpl, TimerId};
 use clack_plugin::entry::prelude::*;
 use clack_plugin::events::event_types::{
-    NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportFlags,
+    MidiEvent, NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportFlags,
 };
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
@@ -302,6 +302,8 @@ impl<'a> PluginMainThread<'a, SynthShared<'a>> for SynthMain<'a> {}
 pub struct SynthProcessor<'a> {
     shared: &'a SynthShared<'a>,
     held: [f32; 128],
+    bend: f32,
+    modulation: f32,
 }
 
 impl Plugin for Synth {
@@ -333,6 +335,8 @@ impl<'a> PluginAudioProcessor<'a, SynthShared<'a>, SynthMain<'a>> for SynthProce
         Ok(Self {
             shared,
             held: [0.0; 128],
+            bend: 1.0,
+            modulation: 0.0,
         })
     }
 
@@ -363,12 +367,20 @@ impl<'a> PluginAudioProcessor<'a, SynthShared<'a>, SynthMain<'a>> for SynthProce
                     self.set(choke.pckn(), 0.0);
                 } else if let Some(change) = event.as_event::<ParamValueEvent>() {
                     self.shared.apply(change);
+                } else if let Some(midi) = event.as_event::<MidiEvent>() {
+                    match midi.data() {
+                        [0xe0, low, high] => {
+                            self.bend = f32::from(u16::from(high) << 7 | u16::from(low)) / 8192.0;
+                        }
+                        [0xb0, 1, value] => self.modulation = f32::from(value) / 127.0,
+                        _ => {}
+                    }
                 }
             }
             let level = f64::from_bits(self.shared.level.load(Ordering::Relaxed)) as f32;
             let sum: f32 = self.held.iter().sum();
             if let Some(left) = channels.channel_mut(0) {
-                left[batch.sample_bounds()].fill(sum * level);
+                left[batch.sample_bounds()].fill(sum * level * self.bend + self.modulation);
             }
         }
         if let Some(right) = channels.channel_mut(1) {
@@ -421,7 +433,7 @@ impl PluginNotePortsImpl for SynthMain<'_> {
         writer.set(&NotePortInfo {
             id: ClapId::new(0),
             name: b"notes",
-            supported_dialects: NoteDialects::CLAP,
+            supported_dialects: NoteDialects::CLAP | NoteDialects::MIDI,
             preferred_dialect: Some(NoteDialect::Clap),
         });
     }

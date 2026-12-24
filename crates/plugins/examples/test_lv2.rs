@@ -33,6 +33,8 @@ struct Plugin {
     bpm_key: u32,
     bpm: f32,
     level: f32,
+    bend: f32,
+    modulation: f32,
 }
 
 /// Sucht die Daten eines Angebots des Hosts.
@@ -67,6 +69,8 @@ unsafe extern "C" fn instantiate(
         bpm_key: map(c"http://lv2plug.in/ns/ext/time#beatsPerMinute"),
         bpm: 0.0,
         level: 0.0,
+        bend: 1.0,
+        modulation: 0.0,
     }))
     .cast()
 }
@@ -150,22 +154,30 @@ unsafe extern "C" fn run_synth(handle: LV2_Handle, frames: u32) {
         let out = std::slice::from_raw_parts_mut(this.ports[1].cast::<f32>(), frames as usize);
         let midi = this.midi;
         let mut level = this.level;
+        let (mut bend, mut modulation) = (this.bend, this.modulation);
         let mut done = 0;
         events(this.ports[0], |time, kind, body| {
-            if kind != midi || body.len() != 3 {
+            if kind != midi || body.len() < 2 {
                 return;
             }
             let time = (time as usize).min(out.len());
-            out[done..time].fill(level);
+            out[done..time].fill(level * bend + modulation);
             done = time;
-            match body[0] & 0xf0 {
-                0x90 => level = f32::from(body[2]) / 127.0,
-                0x80 => level = 0.0,
+            match *body {
+                [0x90, _, velocity] => level = f32::from(velocity) / 127.0,
+                [0x80, ..] => level = 0.0,
+                [0xe0, low, high] => {
+                    bend = f32::from(u16::from(high) << 7 | u16::from(low)) / 8192.0;
+                }
+                [0xb0, 1, value] => modulation = f32::from(value) / 127.0,
+                // Druck hat nur ein Datenbyte.
+                [0xd0, value] => modulation = -f32::from(value) / 127.0,
                 _ => {}
             }
         });
-        out[done..].fill(level);
+        out[done..].fill(level * bend + modulation);
         this.level = level;
+        (this.bend, this.modulation) = (bend, modulation);
     }
 }
 

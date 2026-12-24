@@ -200,3 +200,19 @@ fn the_window_talks_to_the_plugin() {
     control.open_gui("noch einmal").unwrap();
     control.close_gui().unwrap();
 }
+
+#[test]
+fn the_wheels_reach_the_instrument() {
+    let (mut control, mut audio) = start_vst3(VST3_SYNTH, 64);
+    audio.note(Note {
+        offset: 0,
+        key: 60,
+        velocity: 1.0,
+        on: true,
+    });
+    check_wheels(&mut audio);
+    // Die Bedienung erfährt den Wert, der Regler selbst ist kein Knopf.
+    let params = control.params().unwrap();
+    assert!(params[0].value > 0.99 && params[1].value == 0.0);
+    assert!(params.iter().all(|p| p.hidden));
+}

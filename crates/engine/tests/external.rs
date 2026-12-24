@@ -4,9 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use rustdaw_engine::{
-    AudioRegion, ClipAudio, Command, CommandSender, Engine, ExternalFx, ExternalNote,
-    ExternalTransport, InsertKind, InsertTarget, LiveKind, LiveNote, NoteEvent, Plan, PlanLane,
-    PlanPoint, PlanTarget, PlanTrack, TempoTable, demo_engine,
+    AudioRegion, ClipAudio, Command, CommandSender, Engine, ExternalControl, ExternalFx,
+    ExternalNote, ExternalTransport, InsertKind, InsertTarget, LiveKind, LiveNote, NoteEvent, Plan,
+    PlanLane, PlanPoint, PlanTarget, PlanTrack, TempoTable, demo_engine,
 };
 
 use rustdaw_model::PointCurve;
@@ -17,6 +17,7 @@ const SR: u32 = 48_000;
 #[derive(Default)]
 struct Log {
     notes: Vec<(u64, ExternalNote)>,
+    controls: Vec<ExternalControl>,
     offs: usize,
     transport: ExternalTransport,
     /// Frame, Parameter und Wert.
@@ -81,6 +82,9 @@ impl ExternalFx for Fake {
         let mut log = self.log.lock().unwrap();
         let at = log.frames + u64::from(note.offset);
         log.notes.push((at, note));
+    }
+    fn control(&mut self, control: ExternalControl) {
+        self.log.lock().unwrap().controls.push(control);
     }
     fn all_notes_off(&mut self) {
         self.held = [0.0; 128];
@@ -230,6 +234,20 @@ fn live_notes_play_the_plugin_while_the_transport_stands() {
     key(LiveKind::Off);
     render(&mut e, 512);
     assert_eq!(log.lock().unwrap().notes.len(), 2);
+}
+
+#[test]
+fn the_wheels_reach_the_plugin_of_their_track_even_while_it_sleeps() {
+    let (fx, log) = fake(7, true);
+    let (mut e, _tx) = start(plan(vec![], vec![]), Some(fx));
+    let mut live = e.take_live_notes().unwrap();
+    render(&mut e, SR as usize); // die Kette schlaeft
+    for (track, number, value) in [(0, 129, 8192), (0, 1, 127), (1, 1, 3), (9, 64, 127)] {
+        assert!(live.push(LiveNote::control(track, number, value)));
+    }
+    render(&mut e, 512);
+    let want = [(129, 8192), (1, 127)].map(|(number, value)| ExternalControl { number, value });
+    assert_eq!(log.lock().unwrap().controls, want);
 }
 
 #[test]

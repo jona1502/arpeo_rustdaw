@@ -276,3 +276,10 @@ fn automation_reaches_a_resting_plugin_before_a_later_change_by_hand() {
     control.set_param(LEVEL, 0.75).unwrap();
     assert!(near(block(&mut audio).0[0], 0.75));
 }
+
+#[test]
+fn the_wheels_reach_the_instrument() {
+    let (_control, mut audio) = start(SYNTH_ID, 64);
+    audio.note(on(0, 60, 1.0));
+    check_wheels(&mut audio);
+}
