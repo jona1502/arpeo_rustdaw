@@ -100,10 +100,11 @@ fn an_instrument_track_takes_the_first_part_and_new_tracks_follow_below() {
     let keys = track(&mut p, "Keys", TrackKind::Midi);
     track(&mut p, "Vocals", TrackKind::Audio);
     let message = import(&mut p, song(), on(keys, BAR));
+    // Takt 2 im 3/4 der Datei.
     assert_eq!(names(&p), ["Keys", "Lead", "Vocals"]);
-    assert_eq!(p.tracks[0].clips[0].start, Tick(BAR));
+    assert_eq!(p.tracks[0].clips[0].start, Tick(3 * PPQ));
     assert_eq!(p.tracks[0].clips[0].name, "Bass");
-    assert_eq!(p.tracks[1].clips[0].start, Tick(BAR));
+    assert_eq!(p.tracks[1].clips[0].start, Tick(3 * PPQ));
     assert!(message.starts_with("MIDI Clip auf Keys angelegt, 1 Instrumentenspur"));
 }
 
@@ -153,9 +154,11 @@ fn later_tempos_and_bars_move_with_the_clips() {
         ..song()
     };
     let mut p = empty_project();
-    // Vor dem ersten Wechsel gelten 120 BPM und 4/4, nicht das Tempo des Projekts.
+    // Vor dem ersten Wechsel gelten 120 BPM und 4/4, nicht das Tempo des Projekts. Takt 2 beginnt
+    // damit später als im Raster der Ablage.
     p.tempo_map = TempoMap::new(77.0, three);
-    let message = import(&mut p, file, DropTarget::new_track(Tick(BAR)));
+    let message = import(&mut p, file, DropTarget::new_track(Tick(3 * PPQ)));
+    assert_eq!(p.tracks[0].clips[0].start, Tick(BAR));
     let map = &p.tempo_map;
     assert_eq!(map.tempo_at(Tick(2 * BAR - 1)), 120.0);
     assert_eq!(map.tempo_at(Tick(2 * BAR)), 90.0);
@@ -168,6 +171,33 @@ fn later_tempos_and_bars_move_with_the_clips() {
         message.contains("1 Taktwechsel mitten im Takt"),
         "{message}"
     );
+}
+
+#[test]
+fn a_drop_stays_on_its_bar_when_the_file_brings_other_bars() {
+    let three = TimeSig::new(3, 4).unwrap();
+    let place = |project: TimeSig, file: TimeSig, tick: u64| {
+        let mut p = empty_project();
+        p.tempo_map = TempoMap::new(120.0, project);
+        let turn = 4 * file.ticks_per_bar();
+        let song = MidiSong {
+            time_sigs: vec![(Tick(0), file), (Tick(turn), project)],
+            ..song()
+        };
+        let message = import(&mut p, song, DropTarget::new_track(Tick(tick)));
+        let at = p.tempo_map.tick_to_barbeat(p.tracks[0].clips[0].start);
+        assert_eq!(message.contains("mitten im Takt"), at.beat != 1);
+        let last = p.tempo_map.time_sigs().last().map(|c| (c.bar, c.sig));
+        (at.bar, at.beat, last)
+    };
+    let common = TimeSig::COMMON;
+    assert_eq!(place(common, three, BAR), (2, 1, Some((6, common))));
+    assert_eq!(place(three, common, 3 * PPQ), (2, 1, Some((6, three))));
+    // Mitten im Takt bleibt die Zählzeit, solange der neue Takt sie hat.
+    let (bar, beat, _) = place(common, three, BAR + PPQ);
+    assert_eq!((bar, beat), (2, 2));
+    let (bar, beat, _) = place(common, three, BAR + 3 * PPQ);
+    assert_eq!((bar, beat), (2, 1));
 }
 
 #[test]
