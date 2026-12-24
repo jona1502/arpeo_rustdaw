@@ -157,6 +157,38 @@ mod tests {
         p
     }
 
+    /// Kabel stehen im Plan, die anderen Insert Änderungen nicht.
+    #[test]
+    fn a_plugin_cable_needs_a_new_plan() {
+        let wired = |slot: usize, sidechain| {
+            let mut p = project();
+            p.tracks[1].inserts[slot] = Slot::Plugin {
+                name: "P".to_owned(),
+                bypass: false,
+                external: Some(rustdaw_model::PluginRef {
+                    id: "a.b".to_owned(),
+                    path: "/x.clap".into(),
+                    instance: 1,
+                    instrument: false,
+                    cables: rustdaw_model::PluginCables {
+                        sidechain,
+                        ..Default::default()
+                    },
+                }),
+            };
+            p
+        };
+        let (plain, keyed) = (wired(2, None), wired(2, Some(TrackId(4))));
+        assert_eq!(mix_changes(&project(), &plain), Some(vec![]));
+        assert_eq!(mix_changes(&plain, &keyed), None);
+        assert_eq!(mix_changes(&keyed, &wired(3, Some(TrackId(4)))), None);
+        assert_eq!(mix_changes(&keyed, &project()), None, "entfernt");
+        assert_eq!(
+            mix_changes(&plain, &wired(2, Some(TrackId(99)))),
+            Some(vec![])
+        );
+    }
+
     #[test]
     fn ids_follow_the_order_of_the_plan_tracks() {
         let mut p = project();
