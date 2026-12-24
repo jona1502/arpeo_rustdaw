@@ -403,6 +403,12 @@ pub(super) mod conv {
             self.next.is_none()
         }
 
+        /// Laenge der groessten FFT, die auf einmal gerechnet wird.
+        #[cfg(test)]
+        pub fn longest_fft(&self) -> usize {
+            self.levels.iter().map(|l| 2 * l.size).max().unwrap_or(0)
+        }
+
         /// Der klingende Satz.
         pub fn front(&self) -> usize {
             self.front
@@ -1201,6 +1207,15 @@ mod tests {
                     assert!((is - goal).abs() < 2e-3, "{side} {at}: {is} statt {goal}");
                 }
             }
+        }
+    }
+
+    /// Eine grosse FFT am Stueck braucht laenger, als ein Block von 64 Samples dauert.
+    #[test]
+    fn no_step_computes_a_long_fft() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let longest = Room::new(sr).conv.longest_fft();
+            assert!(longest <= 8_192, "{sr}: {longest}");
         }
     }
 
