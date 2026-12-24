@@ -476,6 +476,59 @@ mod tests {
         );
     }
 
+    /// Knick in der Wellenform: groesste zweite Differenz, geteilt durch die Spitze.
+    fn worst_bend(x: &[f32]) -> f32 {
+        let bend = x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs());
+        bend.fold(0.0, f32::max) / peak(x)
+    }
+
+    /// Spielt `hz` nur nass und dreht die Vorverzoegerung nach `turns` (Sample, ms). Liefert den
+    /// Knick je Seite ab dem ersten Wechsel, geteilt durch den Knick desselben Tons ohne Wechsel.
+    fn predelay_bend(hz: f32, room: f32, from: f32, turns: &[(usize, f32)]) -> f32 {
+        let input: Vec<f32> = sine(hz, 72_000).iter().map(|x| x * 0.5).collect();
+        let play = |turns: &[(usize, f32)]| {
+            let mut r = wet_reverb();
+            r.set_room_size(room);
+            r.set_predelay_ms(from);
+            let (mut left, mut right) = (input.clone(), input.clone());
+            let mut at = 0;
+            for &(next, ms) in turns.iter().chain(&[(input.len(), from)]) {
+                r.process(&mut left[at..next], &mut right[at..next]);
+                r.set_predelay_ms(ms);
+                at = next;
+            }
+            // Die Spruenge fallen in den eingeschwungenen Hall.
+            [left, right].map(|x| worst_bend(&x[40_000..]))
+        };
+        let (moved, calm) = (play(turns), play(&[]));
+        (moved[0] / calm[0]).max(moved[1] / calm[1])
+    }
+
+    /// Die Toene sind krumm: nach 200 ms steht keiner wieder in derselben Phase, sonst faende der
+    /// Test den Sprung nicht.
+    #[test]
+    fn predelay_changes_do_not_click() {
+        let fast: Vec<(usize, f32)> = (0..150)
+            .map(|i| (44_000 + 64 * i, (i as f32 * 0.7).sin().abs() * 200.0))
+            .collect();
+        let mut found = Vec::new();
+        for hz in [41.3, 223.7, 1_003.1] {
+            for room in [0.0, 1.0] {
+                for (what, from, turns) in [
+                    ("200 auf 0 ms", 200.0, &[(44_000, 0.0)][..]),
+                    ("0 auf 200 ms", 0.0, &[(44_000, 200.0)][..]),
+                    ("schnell gedreht", 0.0, &fast[..]),
+                ] {
+                    let bend = predelay_bend(hz, room, from, turns);
+                    if bend > 3.0 {
+                        found.push(format!("{hz} Hz, Raum {room}, {what}: {bend:.1}"));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     #[test]
     fn mix_settles_exactly_on_the_target() {
         let input: Vec<f32> = sine(100.0, 24_000).iter().map(|x| x * 0.5).collect();
