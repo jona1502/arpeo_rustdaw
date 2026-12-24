@@ -555,11 +555,15 @@ impl Vst3 {
 
     /// Aktiviert das angehaltene Plugin wieder.
     fn restart(&mut self, link: &Link) {
-        let activated = self.activate();
+        exit_unless_restarted(self.activate());
+        self.resume(link);
+    }
+
+    /// Lässt das gerade aktivierte Plugin rechnen.
+    fn resume(&mut self, link: &Link) {
         // Manche melden bei jedem Aktivieren eine neue Latenz, das liefe sonst im Kreis.
         self.handler.reactivate.store(false, Ordering::Release);
-        let restarted = activated.and_then(|()| self.start_audio(link));
-        exit_unless_restarted(restarted);
+        exit_unless_restarted(self.start_audio(link));
     }
 
     fn deactivate(&mut self) {
@@ -765,14 +769,25 @@ impl Instance for Vst3 {
             side && self.ports.side().is_some(),
             outputs && self.ports.extra().next().is_some(),
         );
-        if std::mem::replace(&mut self.connected, wanted) == wanted {
+        if self.connected == wanted {
             return Ok(());
         }
         self.stop_audio(link);
         // SAFETY: Haupt Thread, das Plugin ist nicht mehr aktiv.
-        unsafe { switch_ports(&self.component, &self.ports, wanted.0, wanted.1) };
-        self.restart(link);
-        Ok(())
+        let switch = |s: &Self, (side, outputs): (bool, bool)| unsafe {
+            switch_ports(&s.component, &s.ports, side, outputs);
+        };
+        switch(self, wanted);
+        let activated = self.activate();
+        if activated.is_ok() {
+            self.connected = wanted;
+            self.resume(link);
+        } else {
+            // Mit den alten Anschlüssen lief es noch.
+            switch(self, self.connected);
+            self.restart(link);
+        }
+        activated
     }
 
     fn start_audio(&mut self, link: &Link) -> Result<(), String> {
