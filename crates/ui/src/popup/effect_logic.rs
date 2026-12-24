@@ -44,8 +44,9 @@ pub type Key = (InsertOwner, usize);
 const CASCADE: f32 = 28.0;
 /// Obere Kante des ersten neuen Fensters in Pixeln.
 const DEFAULT_Y: f32 = 120.0;
-/// Breite eines Effektfensters in Pixeln.
-pub const EFFECT_W: f32 = 380.0;
+/// Breite eines Effektfensters in Pixeln: Platz für den Titel neben Bypass, Presets und
+/// Zurücksetzen.
+pub const EFFECT_W: f32 = 460.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
 /// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0050).
@@ -468,8 +469,8 @@ mod tests {
     fn windows_remember_their_size_for_the_position() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
-        w.move_to(A, (900.0, 300.0), VIEW);
-        assert_eq!(w.position(A, VIEW), Some((900.0, 300.0)));
+        w.move_to(A, (800.0, 300.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((800.0, 300.0)));
         w.set_size(A, window_size("EQ"));
         let (ew, eh) = window_size("EQ");
         assert_eq!(
