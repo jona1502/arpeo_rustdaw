@@ -1065,30 +1065,47 @@ pub(super) mod probe {
         10.0 * (off / on).log10()
     }
 
-    /// Bewegt jeden stetigen Regler im Lauf vom Anfang ans Ende und prueft, dass nichts knackt.
+    /// Bewegt jeden Regler im Lauf und prueft, dass nichts knackt. Stetige springen vom Anfang ans
+    /// Ende, eine Wahl geht den ersten und letzten Schritt hin und zurueck.
     pub fn check_knobs(build: impl Fn() -> Box<dyn RackEffect>) {
-        let x: Vec<f32> = (0..24_000)
+        let x: Vec<f32> = (0..18_000)
             .map(|i| (0.3 * (TAU * 220.0 * f64::from(i) / f64::from(SR)).sin()) as f32)
             .collect();
         for (i, p) in build().params().iter().enumerate() {
-            if matches!(p.map, Map::Choice(_)) {
-                continue;
-            }
-            let mut fx = build();
-            fx.set_param(i, p.min);
-            let (mut l, mut r) = (x.clone(), x.clone());
-            for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
-                if n == 200 {
-                    fx.set_param(i, p.max);
+            let moves: Vec<(f32, f32)> = match p.map {
+                Map::Choice(names) => [1, names.len() - 1]
+                    .into_iter()
+                    .map(|n| n as f32)
+                    .flat_map(|n| [(n - 1.0, n), (n, n - 1.0)])
+                    .collect(),
+                _ => vec![(p.min, p.max)],
+            };
+            for (from, to) in moves {
+                let mut fx = build();
+                fx.set_param(i, from);
+                let (mut l, mut r) = (x.clone(), x.clone());
+                for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                    if n == 125 {
+                        fx.set_param(i, to);
+                    }
+                    fx.process(l, r);
                 }
-                fx.process(l, r);
+                let bend = |x: &[f32]| {
+                    x.windows(3)
+                        .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                        .fold(0.0, f32::max)
+                };
+                for side in [&l, &r] {
+                    // Ruhig vorher und nachher gegen die 100 ms nach dem Wechsel.
+                    let calm = bend(&side[4_800..7_998]).max(bend(&side[14_400..]));
+                    let worst = bend(&side[7_998..12_800]);
+                    assert!(
+                        worst < 0.003 + 2.0 * calm,
+                        "{} {from} -> {to}: {worst:.4} gegen {calm:.4}",
+                        p.name
+                    );
+                }
             }
-            // Zweite Ableitung: ein Sinus mit 220 Hz hat 0.00025.
-            let worst = l[9_600..]
-                .windows(3)
-                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
-                .fold(0.0, f32::max);
-            assert!(worst < 0.02, "{}: {worst}", p.name);
         }
     }
 
