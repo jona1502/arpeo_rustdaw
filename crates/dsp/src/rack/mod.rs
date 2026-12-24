@@ -21,6 +21,7 @@ use crate::effect::Effect;
 pub(crate) mod checks;
 /// Leitmelodie aus einer anderen Spur.
 pub mod cue;
+mod oversample;
 mod util;
 
 /// Verstaerker und Lautsprecher fuer Gitarre und Bass.

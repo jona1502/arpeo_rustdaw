@@ -10,7 +10,7 @@ Dialog und Gesang aus Heimaufnahmen enthalten Rauschen (Lüfter, Raumrauschen, I
 
 Eigener Effekt `Denoise` (Anzeigename "Rauschunterdrückung", Kurzname im Modell "Denoise"), ein spektraler Rauschunterdrücker in `crates/dsp/src/denoise.rs`.
 
-* **Analyse und Synthese:** STFT mit FFT 1024, Sprung 256 (75 % Überlappung), Wurzel Hann Fenster, gewichtete Überlagerung (`realfft`, erlaubt laut TECHSTACK). Bei Gewichtung 1 ist das Ergebnis das um die Latenz verzögerte Eingangssignal.
+* **Analyse und Synthese:** STFT mit FFT 1024, Sprung 64, langes Fenster für die Analyse und kurzes am Ende für die Synthese, gewichtete Überlagerung (`realfft`, erlaubt laut TECHSTACK). Bei Gewichtung 1 ist das Ergebnis das um die Latenz verzögerte Eingangssignal.
 * **Rauschboden:** je Bin Minimum Statistik über die geglättete Leistung (acht Teilfenster zu 250 ms, zusammen 2 s), mit Ausgleich für die Unterschätzung des Mittelwerts. Kein Lernknopf. Die ersten vier Rahmen zählen nicht, weil der Ring noch Nullen enthält.
 * **Gewichtung:** Wiener Filter `G = xi / (xi + beta)` mit entscheidungsgelenktem a priori Verhältnis (Ephraim und Malah), Glättung über drei Bins und über die Zeit (schnell öffnen, langsamer schließen). Das vermeidet musikalisches Zwitschern.
 * **Regler:** `Stärke` (0 bis 100 %) bestimmt die größte Absenkung (0 bis -30 dB) und die Übersubtraktion (`beta` 1 bis 3). `Höhen schonen` (0 bis 100 %) nimmt die Stärke oberhalb von 3 kHz zurück (voll ab 8 kHz). Die Stärke läuft je Rahmen nach (kein Zippern).
@@ -22,13 +22,13 @@ Parameter (`InsertKind::Denoise`, 2 Plätze): 0 Stärke 0..1 (Start 0,5), 1 Höh
 ## Messwerte (Tests, 48 kHz)
 
 * Weißes Rauschen, Stärke 100 %: rund -24 dB Gesamtpegel (Anzeige der mittleren Absenkung rund 26 dB). Stärke 50 %: rund -14 dB, 25 %: rund -7 dB.
-* Sprachähnliches Signal (Obertonreihe, Silben mit Pausen) in Rauschen, Eingangs SNR 9,6 dB, Stärke 80 %: Ausgangs SNR 15,7 dB, also +6,1 dB.
+* Sprachähnliches Signal (Obertonreihe, Silben mit Pausen) in Rauschen, Eingangs SNR 9,6 dB, Stärke 80 %: Ausgangs SNR 15,2 dB, also +5,6 dB.
 * Stille bleibt Stille, Stärke 0 gibt das Eingangssignal exakt um die Latenz verzögert aus.
 
 ## Folgen
 
-* **Latenz:** 1024 Frames (21 ms bei 48 kHz). `Denoise::latency_samples` meldet sie, die Engine gleicht sie seit [0055-latenzausgleich.md](0055-latenzausgleich.md) aus, auch im Bypass.
+* **Latenz:** 128 Frames (2,7 ms bei 48 kHz), bis zu dieser Fassung waren es 1024. `Denoise::latency_samples` meldet sie, die Engine gleicht sie seit [0055-latenzausgleich.md](0055-latenzausgleich.md) aus, auch im Bypass.
 * **Grenzen:** Ein stationärer Ton (Brummen, Orgel) gilt nach etwa zwei Sekunden als Rauschen und wird abgesenkt. Der Effekt ist für Sprache und Gesang gedacht, nicht für Musikbusse. Das volle -30 dB der Absenkung wird je Bin erreicht, im Gesamtpegel bleiben rund -24 dB.
 * **Oberfläche:** Eine Absenkungsanzeige im Effektfenster gibt es nicht, die Engine meldet keine Pegel an die Oberfläche (der Kompressor hat dafür einen Platzhalter). `Denoise::gain_reduction_db` ist dafür vorbereitet.
 * **Eigenständig:** Verfahren, Name, Oberfläche und Code sind eigene Arbeit, nach der Literatur (Minimum Statistik nach Martin, Wiener Filter und entscheidungsgelenkte Schätzung nach Ephraim und Malah).
-* Kosten: je 256 Frames vier FFT der Größe 1024 (zwei vor, zwei zurück) und eine Schleife über 513 Bins.
+* Kosten: je 64 Frames vier FFT der Größe 1024 (zwei vor, zwei zurück) und eine Schleife über 513 Bins.

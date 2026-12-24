@@ -502,7 +502,7 @@ fn a_plan_with_regions_mutes_the_test_pattern() {
 #[test]
 fn an_empty_plan_keeps_the_test_pattern_and_the_golden_hash() {
     // Gleicher Wert wie `render_matches_golden_hash` in engine.rs, dort ohne Plan.
-    const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
+    const GOLDEN: u64 = 0xdd6d_1767_6e0b_c01d;
     let (mut e, mut tx) = demo_engine(44_100.0);
     let pos = e.position();
     tx.set_plan(Box::new(Plan::new(5, 44_100))).unwrap();
