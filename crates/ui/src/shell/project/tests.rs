@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use gpui::{TestAppContext, VisualTestContext};
 use rustdaw_model::{
-    AssetEntry, AssetId, Clip, ClipContent, ClipId, Fades, InsertValues, Project, Rgb, TempoMap,
-    TimeSig, Track,
+    AssetEntry, AssetId, Clip, ClipContent, ClipId, Fades, InsertValues, PluginState, Project, Rgb,
+    TempoMap, TimeSig, Track,
 };
 
 use super::*;
@@ -232,10 +232,12 @@ fn stored(file: &str) -> ProjectDocument {
     project.master_inserts[0] = Slot::Plugin {
         name: "EQ".to_owned(),
         bypass: false,
+        external: None,
     };
     let mut values = defaults(FxKind::Eq);
     values[2] = 3.0;
     ProjectDocument {
+        plugins: Vec::new(),
         project,
         assets: vec![AssetEntry {
             id: AssetId(7),
@@ -637,3 +639,84 @@ fn the_export_waits_until_a_file_command_is_done(cx: &mut TestAppContext) {
 }
 
 mod autosave;
+
+/// Eine laufende Instanz, deren neuester Zustand erst nach dem Abholen bekannt ist.
+#[derive(Default)]
+struct FakePlugins {
+    known: Arc<Mutex<Vec<PluginState>>>,
+    newest: Arc<Mutex<Vec<PluginState>>>,
+    replaced: Mutex<Vec<PluginState>>,
+}
+
+impl crate::plugin_instances::PluginInstances for FakePlugins {
+    fn revision(&self) -> u64 {
+        0
+    }
+    fn state_revision(&self) -> u64 {
+        0
+    }
+    fn view(&self, _instance: u64) -> Option<crate::plugin_instances::PluginView> {
+        None
+    }
+    fn set_param(&self, _instance: u64, _id: u32, _value: f64) {}
+    fn open_window(&self, _instance: u64, _title: &str) {}
+    fn close_window(&self, _instance: u64) {}
+    fn reload(&self, _instance: u64) {}
+    fn states(&self) -> Vec<PluginState> {
+        self.known.lock().unwrap().clone()
+    }
+    fn refresher(&self) -> Box<dyn FnOnce() + Send> {
+        let (known, newest) = (self.known.clone(), self.newest.clone());
+        Box::new(move || known.lock().unwrap().clone_from(&newest.lock().unwrap()))
+    }
+    fn replace(&self, _project: &Project, states: &[PluginState]) {
+        *self.replaced.lock().unwrap() = states.to_vec();
+        *self.known.lock().unwrap() = states.to_vec();
+    }
+    fn copy_state(&self, _from: u64, _to: &rustdaw_model::PluginRef) {}
+}
+
+fn plugin_state(instance: u64, byte: u8) -> PluginState {
+    PluginState {
+        instance,
+        state: vec![byte].into(),
+    }
+}
+
+#[gpui::test]
+fn plugin_states_open_and_save_with_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let plugins = Rc::new(FakePlugins::default());
+    let port = plugins.clone();
+    shell.update(cx, |s, _| s.set_plugin_instances(port));
+    let file = "/projects/Lied/Lied.rustdaw";
+    let mut document = stored("/a/take.wav");
+    document.project.master_inserts[1] = Slot::Plugin {
+        name: "Fremd".to_owned(),
+        bypass: false,
+        external: Some(rustdaw_model::PluginRef {
+            id: "org.test.x".to_owned(),
+            path: "/p/x.clap".into(),
+            instance: 7,
+            instrument: false,
+        }),
+    };
+    document.plugins = vec![plugin_state(7, 1)];
+    put(&store, file, document, &[]);
+    command(&shell, cx, FileCommand::Open(Some(PathBuf::from(file))));
+    assert_eq!(*plugins.replaced.lock().unwrap(), [plugin_state(7, 1)]);
+    assert!(!unsaved(&shell, cx));
+
+    // Im Fenster des Plugins gedreht: die app meldet einen neuen Zustand.
+    *plugins.known.lock().unwrap() = vec![plugin_state(7, 2)];
+    assert!(unsaved(&shell, cx));
+
+    // Gespeichert wird der neueste, ohne die Instanzen, die nur Rückgängig noch kennt.
+    *plugins.newest.lock().unwrap() = vec![plugin_state(9, 9), plugin_state(7, 3)];
+    command(&shell, cx, FileCommand::Save);
+    assert_eq!(
+        store.state().saves[0].document.plugins,
+        [plugin_state(7, 3)]
+    );
+    assert!(!unsaved(&shell, cx));
+}

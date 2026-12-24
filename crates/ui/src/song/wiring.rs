@@ -648,6 +648,7 @@ mod tests {
         p.master_inserts[0] = rustdaw_model::Slot::Plugin {
             name: "Limiter".to_owned(),
             bypass: false,
+            external: None,
         };
         let id = p.next_lane_id();
         p.master_lanes

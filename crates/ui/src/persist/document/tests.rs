@@ -11,6 +11,7 @@ fn eq() -> Slot {
     Slot::Plugin {
         name: "EQ".to_owned(),
         bypass: false,
+        external: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn project(assets: &mut AssetTable) -> (Project, TrackId) {
 
 fn parts<'a>(p: &'a Project, assets: &'a AssetTable, values: &'a FxValues) -> Parts<'a> {
     Parts {
+        plugins: Vec::new(),
         project: p,
         assets,
         values,

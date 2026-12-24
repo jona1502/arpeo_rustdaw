@@ -411,6 +411,7 @@ mod tests {
         Slot::Plugin {
             name: name.to_owned(),
             bypass: false,
+            external: None,
         }
     }
 

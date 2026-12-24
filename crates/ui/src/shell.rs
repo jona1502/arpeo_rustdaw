@@ -85,6 +85,7 @@ use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
 use crate::piano_roll::wiring::{clip_meter, selected_clip};
+use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
 use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
@@ -100,6 +101,7 @@ use crate::song::clip_load::{ClipLoadFeed, ClipLoadPort, PlayWait, play_ready};
 use crate::song::import::{Anchor, AudioProbe, DropTarget, armed_audio_tracks};
 use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::page_logic::recording_not_played_status;
+use crate::song::plugin_choice;
 use crate::song::publish::{SongFeed, SongKey, SongSink};
 use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
@@ -769,6 +771,12 @@ pub struct Shell {
     settings: Option<(Entity<SettingsWindow>, Subscription)>,
     /// Suche nach fremden Plugins für die Einstellungen.
     plugin_port: Rc<dyn PluginPort>,
+    /// Stand der Plugin Liste, den die Auswahl der Insert Plätze zeigt.
+    plugin_list: Option<u64>,
+    /// Die laufenden Plugins des Projekts.
+    pub(crate) plugin_instances: Rc<dyn PluginInstances>,
+    /// Zuletzt gezeichneter Stand der laufenden Plugins.
+    plugin_views: u64,
     /// Ein Befehl will das Einstellungsfenster öffnen, geöffnet wird beim nächsten Zeichnen.
     settings_requested: bool,
     /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
@@ -1064,6 +1072,9 @@ impl Shell {
             shortcuts: None,
             settings: None,
             plugin_port: Rc::new(NoPlugins),
+            plugin_list: None,
+            plugin_instances: Rc::new(NoInstances),
+            plugin_views: 0,
             settings_requested: false,
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
@@ -1128,6 +1139,7 @@ impl Shell {
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);
+        changed |= self.plugin_tick(cx);
         let expired = self
             .status
             .as_ref()
@@ -1255,9 +1267,64 @@ impl Shell {
             .update(cx, |page, _| page.set_clip_stretcher(stretcher));
     }
 
-    /// Setzt die Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen.
+    /// Setzt die Suche nach Plugins und sucht im Hintergrund nach neuen. Bis dahin gilt, was der
+    /// letzte Scan fand. Nach [`Shell::set_preferences`] aufrufen, dort stehen die eigenen Ordner.
     pub fn set_plugin_port(&mut self, port: Rc<dyn PluginPort>) {
+        port.start_scan(&self.prefs.plugin_dirs());
         self.plugin_port = port;
+        self.plugin_list = None;
+    }
+
+    /// Setzt die laufenden Plugins des Projekts (siehe [`PluginInstances`]).
+    pub fn set_plugin_instances(&mut self, instances: Rc<dyn PluginInstances>) {
+        self.plugin_instances = instances;
+    }
+
+    /// Führt die Auswahl der Plugins und offene Plugin Fenster nach. `true`, wenn neu zu zeichnen
+    /// ist.
+    fn plugin_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let list = self.plugin_port.revision();
+        if self.plugin_list != Some(list) {
+            self.plugin_list = Some(list);
+            plugin_choice::set_plugins(&self.plugin_port.plugins());
+            self.browser.update(cx, |_, cx| cx.notify());
+        }
+        let views = self.plugin_instances.revision();
+        std::mem::replace(&mut self.plugin_views, views) != views && !self.effects.keys().is_empty()
+    }
+
+    /// Setzt einen Parameter eines Plugins.
+    pub(crate) fn set_plugin_param(
+        &mut self,
+        instance: u64,
+        id: u32,
+        value: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_instances.set_param(instance, id, value);
+        cx.notify();
+    }
+
+    /// Öffnet oder schließt das eigene Fenster eines Plugins.
+    pub(crate) fn toggle_plugin_window(
+        &mut self,
+        instance: u64,
+        open: bool,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if open {
+            self.plugin_instances.close_window(instance);
+        } else {
+            self.plugin_instances.open_window(instance, title);
+        }
+        cx.notify();
+    }
+
+    /// Startet ein Plugin neu.
+    pub(crate) fn reload_plugin(&mut self, instance: u64, cx: &mut Context<Self>) {
+        self.plugin_instances.reload(instance);
+        cx.notify();
     }
 
     /// Reicht das Einfrieren von Spuren an die Song Seite weiter (siehe [`TrackFreezer`]).
@@ -1482,6 +1549,10 @@ impl Shell {
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);
+        // Vor dem Stand, der sie startet.
+        for (from, to) in plugin_choice::take_copies() {
+            self.plugin_instances.copy_state(from, &to);
+        }
         self.song_feed.poll(key, busy, now, |revision| {
             page.song_snapshot(revision, bpm, metronome, click, cx)
         });
@@ -3554,7 +3625,11 @@ impl Render for Shell {
         self.sync_full_mixer_fx(cx);
         let effect_infos = self.effect_infos(cx);
         self.effects.prepare(&effect_infos, &t, cx);
-        let effect_windows = self.effects.render(&effect_infos, &t, window, cx);
+        let effect_windows = {
+            let plugins = self.plugin_instances.clone();
+            self.effects
+                .render(&effect_infos, &*plugins, &t, window, cx)
+        };
         let settings_infos = self.track_settings_infos(cx);
         let settings_windows = {
             let project = self.song_page.read(cx).project().clone();

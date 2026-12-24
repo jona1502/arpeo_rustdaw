@@ -18,7 +18,7 @@ use rustdaw_model::Project;
 
 use crate::design::{
     CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
-    INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, SLIDER_THUMB,
+    INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H, SLIDER_THUMB,
     SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
     TRACK_NAME_GAP, TRACK_SWATCH,
 };
@@ -358,9 +358,12 @@ pub fn menu(
         return None;
     }
     let mut panel = div()
+        .id("master-menu")
         .flex()
         .flex_col()
         .w(px(INSERT_MENU_W))
+        .max_h(px(MENU_MAX_H))
+        .overflow_y_scroll()
         .py_1()
         .occlude()
         .rounded(px(FIELD_RADIUS))

@@ -13,7 +13,9 @@ use rustdaw_model::{Project, Slot, TrackId};
 use crate::design::{CHIP_RADIUS, FONT_CHIP};
 use crate::mixer::InsertChoice;
 use crate::mixer::view::MixerEvent;
+#[cfg(test)]
 use crate::song::inserts::EFFECTS;
+use crate::song::plugin_choice::{choice, fits};
 use crate::theme::Theme;
 
 /// Wem ein gezogener Insert Platz gehört.
@@ -28,7 +30,7 @@ pub enum FxOwner {
 /// Woher der gezogene Effekt kommt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxSource {
-    /// Ein eingebauter Effekt aus dem Browser, Index in [`EFFECTS`].
+    /// Ein Effekt oder Plugin aus dem Browser, Index in [`crate::song::plugin_choice`].
     Kind(usize),
     /// Ein belegter Insert Platz.
     Slot {
@@ -66,19 +68,44 @@ pub fn first_free_slot(slots: &[Slot]) -> Option<usize> {
     slots.iter().position(|s| matches!(s, Slot::Empty))
 }
 
-/// Der Effekt hinter `source`: Index in [`EFFECTS`], `None` bei leerem Platz oder fremdem Plugin.
+/// Der belegte Platz `slot` von `owner`, `None` bei leerem Platz.
+pub fn slot_of(project: &Project, owner: FxOwner, slot: usize) -> Option<&Slot> {
+    let slots = match owner {
+        FxOwner::Track(t) => &project.track(t)?.inserts,
+        FxOwner::Master => &project.master_inserts,
+    };
+    slots.get(slot).filter(|s| !matches!(s, Slot::Empty))
+}
+
+/// Was der Drop einsetzt und wie der Platz danach aussieht. `None` bei leerem Platz.
+fn dropped(project: &Project, source: FxSource) -> Option<(InsertChoice, Slot)> {
+    if let FxSource::Slot { owner, slot } = source {
+        let from = slot_of(project, owner, slot)?;
+        if from.external().is_some() {
+            return Some((InsertChoice::Copy(owner, slot), from.clone()));
+        }
+    }
+    let index = effect_index(project, source)?;
+    Some((InsertChoice::Effect(index), choice(index)?.slot()))
+}
+
+/// Der Effekt hinter `source` als Index in [`crate::song::plugin_choice`], `None` bei leerem Platz
+/// und bei einem Platz mit Plugin (der wird als Ganzes kopiert).
 pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
     match source {
-        FxSource::Kind(i) => (i < EFFECTS.len()).then_some(i),
+        FxSource::Kind(i) => choice(i).map(|_| i),
         FxSource::Slot { owner, slot } => {
-            let slots = match owner {
-                FxOwner::Track(t) => &project.track(t)?.inserts,
-                FxOwner::Master => &project.master_inserts,
-            };
-            let Slot::Plugin { name, .. } = slots.get(slot)? else {
+            let Slot::Plugin {
+                name,
+                external: None,
+                ..
+            } = slot_of(project, owner, slot)?
+            else {
                 return None;
             };
-            EFFECTS.iter().position(|e| e.short == name)
+            crate::song::inserts::EFFECTS
+                .iter()
+                .position(|e| e.short == name)
         }
     }
 }
@@ -89,14 +116,15 @@ pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
 /// Ein Effekt aus dem Browser und ein Platz einer anderen Spur werden kopiert, mit `ctrl`
 /// wandert der Platz stattdessen (Einsetzen, dann Entfernen). Ein belegter Zielplatz oder ein
 /// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur auf einen Platz
-/// ordnet der Drop um, auf den Kopf der Spur selbst tut er nichts.
+/// ordnet der Drop um, auf den Kopf der Spur selbst tut er nichts. Ein Instrument geht nur auf
+/// eine MIDI Spur.
 pub fn plan_drop(
     project: &Project,
     drag: &FxDrag,
     target: FxTarget,
     ctrl: bool,
 ) -> Vec<MixerEvent> {
-    let Some(kind) = effect_index(project, drag.source) else {
+    let Some((choice, new)) = dropped(project, drag.source) else {
         return Vec::new();
     };
     let same_owner = match (drag.source, target) {
@@ -128,7 +156,6 @@ pub fn plan_drop(
             _ => Vec::new(),
         };
     }
-    let choice = InsertChoice::Effect(kind);
     let (slots, wanted, owner) = match target {
         FxTarget::Track(t) => (project.track(t).map(|t| &t.inserts), None, Some(t)),
         FxTarget::Slot(t, s) => (project.track(t).map(|t| &t.inserts), Some(s), Some(t)),
@@ -138,6 +165,13 @@ pub fn plan_drop(
     let Some(slots) = slots else {
         return Vec::new();
     };
+    let suits = match owner {
+        Some(t) => project.track(t).is_some_and(|t| fits(t, &new)),
+        None => !new.external().is_some_and(|p| p.instrument),
+    };
+    if !suits {
+        return Vec::new();
+    }
     let slot = match wanted {
         Some(s) if matches!(slots.get(s), Some(Slot::Empty)) => s,
         _ => match first_free_slot(slots) {
@@ -217,12 +251,16 @@ pub fn drop_zone<E: InteractiveElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mixer::wiring::MixerEdit;
+    use crate::plugin_settings::EntryKind;
+    use crate::song::plugin_choice::{self, tests::entry};
     use rustdaw_model::{Rgb, Track, TrackKind};
 
     fn plugin(name: &str) -> Slot {
         Slot::Plugin {
             name: name.to_string(),
             bypass: false,
+            external: None,
         }
     }
 
@@ -258,6 +296,56 @@ mod tests {
 
     fn put(p: &mut Project, t: TrackId, slot: usize, name: &str) {
         p.track_mut(t).unwrap().inserts[slot] = plugin(name);
+    }
+
+    /// Ein Plugin aus dem Browser, dessen Index und ein belegter Platz damit.
+    fn external(kind: EntryKind) -> (usize, Slot) {
+        plugin_choice::set_plugins(&[entry("Fremd", kind)]);
+        let slot = choice(EFFECTS.len()).unwrap().slot();
+        (EFFECTS.len(), slot)
+    }
+
+    #[test]
+    fn a_dragged_plugin_is_copied_into_an_instance_of_its_own() {
+        let (mut p, a, b) = two_tracks();
+        let (_, mut slot) = external(EntryKind::AudioEffect);
+        if let Slot::Plugin { bypass, .. } = &mut slot {
+            *bypass = true;
+        }
+        p.track_mut(a).unwrap().inserts[2] = slot.clone();
+        let drag = from_slot(FxOwner::Track(a), 2);
+        let plan = plan_drop(&p, &drag, FxTarget::Track(b), true);
+        assert_eq!(plan.len(), 2);
+        for event in &plan {
+            let edit = MixerEdit::from_event(&p, event).expect("Edit");
+            edit.apply_project(&mut p);
+        }
+        assert_eq!(p.track(a).unwrap().inserts[2], Slot::Empty);
+        let copy = &p.track(b).unwrap().inserts[0];
+        let (old, new) = (slot.external().unwrap(), copy.external().unwrap());
+        assert_eq!((&old.id, &old.path), (&new.id, &new.path));
+        assert_ne!(old.instance, new.instance);
+        assert!(matches!(copy, Slot::Plugin { bypass: true, .. }));
+        assert_eq!(plugin_choice::take_copies(), [(old.instance, new.clone())]);
+    }
+
+    #[test]
+    fn an_instrument_only_drops_on_a_midi_track() {
+        let (mut p, a, b) = two_tracks();
+        p.track_mut(b).unwrap().kind = TrackKind::Midi;
+        let (index, _) = external(EntryKind::Instrument);
+        let drag = FxDrag {
+            source: FxSource::Kind(index),
+            label: String::new(),
+        };
+        assert!(plan_drop(&p, &drag, FxTarget::Track(a), false).is_empty());
+        assert!(plan_drop(&p, &drag, FxTarget::Master, false).is_empty());
+        let plan = plan_drop(&p, &drag, FxTarget::Track(b), false);
+        assert_eq!(plan.len(), 1);
+        let edit = MixerEdit::from_event(&p, &plan[0]).expect("Edit");
+        edit.apply_project(&mut p);
+        let slot = &p.track(b).unwrap().inserts[0];
+        assert!(slot.external().unwrap().instrument);
     }
 
     #[test]

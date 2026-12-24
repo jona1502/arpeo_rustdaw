@@ -59,6 +59,8 @@ impl EntryKind {
 /// Ein gefundenes Plugin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginEntry {
+    /// Kennung des Plugins, in seiner Datei eindeutig.
+    pub id: String,
     /// Angezeigter Name.
     pub name: String,
     /// Hersteller, leer wenn unbekannt.
@@ -134,6 +136,11 @@ pub trait PluginPort {
     fn start_scan(&self, custom: &[PathBuf]);
     /// Das Ergebnis eines fertigen Scans, genau einmal. `None`, solange keiner fertig ist.
     fn poll(&self) -> Option<ScanReport>;
+    /// Zählt jede Änderung an [`PluginPort::plugins`]. So merkt die Shell einen fertigen Scan, auch
+    /// wenn das Ergebnis an ein Fenster ging.
+    fn revision(&self) -> u64 {
+        0
+    }
 }
 
 /// Ohne Anbindung: keine Plugins, der Scan findet nichts.
@@ -316,6 +323,7 @@ mod tests {
 
     fn entry(name: &str) -> PluginEntry {
         PluginEntry {
+            id: name.into(),
             name: name.into(),
             vendor: "V".into(),
             kind: EntryKind::AudioEffect,

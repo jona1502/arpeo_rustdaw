@@ -18,6 +18,7 @@ use std::ops::Range;
 use rustdaw_model::{AssetId, AutoTarget, Project, Rgb, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
+use crate::song::plugin_choice::copy_slot;
 use crate::song::track_list::list_tracks;
 use crate::timeline::rows::RowHeights;
 
@@ -362,6 +363,9 @@ pub fn duplicate_edit(
     copy.name.push_str(COPY_SUFFIX);
     copy.color = color;
     copy.rec_arm = false;
+    for slot in &mut copy.inserts {
+        *slot = copy_slot(slot);
+    }
     for clip in &mut copy.clips {
         clip.id = project.next_clip_id();
     }

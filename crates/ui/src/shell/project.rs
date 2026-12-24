@@ -58,6 +58,7 @@ struct DirtyKey {
     page: u64,
     history: u64,
     effects: u64,
+    plugins: u64,
     master: u32,
     bpm: u32,
     loop_range: Option<(Tick, Tick)>,
@@ -105,6 +106,7 @@ impl ProjectFiles {
                 project: Project::new(PLACEHOLDER_PROJECT_NAME),
                 assets: Vec::new(),
                 inserts: Vec::new(),
+                plugins: Vec::new(),
                 master_volume_db: 0.0,
             },
             history_base: 0,
@@ -258,6 +260,7 @@ impl Shell {
     pub(super) fn current_document(&self, cx: &App) -> ProjectDocument {
         self.song_page.read(cx).project_document(
             self.effects.values(),
+            self.plugin_instances.states(),
             self.chrome.master_db,
             self.state.transport.bpm,
             cx,
@@ -270,6 +273,7 @@ impl Shell {
             page: page.revision(),
             history: self.state.history().revision(),
             effects: self.effects.values().revision(),
+            plugins: self.plugin_instances.state_revision(),
             master: self.chrome.master_db.to_bits(),
             bpm: self.state.transport.bpm.to_bits(),
             loop_range: page.loop_range(cx),
@@ -288,6 +292,7 @@ impl Shell {
         if self.files.file.is_none()
             && self.state.history().revision() == self.files.history_base
             && saved.inserts == now.inserts
+            && saved.plugins == now.plugins
             && saved.master_volume_db == now.master_volume_db
         {
             return false;
@@ -392,6 +397,8 @@ impl Shell {
         self.rec_tick(cx);
         self.close_project_windows(window, cx);
         let assets = asset_table(document, probed);
+        self.plugin_instances
+            .replace(&document.project, &document.plugins);
         self.song_page
             .update(cx, |page, cx| page.replace_document(document, assets, cx));
         self.state.history.clear();
@@ -436,6 +443,7 @@ impl Shell {
         // Die Engine bestätigt das Tempo erst später, gespeichert ist das verlangte.
         self.files.saved = self.song_page.read(cx).project_document(
             self.effects.values(),
+            self.plugin_instances.states(),
             self.chrome.master_db,
             bpm,
             cx,
@@ -629,6 +637,7 @@ async fn replace_with(
         project,
         assets: Vec::new(),
         inserts: Vec::new(),
+        plugins: Vec::new(),
         master_volume_db: 0.0,
     };
     this.update_in(cx, |shell, window, cx| {
@@ -906,6 +915,11 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
     };
     // Ein älteres Verschieben erst abschließen.
     flush_release(this, cx).await;
+    // Was in den Fenstern der Plugins verstellt wurde, kennt die Shell erst danach.
+    let Ok(refresh) = this.update(cx, |shell, _| shell.plugin_instances.refresher()) else {
+        return false;
+    };
+    cx.background_spawn(async move { refresh() }).await;
     let request = this.update(cx, |shell, cx| {
         // Während Dialog und Rückfrage kann eine Aufnahme oder ein Import begonnen haben. Nur
         // das Speichern in die eigene Datei bewegt nichts.

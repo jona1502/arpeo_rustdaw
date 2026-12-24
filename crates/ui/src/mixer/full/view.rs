@@ -25,7 +25,7 @@ use crate::assets::{Icon, icon};
 use crate::chrome::volume::wheel_db;
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S, INSERT_MENU_ITEM_H,
-    INSERT_MENU_PAD_X, INSERT_MENU_W,
+    INSERT_MENU_PAD_X, INSERT_MENU_W, MENU_MAX_H,
 };
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
@@ -723,9 +723,12 @@ impl FullMixerView {
             return None;
         }
         let mut panel = div()
+            .id("full-mixer-menu-panel")
             .flex()
             .flex_col()
             .w(px(INSERT_MENU_W))
+            .max_h(px(MENU_MAX_H))
+            .overflow_y_scroll()
             .py_1()
             .occlude()
             .rounded(px(FIELD_RADIUS))

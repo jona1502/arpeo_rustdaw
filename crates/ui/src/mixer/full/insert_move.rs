@@ -96,6 +96,7 @@ mod tests {
         Slot::Plugin {
             name: name.into(),
             bypass: false,
+            external: None,
         }
     }
 
@@ -150,6 +151,7 @@ mod tests {
         p.tracks[0].inserts[1] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
+            external: None,
         };
         reorder_edit(&p, T, 1, 5)
             .expect("edit")
@@ -159,7 +161,8 @@ mod tests {
             p.tracks[0].inserts[5],
             Slot::Plugin {
                 name: "Comp".into(),
-                bypass: true
+                bypass: true,
+                external: None
             }
         );
     }

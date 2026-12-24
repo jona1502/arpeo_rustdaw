@@ -45,12 +45,13 @@ use crate::song::import::{
     clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
     target_rejects_audio, tempo_source_path,
 };
-use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
+use crate::song::inserts::{self, ChipAction, InsertEdit};
 use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
 use crate::song::pads::{PadRequest, READ_ONLY_NOTE, engine_tick};
 use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
+use crate::song::plugin_choice;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::record_place::{TakeTiming, place};
 use crate::song::send_overlay::SendsView;
@@ -1885,17 +1886,19 @@ impl SongPage {
         }
     }
 
-    /// Setzt den Effekt `effect` (Index in [`EFFECTS`]) in den Platz des offenen Menüs.
+    /// Setzt den Effekt `effect` (Index in [`plugin_choice`]) in den Platz des offenen Menüs.
     ///
     /// Der Platz ist der angeklickte: Plus Felder stehen an ihrem Platz, ein Aufrücken nach
     /// links gäbe es nur auf Kosten der Reihenfolge der Kette.
     pub fn pick_effect(&mut self, effect: usize, cx: &mut Context<Self>) {
         let menu = self.menu.take_insert();
         cx.notify();
-        let (Some(menu), Some(effect)) = (menu, EFFECTS.get(effect)) else {
+        let (Some(menu), Some(effect)) = (menu, plugin_choice::choice(effect)) else {
             return;
         };
-        if let Some(edit) = inserts::insert_edit(&self.project, menu.track, menu.slot, effect) {
+        if let Some(edit) =
+            inserts::insert_edit(&self.project, menu.track, menu.slot, effect.slot())
+        {
             self.apply_insert(InsertEdit::Set(edit), cx);
         }
     }

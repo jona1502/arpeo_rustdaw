@@ -22,7 +22,7 @@ use rustdaw_protocol::{Event, MeterTarget};
 use crate::chrome::state::{LevelZone, level_zone};
 use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
-    INSERT_MENU_W, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
+    INSERT_MENU_W, MENU_MAX_H, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
@@ -565,9 +565,12 @@ impl MixerView {
             return None;
         }
         let mut panel = div()
+            .id("mixer-insert-menu")
             .flex()
             .flex_col()
             .w(px(INSERT_MENU_W))
+            .max_h(px(MENU_MAX_H))
+            .overflow_y_scroll()
             .py_1()
             .occlude()
             .rounded(px(FIELD_RADIUS))

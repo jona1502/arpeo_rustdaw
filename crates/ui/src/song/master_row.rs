@@ -18,7 +18,7 @@ use rustdaw_model::{Project, Slot};
 use crate::design::{RULER_H, TRACK_HEADER_H, TRACK_ROW_H};
 use crate::mixer::master::{self, SetMasterSlotEdit};
 use crate::mixer::{InsertChoice, choice_label};
-use crate::song::inserts::EFFECTS;
+use crate::song::plugin_choice::{choice, choices};
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 
 /// Höhe der Master Zeile, so hoch wie eine Spurzeile.
@@ -56,7 +56,7 @@ pub fn list_header_h(chord_on: bool, tempo_on: bool) -> f32 {
 /// Ein Eintrag im Menü eines Master Platzes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
-    /// Der Effekt mit diesem Index in [`EFFECTS`] in den freien Platz.
+    /// Der Effekt mit diesem Index in [`crate::song::plugin_choice`] in den freien Platz.
     Effect(usize),
     /// Bypass des belegten Platzes umlegen.
     Bypass,
@@ -69,7 +69,7 @@ pub enum MenuItem {
 pub fn menu_items(project: &Project, slot: usize) -> Vec<MenuItem> {
     match project.master_inserts.get(slot) {
         None => Vec::new(),
-        Some(Slot::Empty) => (0..EFFECTS.len()).map(MenuItem::Effect).collect(),
+        Some(Slot::Empty) => choices(false).into_iter().map(MenuItem::Effect).collect(),
         Some(Slot::Plugin { .. }) => vec![MenuItem::Bypass, MenuItem::Remove],
     }
 }
@@ -86,11 +86,12 @@ pub fn menu_label(project: &Project, slot: usize, item: MenuItem) -> String {
     }
 }
 
-/// Lange Beschreibung eines Effekts als Nebentext im Menü, leer bei anderen Einträgen.
-pub fn menu_detail(item: MenuItem) -> &'static str {
+/// Langer Name eines Effekts oder Hersteller eines Plugins als Nebentext im Menü, leer bei
+/// anderen Einträgen.
+pub fn menu_detail(item: MenuItem) -> String {
     match item {
-        MenuItem::Effect(i) => EFFECTS.get(i).map_or("", |e| e.long),
-        _ => "",
+        MenuItem::Effect(i) => choice(i).map_or(String::new(), |c| c.detail()),
+        _ => String::new(),
     }
 }
 
@@ -98,7 +99,7 @@ pub fn menu_detail(item: MenuItem) -> &'static str {
 /// wenn Platz oder Zustand nicht mehr passen.
 pub fn menu_edit(project: &Project, slot: usize, item: MenuItem) -> Option<SetMasterSlotEdit> {
     match item {
-        MenuItem::Effect(i) => master::master_insert_edit(project, slot, EFFECTS.get(i)?),
+        MenuItem::Effect(i) => master::master_insert_edit(project, slot, choice(i)?.slot()),
         MenuItem::Bypass => master::master_bypass_edit(project, slot),
         MenuItem::Remove => master::master_remove_edit(project, slot),
     }
@@ -121,7 +122,7 @@ pub fn cells(project: &Project, window: SlotWindow) -> Vec<MasterCell<'_>> {
         .range()
         .take(VISIBLE_SLOTS)
         .map(|slot| match project.master_inserts.get(slot) {
-            Some(Slot::Plugin { name, bypass }) => MasterCell {
+            Some(Slot::Plugin { name, bypass, .. }) => MasterCell {
                 slot,
                 name: Some(name.as_str()),
                 bypassed: *bypass,
@@ -140,6 +141,7 @@ mod tests {
     use super::*;
     use crate::design::{CHORD_LANE_H, HEADER_H};
     use crate::history::{Edit, History};
+    use crate::song::inserts::EFFECTS;
     use crate::song::track_layout::{COLLAPSED_ROW_H, Collapsed, row_layout};
     use crate::song::wiring::{LIST_ROWS_TOP, list_row_top};
     use crate::timeline::chordlane::header_height;
@@ -161,6 +163,7 @@ mod tests {
         Slot::Plugin {
             name: name.into(),
             bypass,
+            external: None,
         }
     }
 

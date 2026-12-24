@@ -3,10 +3,11 @@
 //! Die Ansicht meldet nur Spur und Werte. Hier entsteht daraus der passende Edit mit dem
 //! Spurnamen für das Label. Die Shell wendet ihn über die Song Seite an und zeichnet ihn auf.
 
-use rustdaw_model::{Project, TrackId};
+use rustdaw_model::{Project, Slot, TrackId};
 
 use super::strip::{SetPanEdit, SetVolumeEdit};
 use super::view::MixerEvent;
+use crate::fxdrop::slot_of;
 use crate::history::{Edit, SetTrackColorEdit, TrackFlagEdit};
 use crate::mixer::full::insert_move::{ReorderSlotEdit, reorder_edit};
 use crate::mixer::full::rows::first_free_send;
@@ -14,7 +15,8 @@ use crate::mixer::master::{self, SetMasterSlotEdit};
 use crate::mixer::output::{self, SetOutputEdit};
 use crate::mixer::{InsertChoice, clamp_db, clamp_pan};
 use crate::song::colors::set_color_edit;
-use crate::song::inserts::{self, EFFECTS, SetSlotEdit};
+use crate::song::inserts::{self, SetSlotEdit};
+use crate::song::plugin_choice::{self, copy_slot};
 use crate::song::sends::{self, SetSendEdit};
 use crate::song::track_ops::{RenameTrackEdit, rename_edit};
 
@@ -69,11 +71,9 @@ impl MixerEdit {
                 track,
                 slot,
                 choice,
-            } => MixerEdit::Insert(match choice {
-                InsertChoice::Effect(i) => {
-                    inserts::insert_edit(project, track, slot, EFFECTS.get(i)?)?
-                }
-                InsertChoice::Remove => inserts::remove_edit(project, track, slot)?,
+            } => MixerEdit::Insert(match new_slot(project, choice) {
+                Some(new) => inserts::insert_edit(project, track, slot, new?)?,
+                None => inserts::remove_edit(project, track, slot)?,
             }),
             MixerEvent::Rename { track, ref name } => {
                 MixerEdit::Rename(rename_edit(project, track, name)?)
@@ -117,12 +117,12 @@ impl MixerEdit {
             MixerEvent::SendMute { track, slot, mute } => {
                 change_send(project, track, slot, |s| s.mute = mute)?
             }
-            MixerEvent::MasterInsert { slot, choice } => MixerEdit::Master(match choice {
-                InsertChoice::Effect(i) => {
-                    master::master_insert_edit(project, slot, EFFECTS.get(i)?)?
-                }
-                InsertChoice::Remove => master::master_remove_edit(project, slot)?,
-            }),
+            MixerEvent::MasterInsert { slot, choice } => {
+                MixerEdit::Master(match new_slot(project, choice) {
+                    Some(new) => master::master_insert_edit(project, slot, new?)?,
+                    None => master::master_remove_edit(project, slot)?,
+                })
+            }
             MixerEvent::MasterBypass { slot } => {
                 MixerEdit::Master(master::master_bypass_edit(project, slot)?)
             }
@@ -151,6 +151,15 @@ impl MixerEdit {
             MixerEdit::Master(e) => e,
             MixerEdit::Output(e) => e,
         }
+    }
+}
+
+/// Was `choice` in den Platz bringt: `None` leert ihn, `Some(None)` gibt es nicht (mehr).
+fn new_slot(project: &Project, choice: InsertChoice) -> Option<Option<Slot>> {
+    match choice {
+        InsertChoice::Effect(i) => Some(plugin_choice::choice(i).map(|c| c.slot())),
+        InsertChoice::Copy(owner, slot) => Some(slot_of(project, owner, slot).map(copy_slot)),
+        InsertChoice::Remove => None,
     }
 }
 
@@ -257,7 +266,8 @@ mod tests {
             p.track(TrackId(0)).expect("track").inserts[2],
             Slot::Plugin {
                 name: EFFECTS[1].short.to_string(),
-                bypass: false
+                bypass: false,
+                external: None
             }
         );
         let remove = MixerEvent::Insert {
@@ -276,6 +286,7 @@ mod tests {
         p.tracks[0].inserts[0] = rustdaw_model::Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         let event = MixerEvent::OpenEffect {
             track: TrackId(0),
@@ -298,8 +309,9 @@ mod tests {
         assert_eq!(
             p.master_inserts[9],
             Slot::Plugin {
-                name: EFFECTS[1].short.into(),
-                bypass: false
+                name: crate::song::inserts::EFFECTS[1].short.into(),
+                bypass: false,
+                external: None
             }
         );
         let bypass = MixerEvent::MasterBypass { slot: 9 };
@@ -442,6 +454,7 @@ mod tests {
         p.tracks[0].inserts[0] = rustdaw_model::Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         p
     }
@@ -461,7 +474,8 @@ mod tests {
             p.tracks[0].inserts[0],
             Slot::Plugin {
                 name: "EQ".into(),
-                bypass: true
+                bypass: true,
+                external: None
             }
         );
         // Ein leerer Platz hat keinen Bypass.
@@ -580,6 +594,7 @@ mod tests {
         p.tracks[0].inserts[1] = Slot::Plugin {
             name: "Comp".into(),
             bypass: false,
+            external: None,
         };
         let event = MixerEvent::MoveInsert {
             track: TrackId(0),

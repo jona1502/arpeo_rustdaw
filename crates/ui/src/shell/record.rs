@@ -243,11 +243,13 @@ mod tests {
         track.inserts[0] = Slot::Plugin {
             name: "Comp".into(),
             bypass: false,
+            external: None,
         };
         p.tracks.push(track);
         p.master_inserts[1] = Slot::Plugin {
             name: "Delay".into(),
             bypass: false,
+            external: None,
         };
         p
     }

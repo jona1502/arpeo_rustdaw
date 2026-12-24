@@ -185,7 +185,7 @@ pub struct InsertRow<'a> {
 pub fn insert_rows(track: &Track) -> Vec<InsertRow<'_>> {
     (0..SLOT_COUNT)
         .map(|slot| match track.inserts.get(slot) {
-            Some(Slot::Plugin { name, bypass }) => InsertRow {
+            Some(Slot::Plugin { name, bypass, .. }) => InsertRow {
                 slot,
                 name: Some(name.as_str()),
                 bypassed: *bypass,
@@ -386,10 +386,12 @@ mod tests {
         p.tracks[0].inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         p.tracks[0].inserts[7] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
+            external: None,
         };
         let rows = insert_rows(&p.tracks[0]);
         assert_eq!(rows.len(), SLOT_COUNT);

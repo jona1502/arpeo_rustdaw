@@ -7,7 +7,6 @@
 use rustdaw_model::{Project, Slot};
 
 use crate::history::{Commands, Edit};
-use crate::song::inserts::Effect;
 
 /// Name des Masters in Labels und Menüs.
 pub const MASTER_NAME: &str = "Master";
@@ -68,22 +67,23 @@ impl Edit for SetMasterSlotEdit {
 }
 
 /// Der Edit, der `effect` in den freien Master Platz `slot` setzt. `None`, wenn der Platz
-/// außerhalb von 0 bis 9 liegt oder schon belegt ist.
+/// außerhalb von 0 bis 9 liegt oder schon belegt ist, und bei einem Instrument.
 pub fn master_insert_edit(
     project: &Project,
     slot: usize,
-    effect: &Effect,
+    effect: impl Into<Slot>,
 ) -> Option<SetMasterSlotEdit> {
     if !matches!(project.master_inserts.get(slot)?, Slot::Empty) {
+        return None;
+    }
+    let new = effect.into();
+    if new.external().is_some_and(|p| p.instrument) {
         return None;
     }
     Some(SetMasterSlotEdit {
         slot,
         old: Slot::Empty,
-        new: Slot::Plugin {
-            name: effect.short.to_string(),
-            bypass: false,
-        },
+        new,
     })
 }
 
@@ -103,16 +103,15 @@ pub fn master_remove_edit(project: &Project, slot: usize) -> Option<SetMasterSlo
 /// Der Edit, der den Bypass im Master Platz `slot` umlegt. `None` bei leerem Platz.
 pub fn master_bypass_edit(project: &Project, slot: usize) -> Option<SetMasterSlotEdit> {
     let old = project.master_inserts.get(slot)?;
-    let Slot::Plugin { name, bypass } = old else {
+    let mut new = old.clone();
+    let Slot::Plugin { bypass, .. } = &mut new else {
         return None;
     };
+    *bypass = !*bypass;
     Some(SetMasterSlotEdit {
         slot,
         old: old.clone(),
-        new: Slot::Plugin {
-            name: name.clone(),
-            bypass: !bypass,
-        },
+        new,
     })
 }
 
@@ -129,6 +128,7 @@ mod tests {
         Slot::Plugin {
             name: name.to_string(),
             bypass,
+            external: None,
         }
     }
 
