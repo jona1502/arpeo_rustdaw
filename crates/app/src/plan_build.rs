@@ -346,7 +346,7 @@ fn db_to_gain(db: f32) -> f32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent};
+    use rustdaw_engine::{AudioRegion, ClipAudio, NoteEvent, PlanKey, PlanTap};
     use rustdaw_model::{Clip, ClipContent, Note, Rgb, Track, TrackKind};
     use std::sync::Arc;
 
@@ -927,6 +927,55 @@ pub(crate) mod tests {
         let plan = build_plan(2, SR, &p, &[], |_| None);
         assert_eq!(plan.tracks[0].output, Some(2), "Hall rückt auf Index 2");
         assert_eq!(plan.tracks[2].output, None, "Room fehlt");
+    }
+
+    #[test]
+    fn plugin_cables_become_keys_and_taps() {
+        let mut p = project(120.0);
+        for name in ["Bass", "Snare"] {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, name, Rgb(1, 2, 3), TrackKind::Audio));
+        }
+        let ids: Vec<_> = p.tracks.iter().map(|t| t.id).collect();
+        let mut cables = rustdaw_model::PluginCables {
+            sidechain: Some(ids[0]),
+            ..Default::default()
+        };
+        cables.set_output(3, Some(ids[2]));
+        cables.set_output(4, Some(rustdaw_model::TrackId(999)));
+        let slot = rustdaw_model::Slot::Plugin {
+            name: "P".to_owned(),
+            bypass: false,
+            external: Some(rustdaw_model::PluginRef {
+                id: "a.b".to_owned(),
+                path: "/x.clap".into(),
+                instance: 1,
+                instrument: false,
+                cables,
+            }),
+        };
+        p.tracks[1].inserts[6] = slot.clone();
+        // Der Master hat keine Kabel.
+        p.master_inserts[0] = slot;
+        let plan = build_plan(1, SR, &p, &[], |_| None);
+        let key = PlanKey {
+            track: 1,
+            slot: 6,
+            source: 0,
+        };
+        let tap = PlanTap {
+            track: 1,
+            slot: 6,
+            output: 3,
+            target: 2,
+        };
+        assert_eq!((plan.keys, plan.taps), (vec![key], vec![tap]));
+        // Die Quelle verschwindet, das Kabel auch.
+        p.tracks.remove(0);
+        let plan = build_plan(2, SR, &p, &[], |_| None);
+        assert!(plan.keys.is_empty());
+        assert_eq!(plan.taps[0].target, 1);
     }
 
     #[test]
