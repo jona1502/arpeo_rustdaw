@@ -43,7 +43,8 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
-use crate::midi_learn::{ControlMove, MidiControl};
+use crate::midi_learn::{ControlMove, ControlTarget, Gesture, Gestures, MidiControl};
+use crate::mixer::strip::{SetPanEdit, SetVolumeEdit};
 use crate::song::freeze::{SlotValues, TrackFreezer};
 use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
 use crate::song::warp::{WarpItem, WarpPlan, plan_drop, warp_message, without_stretched};
@@ -185,6 +186,8 @@ pub struct ShellState {
     events: Vec<Event>,
     /// Was der Nutzer geändert hat und sich rückgängig machen lässt.
     history: History,
+    /// Bewegungen von Controllern, die noch laufen (ADR 0071).
+    pub(crate) gestures: Gestures,
     /// Zuletzt an die Engine gegebener Schleifenbereich, `None` vor dem ersten Abgleich.
     loop_range: Option<Option<(Tick, Tick)>>,
     /// Ein Play, das auf ladende Audio Quellen wartet (siehe [`PlayWait`]).
@@ -210,6 +213,7 @@ impl ShellState {
             meter: MeterState::new(),
             events: Vec::new(),
             history: History::new(),
+            gestures: Gestures::default(),
             loop_range: None,
             play_wait: PlayWait::default(),
             paused: false,
@@ -353,7 +357,7 @@ impl ShellState {
     /// sofort ab. Ein [`Command::ToggleStep`] wird dabei als Edit aufgezeichnet.
     pub fn send_command(&mut self, cmd: Command) {
         if let Command::ToggleStep { track, step } = cmd {
-            self.history.push(ToggleStepEdit { track, step });
+            self.push(ToggleStepEdit { track, step });
         }
         self.send(cmd);
     }
@@ -370,13 +374,11 @@ impl ShellState {
         match cmds {
             [] => {}
             // Ein einzelner Step bleibt der bekannte Edit mit seinem eigenen Label.
-            [Command::ToggleStep { track, step }] => self.history.push(ToggleStepEdit {
+            [Command::ToggleStep { track, step }] => self.push(ToggleStepEdit {
                 track: *track,
                 step: *step,
             }),
-            _ => self
-                .history
-                .push(ToggleStepsEdit::from_commands(cmds, label)),
+            _ => self.push(ToggleStepsEdit::from_commands(cmds, label)),
         }
     }
 
@@ -384,6 +386,7 @@ impl ShellState {
     /// damit die Shell lokale Spiegel (Step Grid) mit denselben Befehlen nachziehen kann.
     /// Das Zurücknehmen selbst wird nicht aufgezeichnet. Leer, wenn es nichts zurückzunehmen gibt.
     pub fn undo(&mut self) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.undo().unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -391,6 +394,7 @@ impl ShellState {
 
     /// Wiederholt die zuletzt zurückgenommene Änderung, sonst wie [`ShellState::undo`].
     pub fn redo(&mut self) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.redo().unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -399,6 +403,7 @@ impl ShellState {
     /// Wie [`ShellState::undo`], nimmt aber auch Änderungen am Projekt zurück (M, S, Rec der
     /// Spurliste). Die Befehle für die Engine kommen wie bei `undo` zurück.
     pub fn undo_in(&mut self, project: &mut Project) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.undo_in(project).unwrap_or_default();
         self.send_all(&cmds);
         cmds
@@ -406,14 +411,71 @@ impl ShellState {
 
     /// Wie [`ShellState::redo`], wendet aber auch Änderungen am Projekt erneut an.
     pub fn redo_in(&mut self, project: &mut Project) -> Commands {
+        self.finish_gestures();
         let cmds = self.history.redo_in(project).unwrap_or_default();
         self.send_all(&cmds);
         cmds
     }
 
     /// Zeichnet eine Änderung auf, die die Ansicht schon am Projekt vorgenommen hat.
+    ///
+    /// Eine laufende Bewegung eines Controllers kommt davor in die Historie: sie geschah zuerst.
     pub fn record(&mut self, edit: impl Edit + 'static) {
+        self.push(edit);
+    }
+
+    /// Der einzige Weg in die Historie.
+    fn push(&mut self, edit: impl Edit + 'static) {
+        self.finish_gestures();
         self.history.push(edit);
+    }
+
+    /// Schließt alle laufenden Bewegungen ab, vor allem, was die Historie liest oder ändert.
+    pub(crate) fn finish_gestures(&mut self) {
+        for gesture in self.gestures.take_all() {
+            self.push_gesture(gesture);
+        }
+    }
+
+    /// Schließt die Bewegungen ab, die ruhen.
+    pub(crate) fn finish_idle_gestures(&mut self, now: Instant) {
+        for gesture in self.gestures.take_idle(now) {
+            self.push_gesture(gesture);
+        }
+    }
+
+    fn push_gesture(&mut self, gesture: Gesture) {
+        let Gesture {
+            target,
+            name,
+            from,
+            to,
+            ..
+        } = gesture;
+        match target {
+            ControlTarget::TrackVolume(track) => self.history.push(SetVolumeEdit {
+                track,
+                name,
+                from,
+                to,
+            }),
+            ControlTarget::TrackPan(track) => self.history.push(SetPanEdit {
+                track,
+                name,
+                from,
+                to,
+            }),
+            // Wie mit der Maus: kein Undo für Master und Effekte.
+            ControlTarget::MasterVolume
+            | ControlTarget::Effect { .. }
+            | ControlTarget::Plugin { .. } => {}
+        }
+    }
+
+    /// Leert die Historie für ein anderes Projekt.
+    fn clear_history(&mut self) {
+        self.gestures = Gestures::default();
+        self.history.clear();
     }
 
     /// Übergibt die seit dem letzten Aufruf gelesenen Ereignisse, damit die Shell sie an
@@ -494,7 +556,7 @@ impl ShellState {
         if let Command::SetTempo { bpm: to } = cmd
             && to != from
         {
-            self.history.push(SetTempoEdit { from, to });
+            self.push(SetTempoEdit { from, to });
         }
         self.send(cmd);
     }
@@ -507,7 +569,7 @@ impl ShellState {
         if let Command::SetTempo { bpm: to } = cmd
             && to != from
         {
-            self.history.push(SetTempoEdit { from, to });
+            self.push(SetTempoEdit { from, to });
         }
         self.send(cmd);
     }
@@ -518,7 +580,7 @@ impl ShellState {
     /// gehen mit dem nächsten Stand des Songs an die app.
     pub fn record_tempo(&mut self, edit: TempoEdit) {
         let start = edit.after.tempo_at(Tick::ZERO) as f32;
-        self.history.push(edit);
+        self.push(edit);
         if start != self.transport.bpm {
             self.send(self.transport.set_bpm(start));
         }
@@ -530,11 +592,11 @@ impl ShellState {
         let from = self.transport.bpm;
         let cmd = self.transport.set_bpm(bpm);
         match cmd {
-            Command::SetTempo { bpm: to } if to != from => self.history.push(TempoAlignEdit {
+            Command::SetTempo { bpm: to } if to != from => self.push(TempoAlignEdit {
                 tempo: SetTempoEdit { from, to },
                 clips,
             }),
-            _ => self.history.push(clips),
+            _ => self.push(clips),
         }
         self.send(cmd);
     }
@@ -827,7 +889,7 @@ pub struct Shell {
     lane_params_of: Option<(u64, u64)>,
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
-    /// MIDI Zuweisungen und Lernen, siehe [`midi`].
+    /// MIDI Zuweisungen und Lernen, siehe [`midi_learn`].
     midi_learn: midi_learn::MidiLearn,
     _poller: Task<()>,
 }
@@ -899,7 +961,6 @@ impl Shell {
                 }
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Volume(edit) => {
-                    shell.finish_midi_gestures(cx);
                     shell.rec_control(
                         AutoTarget::TrackVolume(edit.track),
                         record::level_frac(edit.to),
@@ -2637,7 +2698,6 @@ impl Shell {
             self.open_midi_menu(target, at, cx);
             return;
         }
-        self.finish_midi_gestures(cx);
         // Pegel, Pan, Send und Mute sind Regler für die Aufnahme von Automation, vor dem Wert.
         self.rec_mixer_event(event, cx);
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
@@ -3442,7 +3502,6 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        self.finish_midi_gestures(cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
@@ -3452,7 +3511,6 @@ impl Shell {
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
-        self.finish_midi_gestures(cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
@@ -3586,7 +3644,7 @@ impl Shell {
     /// Redo schrittweise dorthin läuft. Die Engine bekommt so dieselben Befehle wie sonst.
     pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
         // Eine laufende Bewegung ist ein Schritt und verschiebt das Ende des Verlaufs.
-        self.finish_midi_gestures(cx);
+        self.state.finish_gestures();
         match self.state.history().jump_steps(index) {
             Some(HistoryJump::Undo(n)) => (0..n).for_each(|_| self.undo(cx)),
             Some(HistoryJump::Redo(n)) => (0..n).for_each(|_| self.redo(cx)),

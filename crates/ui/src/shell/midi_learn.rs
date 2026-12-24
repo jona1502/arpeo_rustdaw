@@ -17,10 +17,9 @@ use crate::design::{
 };
 use crate::layer;
 use crate::midi_learn::{
-    ControlMove, ControlTarget, Gesture, Gestures, MidiControl, MidiMap, Pickup, level_at,
-    level_frac, pan_at, pan_frac,
+    ControlMove, ControlTarget, MidiControl, MidiMap, Pickup, level_at, level_frac, pan_at,
+    pan_frac,
 };
-use crate::mixer::strip::{SetPanEdit, SetVolumeEdit};
 use crate::timeline::plugin_params::ParamRange;
 
 /// So lange kann ein Plugin nach dem Setzen noch seinen alten Wert melden.
@@ -35,7 +34,6 @@ pub(super) struct MidiLearn {
     /// Zählt jede Änderung der Zuweisungen, für die Marke "ungespeichert".
     revision: u64,
     pickups: HashMap<MidiControl, Pickup>,
-    gestures: Gestures,
     /// Das offene Menü: Regler und Stelle des Rechtsklicks.
     menu: Option<(ControlTarget, Point<Pixels>)>,
     /// Der Regler, der auf einen Controller wartet.
@@ -217,9 +215,7 @@ impl Shell {
                 self.apply_control(moved, now, cx);
             }
         }
-        for gesture in self.midi_learn.gestures.take_idle(now) {
-            self.record_midi_gesture(gesture, cx);
-        }
+        self.state.finish_idle_gestures(now);
     }
 
     fn apply_control(&mut self, moved: ControlMove, now: Instant, cx: &mut Context<Self>) {
@@ -281,22 +277,28 @@ impl Shell {
             ControlTarget::TrackVolume(id) => {
                 let to = level_at(frac);
                 let from = self.song_page.read(cx).project().track(id);
-                let Some(from) = from.map(|t| t.volume_db).filter(|&from| from != to) else {
+                let Some((name, from)) = from
+                    .map(|t| (t.name.clone(), t.volume_db))
+                    .filter(|&(_, from)| from != to)
+                else {
                     return;
                 };
                 self.rec_control(AutoTarget::TrackVolume(id), level_frac(to), cx);
                 self.edit_midi_track(id, cx, |t| t.volume_db = to);
-                self.midi_learn.gestures.note(target, from, to, now);
+                self.state.gestures.note(target, &name, from, to, now);
             }
             ControlTarget::TrackPan(id) => {
                 let to = pan_at(frac);
                 let from = self.song_page.read(cx).project().track(id);
-                let Some(from) = from.map(|t| t.pan).filter(|&from| from != to) else {
+                let Some((name, from)) = from
+                    .map(|t| (t.name.clone(), t.pan))
+                    .filter(|&(_, from)| from != to)
+                else {
                     return;
                 };
                 self.rec_control(AutoTarget::TrackPan(id), pan_frac(to), cx);
                 self.edit_midi_track(id, cx, |t| t.pan = to);
-                self.midi_learn.gestures.note(target, from, to, now);
+                self.state.gestures.note(target, &name, from, to, now);
             }
             ControlTarget::MasterVolume => self.set_master_db(level_at(frac), cx),
             ControlTarget::Effect { key, kind, index } => {
@@ -329,50 +331,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Schließt alle laufenden Bewegungen ab. Aufzurufen, bevor etwas anderes die Historie
-    /// oder dieselben Regler ändert.
-    pub(super) fn finish_midi_gestures(&mut self, cx: &App) {
-        for gesture in self.midi_learn.gestures.take_all() {
-            self.record_midi_gesture(gesture, cx);
-        }
-    }
-
-    fn record_midi_gesture(&mut self, gesture: Gesture, cx: &App) {
-        let Gesture {
-            target, from, to, ..
-        } = gesture;
-        let name = |track| {
-            let track = self.song_page.read(cx).project().track(track);
-            track.map(|t| t.name.clone())
-        };
-        match target {
-            ControlTarget::TrackVolume(track) => {
-                if let Some(name) = name(track) {
-                    self.state.record(SetVolumeEdit {
-                        track,
-                        name,
-                        from,
-                        to,
-                    });
-                }
-            }
-            ControlTarget::TrackPan(track) => {
-                if let Some(name) = name(track) {
-                    self.state.record(SetPanEdit {
-                        track,
-                        name,
-                        from,
-                        to,
-                    });
-                }
-            }
-            // Wie mit der Maus: kein Undo für Master und Effekte.
-            ControlTarget::MasterVolume
-            | ControlTarget::Effect { .. }
-            | ControlTarget::Plugin { .. } => {}
-        }
-    }
-
     /// Die Zuweisungen für die Datei: nur die, deren Regler es gibt. Die Kennung einer
     /// gelöschten Spur kann nach dem Öffnen eine andere Spur meinen.
     pub(super) fn midi_map(&self, cx: &App) -> MidiMap {
@@ -386,7 +344,7 @@ impl Shell {
         self.midi_learn.revision
     }
 
-    /// Ein anderes Projekt: `map` gilt, Lernen, Menü und Bewegungen enden.
+    /// Ein anderes Projekt: `map` gilt, Lernen und Menü enden.
     pub(super) fn set_midi_map(&mut self, map: MidiMap, cx: &mut Context<Self>) {
         let revision = self.midi_learn.revision + 1;
         let claimed = std::mem::take(&mut self.midi_learn.claimed);

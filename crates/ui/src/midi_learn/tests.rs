@@ -178,16 +178,16 @@ fn each_movement_is_one_gesture_even_with_two_hands() {
     let t0 = Instant::now();
     let (a, b) = (ControlTarget::TrackVolume(T), ControlTarget::TrackPan(T));
     let mut g = Gestures::default();
-    g.note(a, 0.0, -1.0, t0);
-    g.note(b, 0.0, 0.2, t0);
-    g.note(a, -1.0, -2.0, t0 + GESTURE_IDLE / 2);
+    g.note(a, "Bass", 0.0, -1.0, t0);
+    g.note(b, "Bass", 0.0, 0.2, t0);
+    g.note(a, "Bass", -1.0, -2.0, t0 + GESTURE_IDLE / 2);
     let done = g.take_idle(t0 + GESTURE_IDLE);
     assert_eq!(done.len(), 1, "nur Pan ruht");
     assert_eq!((done[0].target, done[0].from, done[0].to), (b, 0.0, 0.2));
     let rest = g.take_all();
     assert_eq!((rest[0].from, rest[0].to), (0.0, -2.0));
     assert!(g.take_all().is_empty());
-    g.note(a, -2.0, -3.0, t0);
-    g.note(a, -3.0, -2.0, t0);
+    g.note(a, "Bass", -2.0, -3.0, t0);
+    g.note(a, "Bass", -3.0, -2.0, t0);
     assert!(g.take_all().is_empty(), "am Ende wie am Anfang");
 }

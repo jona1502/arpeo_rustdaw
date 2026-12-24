@@ -276,10 +276,12 @@ pub(crate) fn pan_at(frac: f32) -> f32 {
 pub const GESTURE_IDLE: Duration = Duration::from_millis(500);
 
 /// Eine laufende Bewegung an Fader oder Pan.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Gesture {
     /// Der Regler.
     pub target: ControlTarget,
+    /// Name der Spur, für das Label im Verlauf. Die Spur kann am Ende schon gelöscht sein.
+    pub name: String,
     /// Wert vor der Bewegung, in der Einheit des Reglers.
     pub from: f32,
     /// Letzter Wert.
@@ -294,12 +296,13 @@ pub struct Gestures(Vec<Gesture>);
 
 impl Gestures {
     /// Der Regler ging von `from` nach `to`. Führt die laufende Bewegung fort oder beginnt eine.
-    pub fn note(&mut self, target: ControlTarget, from: f32, to: f32, now: Instant) {
+    pub fn note(&mut self, target: ControlTarget, name: &str, from: f32, to: f32, now: Instant) {
         if let Some(open) = self.0.iter_mut().find(|g| g.target == target) {
             (open.to, open.last) = (to, now);
         } else {
             self.0.push(Gesture {
                 target,
+                name: name.to_owned(),
                 from,
                 to,
                 last: now,
@@ -319,7 +322,9 @@ impl Gestures {
 
     /// Bewegungen, die am Ende wieder am Anfang stehen, fallen weg.
     fn take(&mut self, done: impl Fn(&Gesture) -> bool) -> Vec<Gesture> {
-        let (mut out, open) = self.0.iter().copied().partition::<Vec<_>, _>(done);
+        let (mut out, open) = std::mem::take(&mut self.0)
+            .into_iter()
+            .partition::<Vec<_>, _>(done);
         self.0 = open;
         out.retain(|g| g.from != g.to);
         out

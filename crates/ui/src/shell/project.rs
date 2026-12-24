@@ -453,7 +453,7 @@ impl Shell {
             .replace(&document.project, &document.plugins);
         self.song_page
             .update(cx, |page, cx| page.replace_document(document, assets, cx));
-        self.state.history.clear();
+        self.state.clear_history();
         self.load_beat(&document.beat, cx);
         let values = fx_values(self.song_page.read(cx).project(), &document.inserts);
         self.effects.set_values(values);
