@@ -241,7 +241,7 @@ fn stems_in_a_project_with_audio_move_together(cx: &mut TestAppContext) {
     // Der Taktanfang bei 0,3 s kommt auf die nahe Taktlinie, die Clips beginnen früher.
     let place = shared_place(&shell, &song, cx);
     assert_eq!(place, (Tick(16 * PPQ - 576), Tick::ZERO));
-    assert_eq!(bpm(&link), None);
+    assert_eq!(bpm(&link), Some(120.0));
 }
 
 #[gpui::test]

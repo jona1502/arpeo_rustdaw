@@ -114,6 +114,7 @@ mod master;
 mod midi;
 mod pads;
 mod project;
+mod stems;
 mod takes;
 mod tempo;
 mod transients;

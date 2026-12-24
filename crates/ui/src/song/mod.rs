@@ -37,6 +37,7 @@ pub mod send_overlay;
 pub mod send_track;
 pub mod sends;
 pub mod slot_widgets;
+pub mod stems;
 pub mod stretch;
 pub mod take_rows;
 pub mod take_rows_view;

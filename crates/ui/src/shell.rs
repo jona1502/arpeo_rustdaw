@@ -47,8 +47,9 @@ use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
 use crate::midi_learn::{ControlMove, ControlTarget, Gesture, Gestures, MidiControl};
 use crate::mixer::strip::{SetPanEdit, SetVolumeEdit};
 use crate::song::freeze::{SlotValues, TrackFreezer};
+use crate::song::stems::{DropJob, DropPlan, StemAction, StemPlan, plan_files, stem_message};
 use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
-use crate::song::warp::{WarpItem, WarpPlan, plan_drop, warp_message, without_stretched};
+use crate::song::warp::{WarpItem, WarpPlan, warp_message};
 use crate::stretch_dialog::{StretchDialog, StretchDialogEvent};
 use crate::timeline::editmode::EditMode;
 
@@ -113,12 +114,13 @@ use crate::song::track_ops::TrackManageEdit;
 use crate::step_grid::{GridEvent, StepGrid, ToggleStepsEdit, TrackRow};
 use crate::system_load::{LoadPoll, SystemLoad};
 use crate::tempo_detect::{
-    ClipBeats, Detected, NoDetector, TempoDetector, beats_for_clips, detect_with_beats,
-    detected_message, file_names, missing_message,
+    ClipBeats, NoDetector, TempoDetector, beats_for_clips, detected_message, file_names,
+    missing_message,
 };
 use crate::theme::{Theme, ThemeMode};
 use crate::timeline::autorec::Recorder;
 use crate::timeline::edit::resize_edit;
+use crate::timeline::edit::{ClipEditKind, ReplaceClipEdit};
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::loading::LOAD_FRAME;
 use crate::timeline::plugin_params::PluginParams;
@@ -1793,40 +1795,22 @@ impl Shell {
             Instant::now(),
         ));
         let detector = self.detector.clone();
-        let paths = paths.to_vec();
         let page = self.song_page.read(cx);
-        let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
-        let warp_targets = if warp {
-            page.warp_targets(&targets)
-        } else {
-            Vec::new()
+        let job = DropJob {
+            paths: paths.to_vec(),
+            targets: page.warp_targets(&targets),
+            beats_per_bar: page.bar_beats(),
+            project_bpm: None,
+            warp,
         };
-        let work = cx.background_spawn(async move {
-            let found = detect_with_beats(detector.as_ref(), &paths, beats_per_bar)?;
-            let warps = plan_drop(
-                detector.as_ref(),
-                &warp_targets,
-                found.bpm,
-                beats_per_bar,
-                Some(&found.path),
-            );
-            let jobs = without_stretched(jobs, &warps);
-            let clips = beats_for_clips(
-                detector.as_ref(),
-                &jobs,
-                found.bpm,
-                beats_per_bar,
-                Some((&found.path, found.bpm, found.beats)),
-            );
-            Some((found, clips, warps))
-        });
+        let work = cx.background_spawn(async move { plan_files(detector.as_ref(), &job) });
         let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
             let found = work.await;
             // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu setzen.
             this.update(cx, |shell, cx| {
                 if shell.song_page.read(cx).epoch() == epoch {
-                    shell.finish_detect(found, &names, cx);
+                    shell.finish_detect(&found, &names, cx);
                 }
             })
             .ok();
@@ -1914,44 +1898,77 @@ impl Shell {
 
     /// Zweiter Teil von [`Shell::detect_tempo`] im UI Thread: setzt das Tempo (rückgängig
     /// machbar) und meldet, oder meldet, dass keine Datei ein Tempo hatte.
-    fn finish_detect(
-        &mut self,
-        found: Option<(Detected, Vec<ClipBeats>, Vec<WarpItem>)>,
-        names: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        let message = match found {
-            Some((detected, clips, warps)) => {
+    fn finish_detect(&mut self, found: &DropPlan, names: &[String], cx: &mut Context<Self>) {
+        let message = match &found.detected {
+            Some(detected) => {
                 let bpm = detected.bpm;
-                let outcome = self
-                    .song_page
-                    .update(cx, |page, cx| page.apply_alignment(bpm, &clips, cx));
-                match outcome.edit.clone() {
+                let (edit, singles, stems) = self.align_drop(bpm, found, cx);
+                match edit {
                     Some(edit) => self.state.set_bpm_and_align(bpm as f32, edit),
                     None => self.state.set_bpm(bpm as f32),
                 }
                 self.forward_events(cx);
-                let mut message = detected_message(bpm, &detected.name);
-                if !clips.is_empty() {
-                    let differing = differing_tempi(&clips, bpm);
-                    message.push_str(". ");
-                    message.push_str(&align_status(
-                        outcome.aligned,
-                        outcome.unsure,
-                        &differing,
-                        bpm,
-                    ));
-                }
-                if let Some(text) = self.start_warps(&warps, bpm, cx) {
-                    message.push_str(". ");
-                    message.push_str(&text);
-                }
-                message
+                let mut message = vec![detected_message(bpm, &detected.name)];
+                message.extend(singles);
+                message.extend(stems);
+                message.extend(self.start_warps(&found.warps, bpm, cx));
+                message.join(". ")
             }
             None => missing_message(names),
         };
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
+    }
+
+    /// Richtet die einzelnen Clips je für sich und die Stems gemeinsam aus. Gibt den schon
+    /// angewendeten Edit für beides und je einen Text für die Statusleiste zurück.
+    fn align_drop(
+        &mut self,
+        bpm: f64,
+        found: &DropPlan,
+        cx: &mut Context<Self>,
+    ) -> (Option<GroupClipEdit>, Option<String>, Option<String>) {
+        let single = self
+            .song_page
+            .update(cx, |page, cx| page.apply_alignment(bpm, &found.clips, cx));
+        let singles = (!found.clips.is_empty()).then(|| {
+            let differing = differing_tempi(&found.clips, bpm);
+            align_status(single.aligned, single.unsure, &differing, bpm)
+        });
+        let mut edits = single.edit.map_or_else(Vec::new, |edit| edit.edits);
+        let stems = found.stems.as_ref();
+        let stems = stems.map(|stems| self.align_stems(bpm, stems, &mut edits, cx));
+        let edit = (!edits.is_empty()).then_some(GroupClipEdit {
+            kind: ClipEditKind::Align,
+            edits,
+        });
+        (edit, singles, stems)
+    }
+
+    /// Verschiebt oder dehnt die Stems gemeinsam (siehe [`crate::song::stems`]). Das Verschieben
+    /// kommt zu `edits`, die Dehnung läuft im Hintergrund und wird ein eigener Undo Schritt. Gibt
+    /// den Text für die Statusleiste zurück.
+    fn align_stems(
+        &mut self,
+        bpm: f64,
+        stems: &StemPlan,
+        edits: &mut Vec<ReplaceClipEdit>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let count = stems.clips.len();
+        if let StemAction::Stretch { source_bpm, beats } = stems.action {
+            self.song_page.update(cx, |page, cx| {
+                page.start_stem_stretch(&stems.clips, source_bpm, bpm, beats, cx);
+            });
+            let bpm = crate::transport::bpm_label(bpm as f32);
+            return format!("{count} Stems werden gemeinsam auf {bpm} BPM gedehnt…");
+        }
+        let outcome = self
+            .song_page
+            .update(cx, |page, cx| page.apply_stems(bpm, stems, cx));
+        let moved = outcome.as_ref().map(|o| o.moved);
+        edits.extend(outcome.into_iter().flat_map(|o| o.edits));
+        stem_message(count, &stems.action, moved, bpm)
     }
 
     /// Stößt die Dehnung aller Clips mit [`WarpPlan::Stretch`] an (Hintergrund, je Clip ein
@@ -1981,23 +1998,26 @@ impl Shell {
     /// [`Shell::finish_warp`]).
     fn warp_imported(&mut self, targets: Vec<ClipId>, cx: &mut Context<Self>) {
         let page = self.song_page.read(cx);
-        let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
-        let warp_targets = page.warp_targets(&targets);
         let bpm = f64::from(self.state.transport.bpm);
-        self.status = Some(("Loops werden ans Tempo angepasst…".into(), Instant::now()));
+        let job = DropJob {
+            paths: Vec::new(),
+            targets: page.warp_targets(&targets),
+            beats_per_bar: page.bar_beats(),
+            project_bpm: Some(bpm),
+            warp: true,
+        };
+        self.status = Some((
+            "Neue Dateien werden ans Tempo angepasst…".into(),
+            Instant::now(),
+        ));
         let detector = self.detector.clone();
-        let work = cx.background_spawn(async move {
-            let warps = plan_drop(detector.as_ref(), &warp_targets, bpm, beats_per_bar, None);
-            let jobs = without_stretched(jobs, &warps);
-            let clips = beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None);
-            (clips, warps)
-        });
+        let work = cx.background_spawn(async move { plan_files(detector.as_ref(), &job) });
         let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
-            let (clips, warps) = work.await;
+            let found = work.await;
             this.update(cx, |shell, cx| {
                 if shell.song_page.read(cx).epoch() == epoch {
-                    shell.finish_warp(bpm, &clips, &warps, cx);
+                    shell.finish_warp(bpm, &found, cx);
                 }
             })
             .ok();
@@ -2007,23 +2027,19 @@ impl Shell {
     }
 
     /// Zweiter Teil von [`Shell::warp_imported`] im UI Thread.
-    fn finish_warp(
-        &mut self,
-        bpm: f64,
-        clips: &[ClipBeats],
-        warps: &[WarpItem],
-        cx: &mut Context<Self>,
-    ) {
-        let outcome = self
-            .song_page
-            .update(cx, |page, cx| page.apply_alignment(bpm, clips, cx));
-        if let Some(edit) = outcome.edit {
+    fn finish_warp(&mut self, bpm: f64, found: &DropPlan, cx: &mut Context<Self>) {
+        let (edit, _, stems) = self.align_drop(bpm, found, cx);
+        if let Some(edit) = edit {
             self.state.set_bpm_and_align(bpm as f32, edit);
             self.forward_events(cx);
         }
-        let message = self
-            .start_warps(warps, bpm, cx)
-            .unwrap_or_else(|| "Loops passen schon zum Projekt Tempo".to_owned());
+        let warped = self.start_warps(&found.warps, bpm, cx);
+        let texts: Vec<String> = stems.into_iter().chain(warped).collect();
+        let message = if texts.is_empty() {
+            "Loops passen schon zum Projekt Tempo".to_owned()
+        } else {
+            texts.join(". ")
+        };
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
