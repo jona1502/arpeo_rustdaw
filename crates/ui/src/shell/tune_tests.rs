@@ -248,6 +248,112 @@ fn undo_leaves_another_effect_in_the_slot_alone(cx: &mut TestAppContext) {
     assert_eq!(probe.insert_params().len(), sent);
 }
 
+/// Die MIDI Spuren der Demo.
+fn midi(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<TrackId> {
+    shell.read_with(cx, |s, cx| {
+        let tracks = crate::tune_melody::sources(s.song_page.read(cx).project());
+        tracks.into_iter().map(|t| t.id).collect()
+    })
+}
+
+fn followed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (bool, Option<TrackId>) {
+    let map = TuneMap::of(tune());
+    let values = shell.read_with(cx, |s, _| s.effects.values().values(KEY, tune()));
+    (map.follows(&values), map.source_of(&values))
+}
+
+/// Klickt den Eintrag "Melodie" im Umschalter "Ziel".
+fn choose_melody(cx: &mut VisualTestContext) {
+    let b = cx.debug_bounds("tune-goal").unwrap();
+    let at = gpui::point(b.origin.x + b.size.width * 0.75, b.center().y);
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Wählt den Eintrag `row` der Spurliste.
+fn choose_track(row: usize, cx: &mut VisualTestContext) {
+    click(cx, "tune-source");
+    let field = cx.debug_bounds("tune-source").unwrap();
+    let y = field.bottom() + px(4.0 + 5.0 + (row as f32 + 0.5) * 26.0);
+    cx.simulate_click(gpui::point(field.center().x, y), Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_track_becomes_the_melody_in_both_views_and_undo_takes_it_back(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open_simple(cx);
+    for advanced in [false, true] {
+        shell.update(cx, |shell, cx| shell.set_advanced_effects(advanced, cx));
+        tick(&shell, cx);
+        let tracks = midi(&shell, cx);
+        assert!(tracks.len() >= 2, "die Demo hat mehrere");
+        choose_melody(cx);
+        assert_eq!(followed(&shell, cx), (true, None));
+        let key = if advanced {
+            "tune-root-all"
+        } else {
+            "tune-root"
+        };
+        assert!(cx.debug_bounds(key).is_none(), "statt der Tonart");
+        assert_eq!(cx.debug_bounds("tune-octave").is_some(), advanced);
+        let sent = probe.insert_params().len();
+        choose_track(1, cx);
+        assert_eq!(followed(&shell, cx), (true, Some(tracks[1])));
+        assert_eq!(probe.insert_params().len(), sent + 1);
+        shell.update(cx, |shell, cx| shell.undo(cx));
+        assert_eq!(followed(&shell, cx), (true, None));
+        shell.update(cx, |shell, cx| shell.redo(cx));
+        assert_eq!(followed(&shell, cx), (true, Some(tracks[1])));
+        shell.update(cx, |shell, cx| {
+            shell.undo(cx);
+            shell.undo(cx);
+        });
+        assert_eq!(followed(&shell, cx), (false, None));
+    }
+}
+
+#[gpui::test]
+fn without_a_midi_track_the_window_says_what_to_do(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_simple(cx);
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                p.tracks
+                    .retain(|t| t.kind != rustdaw_model::TrackKind::Midi);
+            });
+        });
+    });
+    tick(&shell, cx);
+    choose_melody(cx);
+    click(cx, "tune-source");
+    assert_eq!(followed(&shell, cx), (true, None), "nur ein Hinweis");
+}
+
+/// Ein einziger Track mit Noten ist gleich gewählt, und die Werte überstehen Speichern und Laden.
+#[gpui::test]
+fn the_only_midi_track_is_taken_at_once_and_is_saved(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_simple(cx);
+    let first = midi(&shell, cx)[0];
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                p.tracks
+                    .retain(|t| t.kind != rustdaw_model::TrackKind::Midi || t.id == first);
+            });
+        });
+    });
+    tick(&shell, cx);
+    choose_melody(cx);
+    assert_eq!(followed(&shell, cx), (true, Some(first)));
+    shell.read_with(cx, |s, cx| {
+        use crate::persist::document::{fx_values, insert_values};
+        let project = s.song_page.read(cx).project();
+        let values = s.effects.values();
+        let loaded = fx_values(project, &insert_values(project, values));
+        assert_eq!(loaded.values(KEY, tune()), values.values(KEY, tune()));
+    });
+}
+
 /// Steht "Eigene" schon da, schaltet ein Klick nur die Note. Ändert er allein die Tonleiter, ist
 /// das trotzdem ein Undo Schritt.
 #[gpui::test]

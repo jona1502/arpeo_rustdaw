@@ -409,8 +409,11 @@ mod tests {
                 .map(|p| p.value_at(0.8))
                 .collect();
             let named = named_values(kind, &values);
-            assert_eq!(named.len(), values.len(), "{name}");
-            assert_eq!(values_of(kind, &named), values, "{name}");
+            // Eine Spur des Songs steht nicht im Preset.
+            let own = (0..values.len()).filter(|i| !is_source(kind, *i));
+            assert_eq!(named.len(), own.clone().count(), "{name}");
+            let back = values_of(kind, &named);
+            assert!(own.clone().all(|i| back[i] == values[i]), "{name}");
         }
     }
 
