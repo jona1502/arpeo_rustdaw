@@ -29,11 +29,13 @@ use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
+use crate::history::InsertState;
 use crate::link::SpectrumFrame;
+use crate::mixer::full::insert_move::SlotOrder;
 use crate::plugin_instances::{PluginInstances, PluginView};
 use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
-    EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
+    EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, moved_keys, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
 use crate::popup::preset_panel::PresetPanel;
@@ -217,11 +219,27 @@ impl EffectLayer {
     }
 
     /// Vergisst Werte und Regler von Plätzen, die leer sind oder einen anderen Effekt tragen.
-    /// `kind_of` liefert die Art des Effekts im Platz.
-    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) {
-        self.values.prune(&kind_of);
+    /// `kind_of` liefert die Art des Effekts im Platz. Liefert die vergessenen Werte.
+    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) -> Vec<InsertState> {
         self.knobs
             .retain(|&key, set| kind_of(key) == Some(set.kind));
+        self.values.prune(&kind_of)
+    }
+
+    /// Zieht Werte und Fenster mit ihren Effekten um, samt Fokus und offener Liste "Presets".
+    pub fn reorder(&mut self, order: &SlotOrder) {
+        self.values.reorder(order);
+        self.windows.reorder(order);
+        self.focus = moved_keys(std::mem::take(&mut self.focus), order);
+        // Die Regler kennen ihren Platz, das nächste Zeichnen legt sie neu an.
+        for key in order.changed() {
+            self.knobs.remove(&key);
+        }
+        let drag = self.drag.as_mut().map(|d| &mut d.key);
+        let list = self.preset_panel.as_mut().map(|(key, _, _)| key);
+        for key in drag.into_iter().chain(list).chain(&mut self.pending) {
+            *key = order.moved(*key);
+        }
     }
 
     /// Zeigt im Fenster der Instanz die Presets oder wieder die Regler.

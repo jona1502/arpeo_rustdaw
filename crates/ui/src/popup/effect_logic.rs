@@ -1,12 +1,14 @@
 //! Logik der Effektfenster: welche Fenster offen sind, ihre Reihenfolge, Position und Titel.
 //!
 //! Reine Logik ohne gpui. Ein Effektfenster gehört zu einem belegten Insert Platz, also zu
-//! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
+//! Spur und Platz ([`Key`]), und zieht mit, wenn sein Effekt den Platz wechselt. Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
 //! entschieden wird.
 
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
+
+use crate::mixer::full::insert_move::SlotOrder;
 
 /// Wem eine Insert Kette gehört: einer Spur oder dem Master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,6 +144,12 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     })
 }
 
+/// Zieht die Einträge je Platz mit ihren Effekten um.
+pub fn moved_keys<T>(map: HashMap<Key, T>, order: &SlotOrder) -> HashMap<Key, T> {
+    let moved = map.into_iter().map(|(key, v)| (order.moved(key), v));
+    moved.collect()
+}
+
 /// Die offenen Effektfenster, ihre Stapelreihenfolge und die gemerkten Positionen.
 #[derive(Debug, Default)]
 pub struct EffectWindows {
@@ -238,6 +246,15 @@ impl EffectWindows {
             self.remembered
                 .insert(key, clamp_position_for(pos, view, size));
         }
+    }
+
+    /// Zieht Fenster und gemerkte Positionen mit ihren Effekten um.
+    pub fn reorder(&mut self, order: &SlotOrder) {
+        for key in &mut self.order {
+            *key = order.moved(*key);
+        }
+        self.remembered = moved_keys(std::mem::take(&mut self.remembered), order);
+        self.sizes = moved_keys(std::mem::take(&mut self.sizes), order);
     }
 
     /// Schließt alle Fenster, deren Platz leer oder deren Spur weg ist (Entfernen, Undo,

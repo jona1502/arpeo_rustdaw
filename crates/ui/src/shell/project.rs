@@ -24,7 +24,7 @@ use crate::song::demo::{demo_project, empty_project, loaded};
 use crate::song::import::{Probed, probe_files};
 use crate::step_grid::diff_steps;
 
-/// So lange nach einem Projektwechsel gehen die Reglerwerte noch einmal an die Engine: erst
+/// So lange nach einem Projektwechsel oder dem Umzug eines Effekts gehen die Reglerwerte noch einmal an die Engine: erst
 /// dann kennt die app die neuen Spuren sicher.
 const RESEND_AFTER: Duration = Duration::from_millis(400);
 
@@ -409,15 +409,26 @@ impl Shell {
         self.refresh_unsaved(cx)
     }
 
+    /// Schickt die Reglerwerte noch einmal, wenn der Song angekommen ist: die app verwirft Werte,
+    /// deren Effekt in einem älteren Stand noch nicht im Platz liegt.
+    pub(super) fn resend_params(&mut self) {
+        self.files.resend = Some(Instant::now() + RESEND_AFTER);
+    }
+
     /// Gibt alle Reglerwerte aller eingebauten Effekte an die Engine, auch die Standardwerte:
     /// die app merkt sie je Spur, und Kennungen kommen in jedem Projekt wieder vor.
     fn send_all_params(&mut self, cx: &mut Context<Self>) {
         for (key, kind) in effect_slots(self.song_page.read(cx).project()) {
-            let mut values = self.effects.values().values(key, kind);
-            values.resize(defaults(kind).len(), 0.0);
-            for (index, value) in values.into_iter().enumerate() {
-                self.state.set_insert_param(key, kind, index, value);
-            }
+            self.send_params(key, kind);
+        }
+    }
+
+    /// Gibt alle Reglerwerte eines Platzes an die Engine.
+    pub(super) fn send_params(&mut self, key: Key, kind: FxKind) {
+        let mut values = self.effects.values().values(key, kind);
+        values.resize(defaults(kind).len(), 0.0);
+        for (index, value) in values.into_iter().enumerate() {
+            self.state.set_insert_param(key, kind, index, value);
         }
     }
 
@@ -476,7 +487,7 @@ impl Shell {
         self.sync_mixer(cx);
         self.sync_full_mixer_selection(cx);
         self.send_all_params(cx);
-        self.files.resend = Some(Instant::now() + RESEND_AFTER);
+        self.resend_params();
         self.files.file = file;
         self.files.restored = false;
         self.files.autosaved = None;

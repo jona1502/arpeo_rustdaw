@@ -8,6 +8,7 @@
 use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
+use crate::mixer::full::insert_move::SlotOrder;
 use crate::song::plugin_choice::fits;
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 
@@ -329,14 +330,13 @@ impl Edit for SetSlotEdit {
 }
 
 impl MoveSlotEdit {
-    /// Tauscht die beiden Plätze, fehlende Spur oder Platz außerhalb lassen alles unberührt.
-    fn swap(&self, project: &mut Project) {
-        let Some(track) = project.track_mut(self.track) else {
-            return;
-        };
-        if self.from < INSERT_SLOTS && self.to < INSERT_SLOTS {
-            track.inserts.swap(self.from, self.to);
-        }
+    /// Der Tausch der beiden Plätze, hin und zurück derselbe.
+    fn order(&self) -> SlotOrder {
+        SlotOrder::new(self.track, |slots| {
+            if self.from < slots.len() && self.to < slots.len() {
+                slots.swap(self.from, self.to);
+            }
+        })
     }
 }
 
@@ -346,11 +346,15 @@ impl Edit for MoveSlotEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        self.swap(project);
+        self.order().apply(project);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        self.swap(project);
+        self.order().apply(project);
+    }
+
+    fn slot_order(&self, _redo: bool) -> Option<SlotOrder> {
+        Some(self.order())
     }
 
     fn label(&self) -> String {

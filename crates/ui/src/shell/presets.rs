@@ -105,29 +105,35 @@ impl Shell {
         let sub = cx.subscribe_in(
             &panel,
             window,
-            move |shell, panel, event: &PresetPanelEvent, window, cx| match event {
-                PresetPanelEvent::Load(choice) => {
-                    shell.load_preset(key, kind, choice, cx);
-                    // Zum Anhören: die Leertaste startet wieder die Wiedergabe, die Liste bleibt.
-                    shell.effects.focus_window(key, window, cx);
+            move |shell, panel, event: &PresetPanelEvent, window, cx| {
+                // Der Effekt kann inzwischen umgezogen sein, die Liste mit ihm.
+                let Some((key, _)) = shell.effects.preset_target(cx) else {
+                    return;
+                };
+                match event {
+                    PresetPanelEvent::Load(choice) => {
+                        shell.load_preset(key, kind, choice, cx);
+                        // Zum Anhören: die Leertaste startet wieder die Wiedergabe, die Liste bleibt.
+                        shell.effects.focus_window(key, window, cx);
+                    }
+                    PresetPanelEvent::Save { name, overwrite } => {
+                        let values = shell.effects.values().values(key, kind);
+                        let preset = Preset {
+                            name: name.clone(),
+                            values: named_values(kind, &values),
+                        };
+                        let job = Job::Save {
+                            preset,
+                            overwrite: *overwrite,
+                        };
+                        shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
+                    }
+                    PresetPanelEvent::Delete(name) => {
+                        let job = Job::Delete(name.clone());
+                        shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
+                    }
+                    PresetPanelEvent::Close => shell.effects.close_presets(window, cx),
                 }
-                PresetPanelEvent::Save { name, overwrite } => {
-                    let values = shell.effects.values().values(key, kind);
-                    let preset = Preset {
-                        name: name.clone(),
-                        values: named_values(kind, &values),
-                    };
-                    let job = Job::Save {
-                        preset,
-                        overwrite: *overwrite,
-                    };
-                    shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
-                }
-                PresetPanelEvent::Delete(name) => {
-                    let job = Job::Delete(name.clone());
-                    shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
-                }
-                PresetPanelEvent::Close => shell.effects.close_presets(window, cx),
             },
         );
         self.preset_job(&short, panel.downgrade(), None, cx);
@@ -241,24 +247,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// Setzt nach Undo oder Redo die Regler, die der Schritt nennt.
-    pub(super) fn restore_insert_state(
+    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
+    /// inzwischen ein anderer Effekt, passiert nichts.
+    pub(super) fn apply_insert_state(
         &mut self,
         state: Option<InsertState>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(panel) = state
-            .as_ref()
-            .and_then(|s| self.effects.preset_panel(s.key))
-        {
-            panel.update(cx, |p, cx| p.clear_loaded(cx));
-        }
-        self.apply_insert_state(state, cx);
-    }
-
-    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
-    /// inzwischen ein anderer Effekt, passiert nichts.
-    fn apply_insert_state(&mut self, state: Option<InsertState>, cx: &mut Context<Self>) {
         let Some(InsertState { key, kind, values }) = state else {
             return;
         };

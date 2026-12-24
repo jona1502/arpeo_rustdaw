@@ -653,8 +653,7 @@ impl ShellState {
 }
 
 mod export;
-#[cfg(test)]
-mod insert_move_tests;
+mod insert_move;
 #[cfg(test)]
 mod loop_record_tests;
 mod pads;
@@ -879,7 +878,10 @@ impl Shell {
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
-                    InsertEdit::Move(e) => shell.state.record(e.clone()),
+                    InsertEdit::Move(e) => {
+                        shell.move_effects(e.slot_order(true), cx);
+                        shell.state.record(e.clone());
+                    }
                 },
                 SongEvent::FxDrop { target, drag, ctrl } => shell.apply_mixer(
                     &MixerEvent::FxDrop {
@@ -2684,7 +2686,10 @@ impl Shell {
             MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
-            MixerEdit::Reorder(e) => self.state.record(e),
+            MixerEdit::Reorder(e) => {
+                self.move_effects(e.slot_order(true), cx);
+                self.state.record(e);
+            }
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }
@@ -2844,10 +2849,8 @@ impl Shell {
         {
             self.effects.close_presets(window, cx);
         }
-        let project = self.song_page.read(cx).project();
-        self.effects.prune(|key| {
-            effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
-        });
+        let lost = self.prune_effects(cx);
+        self.state.history.keep_for_undo(lost);
         let closed = self.effects.close_stale(self.song_page.read(cx).project());
         if !closed.is_empty() {
             let focus = self.focus.clone();
@@ -3439,23 +3442,23 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
-        let values = self.state.history().undo_insert_values();
+        let inserts = self.leave_step(History::undo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
-        self.restore_insert_state(values, cx);
+        self.enter_step(inserts, History::keep_for_redo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
-        let values = self.state.history().redo_insert_values();
+        let inserts = self.leave_step(History::redo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
-        self.restore_insert_state(values, cx);
+        self.enter_step(inserts, History::keep_for_undo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
