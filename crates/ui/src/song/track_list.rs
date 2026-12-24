@@ -873,12 +873,11 @@ const FROZEN_CHIP_OPACITY: f32 = 0.4;
 
 /// Schneeflocke im Spurkopf einer eingefrorenen Spur.
 fn freeze_mark(t: &Theme) -> Div {
-    div()
-        .flex_none()
-        .px(px(3.0))
-        .text_size(px(FONT_LABEL))
-        .text_color(Hsla::from(t.accent))
-        .child(crate::timeline::canvas::FREEZE_MARK)
+    div().flex_none().px(px(3.0)).child(
+        icon(Icon::Snowflake)
+            .size(px(FONT_LABEL))
+            .text_color(Hsla::from(t.accent)),
+    )
 }
 
 /// Abstand des Pfeils vom linken Rand der Zeile.

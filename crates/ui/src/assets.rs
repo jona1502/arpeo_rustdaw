@@ -49,6 +49,8 @@ pub enum Icon {
     Minus,
     /// Schließen.
     Close,
+    /// Eingefrorene Spur. Eigene Zeichnung im Stil der anderen.
+    Snowflake,
     /// Hinzufügen.
     Plus,
     /// Mitlaufen mit dem Abspielkopf.
@@ -61,7 +63,7 @@ pub enum Icon {
 
 impl Icon {
     /// Alle Icons, in der Reihenfolge der Deklaration.
-    pub const ALL: [Icon; 25] = [
+    pub const ALL: [Icon; 26] = [
         Icon::SkipBack,
         Icon::Play,
         Icon::PlayFilled,
@@ -87,6 +89,7 @@ impl Icon {
         Icon::LocateFixed,
         Icon::Maximize,
         Icon::Focus,
+        Icon::Snowflake,
     ];
 
     /// Dateiname in Lucide ohne Endung.
@@ -117,6 +120,7 @@ impl Icon {
             Icon::LocateFixed => "locate-fixed",
             Icon::Maximize => "maximize",
             Icon::Focus => "focus",
+            Icon::Snowflake => "snowflake",
         }
     }
 
@@ -131,6 +135,10 @@ pub const FONT_FAMILY: &str = "Inter";
 
 /// Alle Icons mit Pfad und Inhalt.
 const ICON_FILES: &[(&str, &[u8])] = &[
+    (
+        "icons/snowflake.svg",
+        include_bytes!("../assets/icons/snowflake.svg"),
+    ),
     (
         "icons/skip-back.svg",
         include_bytes!("../assets/icons/skip-back.svg"),
