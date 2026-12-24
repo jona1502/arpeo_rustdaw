@@ -355,7 +355,8 @@ struct Menu {
     target: MenuTarget,
 }
 
-/// Breite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern.
+/// Mindestbreite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern. Lange
+/// Einträge machen es breiter.
 const CLIP_MENU_W: f32 = 204.0;
 /// Kantenlänge eines Farbfelds im Clip Kontextmenü.
 const SWATCH: f32 = 16.0;
@@ -2371,7 +2372,8 @@ impl TimelineView {
         let t = self.theme;
         let mut menu = div()
             .debug_selector(|| "clip-menu".into())
-            .w(px(CLIP_MENU_W))
+            .min_w(px(CLIP_MENU_W))
+            .whitespace_nowrap()
             .py(px(4.0))
             .bg(Hsla::from(t.panel))
             .border_1()
