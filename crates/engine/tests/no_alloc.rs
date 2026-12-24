@@ -1404,6 +1404,7 @@ fn inserts_on_plan_tracks_neither_allocate_nor_free() {
         Some(InsertKind::Gate),
         Some(InsertKind::DeEsser),
         Some(InsertKind::Denoise),
+        Some(InsertKind::External(5)),
         None,
     ];
     let mut small = vec![0.0f32; 2 * 37];
@@ -2178,5 +2179,83 @@ fn render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees() {
     assert_eq!(allocated, 0);
     assert_eq!(freed, 0);
     assert!(sum > 0.0 && sum.is_finite(), "es klingt: {sum}");
+    unmeasured(|| tx.reclaim());
+}
+
+/// Ein fremdes Instrument in der Kette einer Spur: Noten, Transport, Loslassen und Wechsel der
+/// Instanz.
+#[test]
+fn external_instruments_neither_allocate_nor_free() {
+    use rustdaw_engine::{ExternalFx, ExternalNote, ExternalTransport, InsertTarget, PlanTrack};
+    struct Tone {
+        token: u64,
+        level: f32,
+    }
+    impl ExternalFx for Tone {
+        fn token(&self) -> u64 {
+            self.token
+        }
+        fn latency_samples(&self) -> usize {
+            64
+        }
+        fn takes_notes(&self) -> bool {
+            true
+        }
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            left.fill(self.level);
+            right.fill(self.level);
+        }
+        fn note(&mut self, note: ExternalNote) {
+            self.level = if note.on { 0.1 } else { 0.0 };
+        }
+        fn all_notes_off(&mut self) {
+            self.level = 0.0;
+        }
+        fn set_transport(&mut self, _transport: ExternalTransport) {}
+    }
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let plan = |id: u32| {
+        let mut p = note_plan(id);
+        p.tracks = (0..3)
+            .map(|i| PlanTrack {
+                inserts: Some(i),
+                ..PlanTrack::default()
+            })
+            .collect();
+        p
+    };
+    unmeasured(|| tx.set_plan(plan(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut buf = vec![0.0f32; 2 * 700];
+    engine.render(&mut buf);
+    let (mut allocated, mut freed, mut sum) = (0, 0, 0.0f32);
+    for i in 0..200u32 {
+        unmeasured(|| {
+            if i % 9 == 0 {
+                let fx = Box::new(Tone {
+                    token: u64::from(i),
+                    level: 0.0,
+                });
+                let chain = InsertTarget::Plan(i as usize % 3);
+                tx.install_external(chain, 1, fx).unwrap();
+            }
+            if i % 7 == 0 {
+                tx.set_plan(plan(i + 2)).unwrap();
+            }
+            if i % 13 == 0 {
+                tx.send(Command::Stop).unwrap();
+                tx.send(Command::Play).unwrap();
+            }
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut buf);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += buf.iter().map(|s| s.abs()).sum::<f32>();
+    }
+    assert_eq!((allocated, freed), (0, 0));
+    assert!(sum > 0.0);
     unmeasured(|| tx.reclaim());
 }
