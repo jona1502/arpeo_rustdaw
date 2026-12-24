@@ -53,9 +53,13 @@ fn project(assets: &mut AssetTable) -> (Project, TrackId) {
     (p, id)
 }
 
+static NOTHING_FROZEN: std::sync::LazyLock<FrozenTracks> =
+    std::sync::LazyLock::new(FrozenTracks::new);
+
 fn parts<'a>(p: &'a Project, assets: &'a AssetTable, values: &'a FxValues) -> Parts<'a> {
     Parts {
         plugins: Vec::new(),
+        frozen: &NOTHING_FROZEN,
         project: p,
         assets,
         values,

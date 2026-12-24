@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustdaw_model::ProjectDocument;
+use rustdaw_model::{ProjectDocument, Repair};
 use rustdaw_ui::persist::{
     AutosaveJob, Moved, Opened, ProjectStore, Recovery, Release, SaveRequest, Saved, Target,
 };
@@ -191,7 +191,14 @@ fn project_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Das gelesene Projekt samt den Dateien, die fehlen.
-fn opened(file: PathBuf, loaded: Loaded) -> Opened {
+fn opened(file: PathBuf, mut loaded: Loaded) -> Opened {
+    // Ohne ihre Datei wäre eine eingefrorene Spur stumm, live klingt sie weiter.
+    for track in &mut loaded.document.project.tracks {
+        if track.frozen.as_ref().is_some_and(|f| !f.path.is_file()) {
+            track.frozen = None;
+            loaded.repairs.push(Repair::Frozen(track.id));
+        }
+    }
     let missing = loaded
         .document
         .assets
@@ -377,6 +384,16 @@ impl ProjectStore for FileStore {
                             from: std::mem::replace(&mut asset.path, to.clone()),
                             to,
                         });
+                    }
+                }
+                for frozen in document
+                    .project
+                    .tracks
+                    .iter_mut()
+                    .filter_map(|t| t.frozen.as_mut())
+                {
+                    if let Some(to) = new_path.get(frozen.path.as_path()) {
+                        frozen.path = to.to_path_buf();
                     }
                 }
                 document.project.name = name_of(&file);

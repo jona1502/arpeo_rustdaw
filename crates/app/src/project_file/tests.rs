@@ -797,3 +797,24 @@ fn the_source_tempo_survives_the_round_trip_and_defaults_to_none() {
     assert_eq!(loaded.repairs, []);
     assert_eq!(loaded.document, doc);
 }
+
+/// Eine eingefrorene Spur gilt nur, solange der Hash über ihren Inhalt stimmt. Er darf sich
+/// durch Schreiben und Lesen nicht ändern, sonst taute sie bei jedem Öffnen auf.
+#[cfg(feature = "gui")]
+#[test]
+fn the_hash_of_a_frozen_track_survives_the_round_trip() {
+    for seed in 1..60 {
+        let doc = random_document(seed);
+        let text = encode(&doc, &root()).expect("encode");
+        let first = decode(text.as_bytes(), &root()).expect("decode").document;
+        let again = encode(&first, &root()).expect("encode");
+        let second = decode(again.as_bytes(), &root()).expect("decode").document;
+        for t in &first.project.tracks {
+            assert_eq!(
+                rustdaw_ui::song::freeze::track_hash(&first.project, t.id),
+                rustdaw_ui::song::freeze::track_hash(&second.project, t.id),
+                "Lauf {seed}"
+            );
+        }
+    }
+}

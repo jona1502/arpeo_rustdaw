@@ -19,10 +19,12 @@ Große Sessions brauchen Rechenzeit für Inserts und Instrumente. Einfrieren ren
 
 Nachtrag: `Track::frozen` gibt es jetzt im Modell (ADR 0056), die Oberfläche hält den Stand aber noch in `FrozenTracks`.
 
+Nachtrag 24.12.2026: Der Stand steht in der Projektdatei. Beim Speichern trägt die Oberfläche die gültigen Einträge aus `FrozenTracks` in `Track::frozen` ein, beim Öffnen nimmt sie sie wieder heraus. Eine eingefrorene Spur bleibt damit nach dem Öffnen eingefroren, ihre Plugins starten nicht. Fehlt die gerenderte Datei, taut die Spur auf und das Öffnen meldet es. Veraltete Einträge werden nicht gespeichert, es gibt nach dem Öffnen kein Undo, das sie wieder gültig machte.
+
 ## Folgen
 
 * Kein Eingriff in `model`, `protocol`, Engine, Plan Bauer und Audio Thread. Die Plan Substitution ist ein reiner Tausch im Song Stand und deshalb mit `build_plan` testbar.
-* Eingefroren überlebt keinen Neustart: das Projekt hat keine Datei Fassung, die den Zustand hielte. Die Dateien sammeln sich im Ordner, ein Aufräumen steht aus. Ein Feld im Modell (`Track::frozen`) wäre die saubere Lösung und braucht die Zustimmung beider Personen, daher als Frage offen.
+* Die Dateien sammeln sich im Ordner, ein Aufräumen steht aus. Neustart siehe Nachtrag.
 * Der Mixer zeigt die Marke noch nicht, nur die Spurliste und die Zeitleiste.
 * Die Zeitleiste zeichnet weiter die Wellenform der ursprünglichen Clips unter der Tönung: das Modell hält sie ja noch, nur der Song Stand für die Engine ist getauscht. Verschieben eines Clips taut die Spur auf.
 * Offene Frage: Soll Einfrieren das Songende festhalten (Ausklang abschneiden), damit sich die Songlänge nicht ändert?

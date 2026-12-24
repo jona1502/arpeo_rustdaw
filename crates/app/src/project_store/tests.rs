@@ -353,3 +353,43 @@ fn a_missing_file_of_the_session_is_reported_as_moved() {
 }
 
 mod autosave;
+
+/// Eine eingefrorene Spur zieht mit ihrer Datei um. Ohne Datei taut sie beim Öffnen auf, statt
+/// zu schweigen.
+#[test]
+fn a_frozen_track_keeps_its_file_or_thaws() {
+    let t = Tmp::new("frozen");
+    let (store, _, take) = session(&t);
+    let render = take.with_file_name("spur-0-1.wav");
+    fs::write(&render, b"render").unwrap();
+    let file = t.path("Song/Song.rustdaw");
+    let mut request = request(&file, None, &[&take]);
+    let mut track = rustdaw_model::Track::new(
+        rustdaw_model::TrackId(0),
+        "Bass",
+        rustdaw_model::Rgb(0, 0, 0),
+        rustdaw_model::TrackKind::Midi,
+    );
+    track.frozen = Some(rustdaw_model::FrozenTrack {
+        path: render.clone(),
+        hash: 1,
+        bpm: 120.0,
+        frames: 10,
+        sample_rate: 48_000,
+    });
+    request.document.project.tracks.push(track);
+    request.files.push(render);
+
+    let saved = store.save(&request).unwrap();
+    let moved = t.path("Song").join(AUDIO_FILES).join("spur-0-1.wav");
+    let path = |d: &ProjectDocument| d.project.tracks[0].frozen.as_ref().map(|f| f.path.clone());
+    assert_eq!(path(&saved.document), Some(moved.clone()));
+    let opened = store.load(&file).unwrap();
+    assert_eq!(path(&opened.document), Some(moved.clone()));
+    assert!(opened.repairs.is_empty());
+
+    fs::remove_file(&moved).unwrap();
+    let opened = store.load(&file).unwrap();
+    assert_eq!(path(&opened.document), None);
+    assert_eq!(opened.repairs.len(), 1, "{:?}", opened.repairs);
+}
