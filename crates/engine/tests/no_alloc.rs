@@ -1032,7 +1032,8 @@ fn render_with_plan_notes_neither_allocates_nor_frees() {
 
 #[test]
 fn live_plan_track_values_neither_allocate_nor_free() {
-    use rustdaw_engine::{PLAN_MIX_TRACKS, PlanTrack, PlanTrackValue};
+    use rustdaw_dsp::synth_table::synth_params;
+    use rustdaw_engine::{PLAN_MIX_TRACKS, PlanInstrument, PlanTrack, PlanTrackValue};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, mut tx) = demo_engine(48_000.0);
     let meters = engine.meters();
@@ -1057,9 +1058,14 @@ fn live_plan_track_values_neither_allocate_nor_free() {
     for i in 0..300u32 {
         // Pegel, Pan, Mute und Solo live auf allen Spuren, auch unbekannten, mit Tausch.
         unmeasured(|| {
-            let track = (i % 5) as usize;
+            let track = (i / 5 % 5) as usize;
             let x = (i % 17) as f32 / 16.0;
-            let value = match i % 4 {
+            let value = match i % 5 {
+                4 => PlanTrackValue::Instrument((i % 3 > 0).then(|| {
+                    // Stetige Werte und Wechsel, die ausblenden.
+                    let wave = (i % 4) as f32;
+                    PlanInstrument::Synth(synth_params(&[wave, 0.0, x, 7.0, 5.0, 0.4, x]))
+                })),
                 0 => PlanTrackValue::Gain(2.0 * x),
                 1 => PlanTrackValue::Pan(2.0 * x - 1.0),
                 2 => PlanTrackValue::Mute(i % 8 == 2),
