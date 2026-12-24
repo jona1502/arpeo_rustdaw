@@ -585,6 +585,7 @@ mod tests {
             "WINEPREFIX",
             "WINELOADER",
             "YABRIDGE_TEMP_DIR",
+            "XAUTHORITY",
             "PATH",
             "LC_ALL",
         ] {
