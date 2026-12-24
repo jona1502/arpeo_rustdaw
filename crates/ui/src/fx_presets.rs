@@ -11,6 +11,7 @@ use crate::fx_params::FxKind;
 use crate::fx_values::{defaults, normalize};
 use crate::history::{Commands, Edit, InsertState};
 use crate::popup::effect_logic::Key;
+use crate::tune_melody::is_source;
 
 mod factory;
 
@@ -185,11 +186,12 @@ pub fn clean_name(input: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Die Werte der Art `kind` nach Reglername.
+/// Die Werte der Art `kind` nach Reglername. Eine Spur des Songs gehört nicht ins Preset.
 pub fn named_values(kind: FxKind, values: &[f32]) -> Vec<(String, f32)> {
     values
         .iter()
         .enumerate()
+        .filter(|(i, _)| !is_source(kind, *i))
         .filter_map(|(i, v)| Some((kind.param_label(i)?, *v)))
         .collect()
 }

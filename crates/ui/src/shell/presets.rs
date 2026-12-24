@@ -13,6 +13,7 @@ use crate::fx_presets::{
 use crate::fx_values::defaults;
 use crate::history::InsertState;
 use crate::popup::preset_panel::{Choice, DEFAULT_NAME, PresetPanel, PresetPanelEvent, Question};
+use crate::tune_melody::keep_source;
 
 /// Was die Shell zu den Presets hält.
 pub(super) struct PresetHost {
@@ -215,7 +216,7 @@ impl Shell {
             return;
         }
         let from = self.effects.values().values(key, kind);
-        let (name, to) = match choice {
+        let (name, mut to) = match choice {
             Choice::Default => (DEFAULT_NAME, defaults(kind)),
             Choice::Factory(i) => {
                 let Some(preset) = factory(kind).get(*i) else {
@@ -225,6 +226,7 @@ impl Shell {
             }
             Choice::Own(preset) => (preset.name.as_str(), values_of(kind, &preset.values)),
         };
+        keep_source(kind, &from, &mut to);
         if from == to {
             return;
         }

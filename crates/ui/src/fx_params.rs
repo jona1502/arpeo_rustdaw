@@ -271,7 +271,7 @@ impl FxKind {
     /// gleichmäßig), nicht das 2x Oversampling der Sättigung (ändert den Rechenweg) und nicht der
     /// Hörmodus des De Essers (Abhörhilfe). Jenseits der Tabelle `false`.
     pub fn automatable(self, index: usize) -> bool {
-        if index >= self.param_count() {
+        if index >= self.param_count() || crate::tune_melody::is_source(self, index) {
             return false;
         }
         !matches!(

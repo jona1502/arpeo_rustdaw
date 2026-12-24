@@ -64,6 +64,7 @@ pub mod theme;
 pub mod timeline;
 pub mod transients;
 pub mod transport;
+pub mod tune_melody;
 pub mod widgets;
 
 use std::rc::Rc;
