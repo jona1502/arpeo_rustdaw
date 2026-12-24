@@ -23,7 +23,7 @@ use lv2_sys::{
 
 /// Gemeldete Latenz in Frames.
 const LATENCY: f32 = 32.0;
-const PORTS: usize = 10;
+const PORTS: usize = 11;
 const DIALOG: Duration = Duration::from_millis(1500);
 
 /// Feste Texte und Tabellen sind unveränderlich, die Zeiger darin gelten für immer.
@@ -147,6 +147,11 @@ unsafe extern "C" fn run_gain(handle: LV2_Handle, frames: u32) {
                     *input.add(i) * gain + *side.add(i)
                 };
             }
+        }
+        // Der weitere Ausgang: links umgekehrt.
+        let (left, extra) = (this.ports[3].cast::<f32>(), this.ports[10].cast::<f32>());
+        for i in 0..frames as usize {
+            *extra.add(i) = -*left.add(i);
         }
         *this.ports[6].cast::<f32>() = LATENCY;
     }

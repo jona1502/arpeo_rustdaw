@@ -88,7 +88,8 @@ const LV2_TTL: &str = r#"
       <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ] ] ,
   [ a lv2:ControlPort , lv2:InputPort ; lv2:index 9 ; lv2:symbol "free" ; lv2:name "Free" ;
     lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ;
-    lv2:designation lv2:freeWheeling ] .
+    lv2:designation lv2:freeWheeling ] ,
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 10 ; lv2:symbol "x" ; lv2:name "X" ] .
 
 <urn:arpeo:test:gain#laut> a pset:Preset ; lv2:appliesTo <urn:arpeo:test:gain> ;
   rdfs:label "Laut" ; lv2:port [ lv2:symbol "gain" ; pset:value 3.0 ] .

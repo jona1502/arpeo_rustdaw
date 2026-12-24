@@ -82,6 +82,24 @@ fn an_effect_processes_and_keeps_its_sidechain_silent() {
 }
 
 #[test]
+fn an_effect_hears_its_sidechain_and_has_another_output() {
+    let (mut control, mut audio) = start_lv2(LV2_GAIN, 64);
+    assert_eq!(
+        (control.caps().sidechain, control.caps().outputs),
+        (true, 1)
+    );
+    control.connect(true, true).unwrap();
+    let (mut l, mut r) = ([9.0; 64], [9.0; 64]);
+    let input: [&[f32]; 2] = [&[0.25; 64], &[0.5; 64]];
+    let key: [&[f32]; 2] = [&[0.5; 64], &[0.25; 64]];
+    let got = audio.process_keyed(input, Some(key), [&mut l, &mut r], SLACK);
+    assert_eq!(got, Processed::Wet);
+    assert_eq!((l, r), ([0.625; 64], [0.875; 64]));
+    assert!(audio.extra(0, &mut l, &mut r));
+    assert_eq!((l, r), ([-0.625; 64], [-0.625; 64]));
+}
+
+#[test]
 fn presets_come_from_every_bundle_and_set_the_controls() {
     let (mut control, mut audio) = start_lv2(LV2_GAIN, 64);
     assert!(control.load_preset(0).is_err(), "noch nicht gelesen");
