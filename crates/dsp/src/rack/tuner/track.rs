@@ -808,6 +808,38 @@ mod tests {
         }
     }
 
+    /// Der gehaltene alte Ton darf nicht neben dem neuen stehen bleiben.
+    #[test]
+    fn a_step_after_a_held_tone_arrives_at_the_new_pitch() {
+        let mut wrong = Vec::new();
+        for from in 45..75 {
+            for step in [-2.0, -1.5, -1.2, -1.0, 1.0, 1.2, 1.5, 2.0] {
+                for slide in [0.0, 0.01, 0.02, 0.03] {
+                    let (mut t, mut turn) = (Tracker::new(SR, SR), 0.0);
+                    for i in 0..19_200 {
+                        let secs = f64::from(i) / f64::from(SR) - 0.2;
+                        let part = if secs < 0.0 {
+                            0.0
+                        } else {
+                            (secs / (slide + 1e-9)).min(1.0)
+                        };
+                        let semis = f64::from(from) + 0.3 + step * part;
+                        turn += TAU * 440.0 * ((semis - 69.0) / 12.0).exp2() / f64::from(SR);
+                        let tone = |k: i32| 0.3 * (turn * f64::from(k)).cos() / f64::from(k);
+                        t.push((1..8).map(tone).sum::<f64>() as f32);
+                    }
+                    let period = t.period().expect("stimmhaft");
+                    let semis = 69.0 + 12.0 * (SR / period / 440.0).log2();
+                    let cents = 100.0 * (semis - from as f32 - 0.3 - step as f32);
+                    if cents.abs() > 10.0 {
+                        wrong.push((from, step, slide, cents.round()));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} von 960: {wrong:?}", wrong.len());
+    }
+
     #[test]
     fn noise_and_silence_have_no_pitch() {
         assert_eq!(track(&vec![0.0; 9_600], SR), None);
