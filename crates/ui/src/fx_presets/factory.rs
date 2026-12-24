@@ -15,7 +15,7 @@ pub struct FactoryPreset {
 }
 
 /// Regler, die zum Song gehören (Tonart, Stimmlage): ein Werkspreset lässt sie stehen.
-const OF_THE_SONG: [&str; 4] = ["Grundton", "Tonleiter", "Feinstimmung", "Stimmlage"];
+pub(super) const OF_THE_SONG: [&str; 4] = ["Grundton", "Tonleiter", "Feinstimmung", "Stimmlage"];
 
 impl FactoryPreset {
     /// Alle Werte der Art `kind` nach dem Laden, wenn vorher `current` galt.
