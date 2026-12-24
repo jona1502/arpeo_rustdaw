@@ -13,6 +13,7 @@ use rustdaw_model::{PluginRef, Slot, Track, TrackKind};
 
 use crate::fx_params::FxKind;
 use crate::plugin_settings::{EntryKind, PluginEntry};
+use crate::song::effect_folders::Folder;
 use crate::song::inserts::EFFECTS;
 
 /// Ein installiertes Plugin in der Auswahl.
@@ -62,6 +63,22 @@ impl Choice {
                 };
                 format!("{who}, {}", entry.format.label())
             }
+        }
+    }
+
+    /// Ordner eines eingebauten Effekts, `None` bei einem Plugin.
+    pub fn folder(&self) -> Option<Folder> {
+        match self {
+            Self::BuiltIn(i) => Some(EFFECTS[*i].folder),
+            Self::Plugin(_) => None,
+        }
+    }
+
+    /// Hersteller eines Plugins, leer, wenn es keinen nennt.
+    pub fn vendor(&self) -> Option<&str> {
+        match self {
+            Self::BuiltIn(_) => None,
+            Self::Plugin(p) => Some(&p.entry.vendor),
         }
     }
 
