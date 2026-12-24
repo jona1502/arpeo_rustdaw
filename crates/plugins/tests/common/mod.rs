@@ -132,3 +132,29 @@ pub fn start_lv2(id: &str, max_frames: u32) -> (PluginControl, PluginAudio) {
     let config = HostConfig::new(lv2_bundle(), id, 48_000.0, max_frames);
     spawn(&host(), &config).unwrap()
 }
+
+pub const VST3_GAIN: &str = "417270656F546573744761696E000001";
+pub const VST3_SYNTH: &str = "417270656F5465737453796E74680001";
+
+/// Das VST3 Bündel der Test Plugins, je Test Programm einmal angelegt.
+pub fn vst3_bundle() -> PathBuf {
+    static BUNDLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let write = || {
+        let library = test_plugins().with_file_name("libtest_vst3.so");
+        let name = format!("vst3 bündel {}", std::process::id());
+        let bundle = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let bundle = bundle.join("Test.vst3");
+        let dir = bundle.join(format!("Contents/{}-linux", std::env::consts::ARCH));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("Test.so");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(library, link).unwrap();
+        bundle
+    };
+    BUNDLE.get_or_init(write).clone()
+}
+
+pub fn start_vst3(id: &str, max_frames: u32) -> (PluginControl, PluginAudio) {
+    let config = HostConfig::new(vst3_bundle(), id, 48_000.0, max_frames);
+    spawn(&host(), &config).unwrap()
+}

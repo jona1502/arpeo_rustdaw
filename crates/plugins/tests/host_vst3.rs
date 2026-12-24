@@ -1,0 +1,196 @@
+//! VST3 über den echten Scanner und Host Prozess, mit den Plugins aus `examples/test_vst3.rs`
+//! (ADR 0059).
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use rustdaw_plugins::client::{
+    HostConfig, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
+};
+use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
+use rustdaw_plugins::{PluginFormat, PluginKind};
+
+const SLACK: Duration = Duration::from_secs(2);
+const GAIN_ID: u32 = 1000;
+const MODE: u32 = 7;
+const METER: u32 = 8;
+const TICKS: u32 = 9;
+const PRESET: u32 = 10;
+
+fn block(audio: &mut PluginAudio, left: f32, right: f32) -> (Vec<f32>, Vec<f32>) {
+    let (mut l, mut r) = (vec![9.0; 64], vec![9.0; 64]);
+    let got = audio.process([&[left; 64], &[right; 64]], [&mut l, &mut r], SLACK);
+    assert_eq!(got, Processed::Wet);
+    (l, r)
+}
+
+fn param(control: &mut PluginControl, id: u32) -> f64 {
+    let params = control.params().unwrap();
+    params.iter().find(|p| p.id == id).unwrap().value
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_scanner_reads_a_bundle() {
+    let scanner = ScanCommand::new(env!("CARGO_BIN_EXE_rustdaw-plugin-scan"));
+    let found = run_scan(&scanner, &vst3_bundle(), DEFAULT_TIMEOUT).unwrap();
+    assert_eq!(found.len(), 2, "ohne die Bedienung");
+    let (gain, synth) = (&found[0], &found[1]);
+    assert_eq!(
+        (gain.id.as_str(), gain.format),
+        (VST3_GAIN, PluginFormat::Vst3)
+    );
+    assert_eq!(
+        (gain.name.as_str(), gain.vendor.as_str()),
+        ("Test Gain", "Arpeo")
+    );
+    assert_eq!(
+        (gain.version.as_str(), gain.kind()),
+        ("1.2.3", PluginKind::AudioEffect)
+    );
+    assert_eq!(
+        (synth.id.as_str(), synth.kind()),
+        (VST3_SYNTH, PluginKind::Instrument)
+    );
+}
+
+#[test]
+fn an_effect_processes_and_describes_its_parameters() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    assert!(control.caps().state && !control.caps().notes);
+    assert_eq!(
+        block(&mut audio, 0.25, -0.5),
+        (vec![0.25; 64], vec![-0.5; 64])
+    );
+
+    let params = control.params().unwrap();
+    let find = |id| params.iter().find(|p| p.id == id).unwrap();
+    let (gain, mode, meter) = (find(GAIN_ID), find(MODE), find(METER));
+    assert_eq!((gain.name.as_str(), gain.text.as_str()), ("Gain", "1.00 x"));
+    assert_eq!((gain.min, gain.max, gain.default), (0.0, 1.0, 0.5));
+    assert!(gain.automatable && !gain.hidden && !gain.stepped);
+    assert_eq!(
+        (mode.max, mode.stepped, mode.text.as_str()),
+        (3.0, true, "Stufe 0")
+    );
+    assert!(meter.hidden && !meter.automatable);
+    assert_eq!(meter.value, 0.5, "vom Prozessor gemeldet");
+
+    control.set_param(GAIN_ID, 1.0).unwrap();
+    wait_for("Regler", || block(&mut audio, 0.25, 0.0).0[63] == 0.5);
+    assert_eq!(param(&mut control, GAIN_ID), 1.0, "auch in der Bedienung");
+    assert!(audio.automate(GAIN_ID, 0.25));
+    assert_eq!(block(&mut audio, 0.5, 0.0).0, vec![0.25; 64]);
+    assert_eq!(param(&mut control, GAIN_ID), 0.25);
+}
+
+#[test]
+fn a_new_latency_restarts_the_plugin_in_place() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    assert_eq!(control.startup_latency(), 0);
+    control.set_param(MODE, 2.0).unwrap();
+    wait_for("Latenz", || control.status().unwrap().latency == 200);
+    assert_eq!(param(&mut control, MODE), 2.0);
+    wait_for("Audio nach dem Neustart", || {
+        block(&mut audio, 1.0, 0.0).0[0] == 1.0
+    });
+}
+
+#[test]
+fn values_a_preset_changes_reach_the_processor() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    control.set_param(PRESET, 1.0).unwrap();
+    wait_for("Preset", || {
+        control.status().unwrap();
+        block(&mut audio, 0.5, 0.0).0[63] == 1.0
+    });
+}
+
+#[test]
+fn the_plugin_follows_the_tempo_and_knows_an_export() {
+    for offline in [false, true] {
+        let mut config = HostConfig::new(vst3_bundle(), VST3_GAIN, 48_000.0, 64);
+        config.offline = offline;
+        let (_control, mut audio) = spawn(&host(), &config).unwrap();
+        assert!(audio.automate(GAIN_ID, 0.0));
+        audio.set_transport(Transport {
+            tempo: 90.0,
+            playing: true,
+            ..Transport::default()
+        });
+        let want = if offline { 1.09 } else { 0.09 };
+        let got = block(&mut audio, 0.0, 0.0).0[0];
+        assert!((got - want).abs() < 1e-6, "{got}");
+    }
+}
+
+#[test]
+fn an_instrument_plays_notes_on_their_frame() {
+    let (control, mut audio) = start_vst3(VST3_SYNTH, 64);
+    assert!(control.caps().notes && !control.caps().gui);
+    let note = |offset, on| Note {
+        offset,
+        key: 60,
+        velocity: 1.0,
+        on,
+    };
+    audio.note(note(16, true));
+    audio.note(note(48, false));
+    let (l, r) = block(&mut audio, 0.0, 0.0);
+    assert_eq!((l[15], l[16], l[47], l[48]), (0.0, 1.0, 1.0, 0.0));
+    assert_eq!(r[16], 0.5, "auf Stereo umgestellt");
+    audio.note(note(0, true));
+    assert_eq!(block(&mut audio, 0.0, 0.0).0[63], 1.0);
+    audio.all_notes_off();
+    assert_eq!(block(&mut audio, 0.0, 0.0).0[63], 0.0);
+}
+
+#[test]
+fn state_travels_to_another_instance() {
+    let (mut control, _audio) = start_vst3(VST3_GAIN, 64);
+    control.set_param(GAIN_ID, 0.125).unwrap();
+    let state = control.save_state().unwrap();
+    let (mut other, mut audio) = start_vst3(VST3_GAIN, 64);
+    other.load_state(&state).unwrap();
+    assert_eq!(param(&mut other, GAIN_ID), 0.125);
+    assert_eq!(block(&mut audio, 1.0, 1.0).0, vec![0.25; 64]);
+    for broken in [&b""[..], b"abc", &[255; 8]] {
+        assert!(other.load_state(broken).is_err(), "{broken:?}");
+    }
+    assert_eq!(param(&mut other, GAIN_ID), 0.125);
+}
+
+/// Braucht einen X Server, wie der Test mit CLAP in `host_instrument.rs`.
+#[test]
+fn the_window_talks_to_the_plugin() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    if std::env::var_os("DISPLAY").is_none() {
+        assert!(!control.caps().gui);
+        assert!(control.open_gui("x").is_err());
+        return;
+    }
+    assert!(control.caps().gui);
+    control.open_gui("Test Gain").unwrap();
+    let status = control.status().unwrap();
+    assert!(status.gui_open && status.changed);
+    wait_for("Wert aus dem Fenster", || {
+        block(&mut audio, 1.0, 1.0).0[63] == 0.5
+    });
+    wait_for("Zeitgeber", || param(&mut control, TICKS) > 0.003);
+    control.close_gui().unwrap();
+    assert!(!control.status().unwrap().gui_open);
+    let ticks = param(&mut control, TICKS);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(param(&mut control, TICKS), ticks);
+    control.open_gui("noch einmal").unwrap();
+    control.close_gui().unwrap();
+}
