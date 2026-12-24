@@ -8,8 +8,8 @@ arch=('x86_64')
 url='https://github.com/jona1502/arpeo_rustdaw'
 license=('LicenseRef-custom')
 depends=('alsa-lib' 'dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc' 'libxcb' 'libxkbcommon'
-         'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
-makedepends=('pkgconf' 'rustup')
+         'libxkbcommon-x11' 'lilv' 'vulkan-icd-loader' 'wayland')
+makedepends=('lv2' 'pkgconf' 'rustup')
 optdepends=('pipewire-alsa: Ton über PipeWire'
             'realtime-privileges: Echtzeit Priorität ohne rtkit'
             'rtkit: Echtzeit Priorität für den Ton'

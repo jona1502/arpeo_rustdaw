@@ -27,7 +27,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Install system packages
-        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus
+        run: pacman -Syu --noconfirm --needed base-devel git rustup alsa-lib lilv lv2 pkgconf libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader fontconfig freetype2 dbus
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show
