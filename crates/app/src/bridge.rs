@@ -20,7 +20,7 @@ use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
     LatencyReader, LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl,
-    MonitorInput, Motion, PositionReader, SongPosition, demo_engine,
+    MonitorInput, Motion, PositionReader, ReductionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -689,6 +689,8 @@ pub struct EngineHandle {
     capture_tap: Option<MasterTap>,
     /// Abgriff für die Spektrum Anzeige des EQ Fensters (ADR 0050).
     analysis: Option<AnalysisTap>,
+    /// Absenkung je Insert Platz (ADR 0067).
+    reductions: ReductionReader,
     sample_rate: u32,
     /// Latenz der Engine (Begrenzer und Latenzausgleich), ändert sich mit den Inserts.
     latency: LatencyReader,
@@ -740,6 +742,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
     let live = engine.take_live_notes();
     let capture_tap = engine.take_capture_tap();
     let analysis = engine.take_analysis_tap();
+    let reductions = engine.reductions();
     (
         engine,
         EngineHandle {
@@ -753,6 +756,7 @@ pub fn new_engine(sample_rate: f32) -> (Engine, EngineHandle) {
             tap,
             capture_tap,
             analysis,
+            reductions,
             // `as` sättigt, eine Rate ist nie negativ oder größer als `u32`.
             sample_rate: sample_rate.round() as u32,
         },
@@ -823,6 +827,8 @@ pub struct BridgeCore {
     capture_tap: Option<MasterTap>,
     /// Spektrum des Platzes, den ein EQ Fenster anzeigt (ADR 0050).
     spectrum: Option<SpectrumPort>,
+    /// Absenkung je Insert Platz der aktuellen Engine (ADR 0067).
+    reductions: ReductionReader,
     /// Der gewünschte Platz: Spur (`None` ist der Master) und Platz. Die Kette der Spur kann
     /// sich mit jedem Plan ändern, deshalb wird sie bei jedem Abruf neu aufgelöst.
     analyzer: Option<(Option<TrackId>, usize)>,
@@ -913,6 +919,7 @@ impl BridgeCore {
             capture_worker: None,
             capture_tap: engine.take_capture_tap(),
             spectrum: engine.take_analysis_tap().map(SpectrumPort::new),
+            reductions: engine.reductions(),
             analyzer: None,
             audio_log_minutes: 0,
             master_take_active: false,
@@ -988,6 +995,7 @@ impl BridgeCore {
         // Das Spektrum gehört zur Engine, der gewünschte Platz bleibt und wird beim nächsten
         // Abruf wieder angefordert.
         self.spectrum = handle.analysis.map(SpectrumPort::new);
+        self.reductions = handle.reductions;
         self.last_position = None;
         self.monotonic.reset();
         self.resume = None;
@@ -1473,16 +1481,23 @@ impl BridgeCore {
         self.apply_analyzer();
     }
 
+    /// Die Kette der Spur (`None` ist der Master) in der Engine, `None` ohne Kette.
+    fn insert_target(&self, track: Option<TrackId>) -> Option<InsertTarget> {
+        match track {
+            None => Some(InsertTarget::Master),
+            Some(track) => {
+                let chain = self.plans.as_ref()?.insert_chain(track)?;
+                Some(InsertTarget::Plan(chain))
+            }
+        }
+    }
+
     /// Fordert bei der Engine an, was gewünscht ist: eine Spur ohne Kette gibt es nicht, dann
     /// bleibt der Abgriff aus.
     fn apply_analyzer(&mut self) {
-        let request = self.analyzer.and_then(|(track, slot)| match track {
-            None => Some((InsertTarget::Master, slot)),
-            Some(track) => {
-                let chain = self.plans.as_ref()?.insert_chain(track)?;
-                Some((InsertTarget::Plan(chain), slot))
-            }
-        });
+        let request = self
+            .analyzer
+            .and_then(|(track, slot)| Some((self.insert_target(track)?, slot)));
         if let Some(port) = &mut self.spectrum {
             port.set_request(request);
         }
@@ -1496,9 +1511,11 @@ impl BridgeCore {
         self.spectrum.as_mut()?.poll()
     }
 
-    /// Absenkung des Effekts im Platz `slot` der Spur (`None` ist der Master) in dB (ADR 0067).
-    pub fn insert_reduction(&self, _track: Option<TrackId>, _slot: usize) -> f32 {
-        0.0
+    /// Absenkung des Effekts im Platz `slot` der Spur (`None` ist der Master) in dB, 0 ohne
+    /// Kette, im Bypass und bei gestoppter Wiedergabe (ADR 0067).
+    pub fn insert_reduction(&self, track: Option<TrackId>, slot: usize) -> f32 {
+        self.insert_target(track)
+            .map_or(0.0, |target| self.reductions.read(target, slot))
     }
 
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
@@ -2086,6 +2103,18 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             pre_db: s.pre_db,
             post_db: s.post_db,
         })
+    }
+
+    fn insert_reduction(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> f32 {
+        use rustdaw_ui::popup::effect_logic::InsertOwner;
+        let track = match owner {
+            InsertOwner::Track(id) => Some(id),
+            InsertOwner::Master => None,
+        };
+        self.core.borrow().insert_reduction(track, slot)
     }
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
