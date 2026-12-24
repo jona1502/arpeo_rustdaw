@@ -63,6 +63,20 @@ pub trait ExternalFx: Send {
     /// Verarbeitet ein Stueck. Faellt die Instanz aus, bleibt das Signal, wie es ist (bei Latenz
     /// ebenso lang verzoegert), nie Stille oder Reste.
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
+    /// Wie [`ExternalFx::process`], dazu das Signal fuer den Sidechain Eingang, so lang wie das
+    /// Stueck. `None` ohne Quelle, der Eingang ist dann still. Wer keinen hat, uebergeht ihn.
+    fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _key: Option<(&[f32], &[f32])>,
+    ) {
+        self.process(left, right);
+    }
+    /// Schreibt den weiteren Ausgang `output` (ab 0, der Haupt Ausgang zaehlt nicht) des letzten
+    /// Stuecks nach `left` und `right`. Gibt es ihn nicht oder fiel das Stueck aus, bleibt alles,
+    /// wie es ist (still).
+    fn tap(&mut self, _output: usize, _left: &mut [f32], _right: &mut [f32]) {}
     /// Eine Note fuer das naechste Stueck. Kommt in der Reihenfolge der Zeit.
     fn note(&mut self, note: ExternalNote);
     /// Ein Regler der Tastatur. Wer keine kennt, uebergeht ihn.
@@ -135,8 +149,17 @@ impl ExternalInsert {
         self.held != 0
     }
 
-    pub(crate) fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.fx.process(left, right);
+    pub(crate) fn process(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+    ) {
+        self.fx.process_keyed(left, right, key);
+    }
+
+    pub(crate) fn tap(&mut self, output: usize, left: &mut [f32], right: &mut [f32]) {
+        self.fx.tap(output, left, right);
     }
 
     pub(crate) fn note(&mut self, note: ExternalNote) {

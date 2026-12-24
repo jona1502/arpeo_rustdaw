@@ -104,7 +104,8 @@
 //!
 //! `External` (Plugins, siehe `external`) hat hier keine Parameter, sie gehen an ihren Prozess.
 //!
-//! Sidechain: Ein Kompressor oder Gate Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
+//! Sidechain in Plan Ketten: siehe `plan::PlanKey`. In den anderen Ketten: ein Kompressor, Gate oder
+//! Plugin Platz kann eine Schluesselquelle haben (`set_sidechain`, Befehl
 //! `SetInsertSidechain`). Der Schluessel ist das Signal der Quellspur nach dem Sampler und vor
 //! allen Inserts, vor Gain, Pan und Mute (Pre Fader), aus dem aktuellen Block. Weil er vor jedem
 //! Insert abgegriffen wird, haengt er nie von einer Insert Kette ab: es gibt keine Kreise, auch
@@ -134,6 +135,8 @@ use crate::analysis::Probe;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use std::ops::Range;
+
 use rustdaw_dsp::bitcrusher::Bitcrusher;
 use rustdaw_dsp::chorus::Chorus;
 use rustdaw_dsp::compressor::{Compressor, DetectorMode};
@@ -611,7 +614,7 @@ impl InsertFx {
             Self::Gate(fx) => fx.process(left, right),
             Self::DeEsser(fx) => fx.process(left, right),
             Self::Denoise(fx, _) => fx.process(left, right),
-            Self::External(fx) => fx.process(left, right),
+            Self::External(fx) => fx.process(left, right, None),
         }
     }
 }
@@ -730,6 +733,12 @@ impl InsertChain {
         self.slots.iter().map(InsertSlot::latency).sum()
     }
 
+    /// Latenz der Plaetze bis einschliesslich `slot`.
+    pub(crate) fn latency_through(&self, slot: usize) -> usize {
+        let slots = self.slots.iter().take(slot.saturating_add(1));
+        slots.map(InsertSlot::latency).sum()
+    }
+
     /// Merkt, dass die Kette zur laufenden Wiedergabe gehoert, auch wenn sie gerade nichts
     /// verarbeitet (leer oder ganz umgangen). Danach blendet der Bypass ueber statt zu schalten,
     /// sonst knackte das Zurueckschalten eines Effekts, der von Anfang an umgangen war.
@@ -829,14 +838,14 @@ impl InsertChain {
         old
     }
 
-    /// Setzt die Schluesselquelle eines Kompressor oder Gate Platzes. `None` loest sie und gilt fuer jeden
-    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor oder Gate an. Ob die Spur existiert,
+    /// Setzt die Schluesselquelle eines Kompressor, Gate oder Plugin Platzes. `None` loest sie und gilt fuer jeden
+    /// bekannten Platz, eine Quelle nimmt nur ein Platz mit Kompressor, Gate oder Plugin an. Ob die Spur existiert,
     /// prueft der Aufrufer. Liefert `true`, wenn der Wert gilt.
     pub fn set_sidechain(&mut self, slot: usize, source: Option<usize>) -> bool {
         if source.is_some()
             && !matches!(
                 self.kind(slot),
-                Some(InsertKind::Compressor | InsertKind::Gate)
+                Some(InsertKind::Compressor | InsertKind::Gate | InsertKind::External(_))
             )
         {
             return false;
@@ -992,6 +1001,16 @@ impl InsertChain {
         key_l: &[Vec<f32>],
         key_r: &[Vec<f32>],
     ) {
+        self.process_wired(left, right, &mut TrackKeys { key_l, key_r });
+    }
+
+    /// Wie `process`, Schluessel und weitere Ausgaenge der Plaetze laufen ueber `cables`.
+    pub(crate) fn process_wired(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        cables: &mut impl Cables,
+    ) {
         let n = left.len().min(right.len());
         let (Some(left), Some(right)) = (left.get_mut(..n), right.get_mut(..n)) else {
             return;
@@ -1043,16 +1062,19 @@ impl InsertChain {
                 }
                 // Fertig im Bypass steht der Effekt still.
                 if !s.bypass || !s.wet.is_settled() {
-                    run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
+                    run_fx(fx, (index, s.sidechain), l, r, cables, done);
                 }
-                for (((l, r), (&dl, &dr)), (&wl, &wr)) in l
+                let mut gains = [0.0f32; FADE_BLOCK];
+                for ((((l, r), (&dl, &dr)), (&wl, &wr)), gain) in l
                     .iter_mut()
                     .zip(r.iter_mut())
                     .zip(dl.iter().zip(dr.iter()))
                     .zip(wl.iter().zip(wr.iter()))
+                    .zip(gains.iter_mut())
                 {
                     let g = s.wet.tick();
                     let h = s.intro.tick();
+                    *gain = g * h;
                     *l = crossfade(dl, crossfade(wl, *l, g), h);
                     *r = crossfade(dr, crossfade(wr, *r, g), h);
                     if s.wet_wait > 0 {
@@ -1068,6 +1090,7 @@ impl InsertChain {
                         }
                     }
                 }
+                cables.fade_taps(index, done..end, &gains);
                 done = end;
             }
             // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
@@ -1082,14 +1105,20 @@ impl InsertChain {
                 };
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
-                run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
-                for ((l, r), (&dl, &dr)) in
-                    l.iter_mut().zip(r.iter_mut()).zip(dl.iter().zip(dr.iter()))
+                run_fx(fx, (index, s.sidechain), l, r, cables, done);
+                let mut gains = [0.0f32; FADE_BLOCK];
+                for (((l, r), (&dl, &dr)), gain) in l
+                    .iter_mut()
+                    .zip(r.iter_mut())
+                    .zip(dl.iter().zip(dr.iter()))
+                    .zip(gains.iter_mut())
                 {
                     let g = s.wet.tick();
+                    *gain = g;
                     *l = crossfade(dl, *l, g);
                     *r = crossfade(dr, *r, g);
                 }
+                cables.fade_taps(index, done..end, &gains);
                 done = end;
             }
             // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
@@ -1097,7 +1126,7 @@ impl InsertChain {
                 && !s.bypass
                 && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
             {
-                run_fx(fx, s.sidechain, l, r, key_l, key_r, done);
+                run_fx(fx, (index, s.sidechain), l, r, cables, done);
             }
             if let Some(p) = probed {
                 p.write_post(left, right);
@@ -1107,28 +1136,63 @@ impl InsertChain {
     }
 }
 
+/// Was ein Platz ausser dem Signal seiner Spur bekommt und abgibt. `range` sind die Frames des
+/// Stuecks im laufenden Block.
+pub(crate) trait Cables {
+    /// Schluessel fuer den Platz, `sidechain` ist dessen eigene Quelle ([`InsertChain::sidechain`]).
+    fn key(
+        &self,
+        slot: usize,
+        sidechain: Option<usize>,
+        range: Range<usize>,
+    ) -> Option<(&[f32], &[f32])>;
+    /// Nimmt die weiteren Ausgaenge der Instanz im Platz ab, direkt nach ihrem Stueck.
+    fn take_taps(&mut self, _slot: usize, _range: Range<usize>, _fx: &mut ExternalInsert) {}
+    /// Blendet sie danach mit `gains` wie den Haupt Ausgang des Platzes, ein Wert je Frame.
+    fn fade_taps(&mut self, _slot: usize, _range: Range<usize>, _gains: &[f32]) {}
+}
+
+/// Schluessel aus den Kanaelen der Spuren des Testmusters.
+struct TrackKeys<'a> {
+    key_l: &'a [Vec<f32>],
+    key_r: &'a [Vec<f32>],
+}
+
+impl Cables for TrackKeys<'_> {
+    fn key(
+        &self,
+        _slot: usize,
+        sidechain: Option<usize>,
+        range: Range<usize>,
+    ) -> Option<(&[f32], &[f32])> {
+        let source = sidechain?;
+        Some((
+            self.key_l.get(source)?.get(range.clone())?,
+            self.key_r.get(source)?.get(range)?,
+        ))
+    }
+}
+
 /// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
 /// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
-/// hoert er auf sich selbst.
+/// hoert er auf sich selbst. Ein Plugin bekommt den Schluessel an seinen Sidechain Eingang.
 fn run_fx(
     fx: &mut InsertFx,
-    sidechain: Option<usize>,
+    (slot, sidechain): (usize, Option<usize>),
     left: &mut [f32],
     right: &mut [f32],
-    key_l: &[Vec<f32>],
-    key_r: &[Vec<f32>],
+    cables: &mut impl Cables,
     offset: usize,
 ) {
     let range = offset..offset + left.len().min(right.len());
-    let key = sidechain.and_then(|src| {
-        Some((
-            key_l.get(src).and_then(|k| k.get(range.clone()))?,
-            key_r.get(src).and_then(|k| k.get(range.clone()))?,
-        ))
-    });
+    let key = cables.key(slot, sidechain, range.clone());
     match (&mut *fx, key) {
         (InsertFx::Compressor(c), Some((kl, kr))) => c.process_sidechain(left, right, kl, kr),
         (InsertFx::Gate(g), Some((kl, kr))) => g.process_sidechain(left, right, kl, kr),
+        (InsertFx::External(x), key) => {
+            x.process(left, right, key);
+            cables.take_taps(slot, range, x);
+        }
         _ => fx.process(left, right),
     }
 }

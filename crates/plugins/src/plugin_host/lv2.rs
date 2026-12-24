@@ -243,6 +243,29 @@ fn designated(plugin: &livi::Plugin, world: &World, name: &str) -> Option<usize>
     Some(port.index())
 }
 
+/// Ob ein Audio Eingang für den Sidechain ist. Das sagt eine Eigenschaft, seine Gruppe (LSP) oder
+/// nur der Name (Calf).
+fn is_side(world: &World, plugin: &livi::lilv::plugin::Plugin, index: usize) -> bool {
+    if has_property(world, plugin, index, "isSideChain") {
+        return true;
+    }
+    let Some(port) = plugin.port_by_index(index) else {
+        return false;
+    };
+    let uri = |name: &str| world.raw().new_uri(&format!("{PORT_GROUPS}{name}"));
+    let group = port.get(&uri("group"));
+    let of_other =
+        group.is_some_and(|g| world.raw().ask(Some(&g), Some(&uri("sideChainOf")), None));
+    let name = port.name().and_then(|n| n.as_str().map(str::to_lowercase));
+    let named = |n: String| {
+        ["sidechain", "side-chain", "side chain"]
+            .iter()
+            .any(|s| n.contains(s))
+    };
+    of_other || name.is_some_and(named)
+}
+
+const PORT_GROUPS: &str = "http://lv2plug.in/ns/ext/port-groups#";
 const CORE: &str = "http://lv2plug.in/ns/lv2core#";
 
 fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
@@ -268,11 +291,17 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
             time: supports(world, raw, index, TIME_POSITION),
         }
     };
-    // Sidechain Eingänge bleiben still, sie bekommen einen eigenen Anschluss.
+    // Sidechain Eingänge bekommen einen eigenen Anschluss.
     let mut inputs = Vec::new();
     let mut channels = [0usize; 2];
-    for index in of(PortType::AudioInput) {
-        let port = usize::from(has_property(world, raw, index, "isSideChain"));
+    let audio = of(PortType::AudioInput);
+    let mut side: Vec<bool> = audio.iter().map(|&i| is_side(world, raw, i)).collect();
+    // Ein Haupt Eingang muss bleiben, etwa bei einem Plugin, das nur den Sidechain bearbeitet.
+    if side.iter().all(|s| *s) {
+        side.fill(false);
+    }
+    for side in side {
+        let port = usize::from(side);
         inputs.push((port, channels[port]));
         channels[port] += 1;
     }
@@ -287,7 +316,11 @@ fn read_layout(world: &World, plugin: &livi::Plugin) -> Result<Layout, Reply> {
     Ok(Layout {
         ports: Ports {
             inputs: vec![port(channels[0], true), port(channels[1], false)],
-            outputs: vec![port(outputs, true)],
+            // LV2 kennt keine Anschlüsse aus mehreren Kanälen: je zwei Ausgänge sind einer.
+            outputs: (0..outputs)
+                .step_by(2)
+                .map(|i| port((outputs - i).min(2), i == 0))
+                .collect(),
         },
         inputs,
         atom_inputs: of(PortType::AtomSequenceInput)
@@ -445,6 +478,8 @@ impl Instance for Lv2 {
             gui: HostWindow::available() && Ui::find(&self.world, &self.plugin).is_some(),
             notes: self.layout.atom_inputs.iter().any(|p| p.midi),
             state: true,
+            sidechain: self.layout.ports.side().is_some(),
+            outputs: self.layout.ports.extra().count() as u8,
         }
     }
 
@@ -825,6 +860,27 @@ impl Lv2Processor {
     }
 }
 
+/// Reicht `buffers` durch und weiß, wie viele noch kommen. livi verlangt das.
+struct Counted<I> {
+    buffers: I,
+    left: usize,
+}
+
+impl<I: Iterator> Iterator for Counted<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        self.left = self.left.saturating_sub(1);
+        self.buffers.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<I: Iterator> ExactSizeIterator for Counted<I> {}
+
 impl Processor for Lv2Processor {
     fn begin(&mut self) -> bool {
         true
@@ -907,11 +963,9 @@ impl Processor for Lv2Processor {
             let buffer = inputs.get(port).and_then(|p| p.get(channel));
             buffer.and_then(|b| b.get(..frames)).unwrap_or(&[])
         });
-        let output = outputs
-            .first_mut()
-            .map_or(&mut [][..], |p| p.as_mut_slice())
-            .iter_mut()
-            .map(|b| &mut b[..frames]);
+        let left = outputs.iter().map(Vec::len).sum();
+        let buffers = outputs.iter_mut().flatten().map(|b| &mut b[..frames]);
+        let output = Counted { buffers, left };
         let connections = EmptyPortConnections::new()
             .with_audio_inputs(input)
             .with_audio_outputs(output)

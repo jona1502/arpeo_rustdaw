@@ -88,7 +88,8 @@ const LV2_TTL: &str = r#"
       <http://www.w3.org/1999/02/22-rdf-syntax-ns#value> 0 ] ] ,
   [ a lv2:ControlPort , lv2:InputPort ; lv2:index 9 ; lv2:symbol "free" ; lv2:name "Free" ;
     lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ; lv2:portProperty lv2:toggled ;
-    lv2:designation lv2:freeWheeling ] .
+    lv2:designation lv2:freeWheeling ] ,
+  [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 10 ; lv2:symbol "x" ; lv2:name "X" ] .
 
 <urn:arpeo:test:gain#laut> a pset:Preset ; lv2:appliesTo <urn:arpeo:test:gain> ;
   rdfs:label "Laut" ; lv2:port [ lv2:symbol "gain" ; pset:value 3.0 ] .
@@ -143,6 +144,29 @@ const LV2_PRESETS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Dazu der Effekt noch zweimal, der Sidechain einmal nur an seiner Gruppe und einmal nur an seinem
+/// Namen zu erkennen.
+fn lv2_ttl() -> String {
+    let start = LV2_TTL.find("<urn:arpeo:test:gain> a").unwrap();
+    let end = start + LV2_TTL[start..].find(" ] .\n").unwrap() + 5;
+    let mark = "lv2:portProperty lv2:isSideChain";
+    let copy = |name: &str, port: &str| {
+        LV2_TTL[start..end]
+            .replace(
+                "<urn:arpeo:test:gain>",
+                &format!("<urn:arpeo:test:gain-{name}>"),
+            )
+            .replace(mark, port)
+    };
+    let group = copy("group", "pg:group <urn:arpeo:test:side>");
+    let name = copy("name", "lv2:portProperty lv2:connectionOptional")
+        .replace("\"Side\"", "\"Side-Chain 1\"");
+    format!(
+        "@prefix pg: <http://lv2plug.in/ns/ext/port-groups#> .\n{LV2_TTL}{group}{name}\
+         <urn:arpeo:test:side> a pg:InputGroup ; pg:sideChainOf <urn:arpeo:test:main> .\n"
+    )
+}
+
 pub const LV2_GAIN: &str = "urn:arpeo:test:gain";
 pub const LV2_SYNTH: &str = "urn:arpeo:test:synth";
 
@@ -160,7 +184,7 @@ pub fn lv2_bundle() -> PathBuf {
         }
         let dir = dir.join("test.lv2");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("manifest.ttl"), LV2_TTL).unwrap();
+        std::fs::write(dir.join("manifest.ttl"), lv2_ttl()).unwrap();
         let link = dir.join("test.so");
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(library, link).unwrap();

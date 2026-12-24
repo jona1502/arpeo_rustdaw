@@ -2,7 +2,9 @@
 //! Bündel.
 //!
 //! * `Test Gain`: Effekt mit Sidechain, Prozessor und Bedienung getrennt. Ausgang = Eingang mal
-//!   zweimal [`GAIN`] plus Sidechain. Mit Gain 0 steht im Ausgang stattdessen ein Tausendstel des
+//!   zweimal [`GAIN`] plus Sidechain, wenn dessen Anschluss an ist. Ein weiterer Ausgang in Mono
+//!   gibt, wenn er an ist, die linke Seite halb so laut aus. In der höchsten Stufe von [`MODE`]
+//!   lässt es sich damit nicht aktivieren. Mit Gain 0 steht im Ausgang stattdessen ein Tausendstel des
 //!   Tempos, beim Rechnen für einen Export plus 1. [`MODE`] hat vier Stufen, jede steht für 100
 //!   Frames Latenz. [`METER`] meldet der Prozessor. Die Bedienung stellt beim Öffnen des Fensters
 //!   den Gain auf 0.25 und zählt in [`TICKS`], wie oft ihr Zeitgeber kommt. [`PRESET`] stellt dort
@@ -90,6 +92,8 @@ struct Gain {
     latency: AtomicU32,
     offline: AtomicBool,
     active: AtomicBool,
+    /// Ob Sidechain und weiterer Ausgang an sind.
+    extras: [AtomicBool; 2],
 }
 
 impl Class for Gain {
@@ -148,8 +152,7 @@ impl IComponentTrait for Gain {
     }
     unsafe fn getBusCount(&self, media: MediaType, dir: BusDirection) -> i32 {
         match (media, dir) {
-            (AUDIO, INPUT) => 2,
-            (AUDIO, _) => 1,
+            (AUDIO, _) => 2,
             _ => 0,
         }
     }
@@ -158,8 +161,9 @@ impl IComponentTrait for Gain {
         let bus = unsafe { &mut *bus };
         // Der Sidechain steht absichtlich vor dem Haupt Anschluss.
         let side = dir == INPUT && index == 0;
-        bus.channelCount = if side { 1 } else { 2 };
-        bus.busType = if side {
+        let extra = dir != INPUT && index == 1;
+        bus.channelCount = if side || extra { 1 } else { 2 };
+        bus.busType = if side || extra {
             BusTypes_::kAux
         } else {
             BusTypes_::kMain
@@ -169,10 +173,21 @@ impl IComponentTrait for Gain {
     unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
         kNotImplemented
     }
-    unsafe fn activateBus(&self, _: i32, _: i32, _: i32, _: TBool) -> tresult {
+    unsafe fn activateBus(&self, _: i32, dir: i32, index: i32, on: TBool) -> tresult {
+        if self.active.load(Ordering::Relaxed) {
+            return kResultFalse;
+        }
+        match (dir, index) {
+            (INPUT, 0) => self.extras[0].store(on != 0, Ordering::Relaxed),
+            (INPUT, _) | (_, 0) => {}
+            _ => self.extras[1].store(on != 0, Ordering::Relaxed),
+        }
         kResultOk
     }
     unsafe fn setActive(&self, on: TBool) -> tresult {
+        if on != 0 && self.extras[1].load(Ordering::Relaxed) && load(&self.mode) == 1.0 {
+            return kResultFalse;
+        }
         self.active.store(on != 0, Ordering::Relaxed);
         let latency = (load(&self.mode) * 3.0).round() as u32 * 100;
         self.latency.store(latency, Ordering::Relaxed);
@@ -240,7 +255,10 @@ impl IAudioProcessorTrait for Gain {
             let gain = load(&self.gain) as f32 * 2.0;
             let inputs = std::slice::from_raw_parts(data.inputs, data.numInputs as usize);
             let side = *inputs[0].__field0.channelBuffers32;
-            let output = (*data.outputs).__field0.channelBuffers32;
+            let outputs = std::slice::from_raw_parts(data.outputs, data.numOutputs as usize);
+            let output = outputs[0].__field0.channelBuffers32;
+            let [side_on, extra_on] = [0, 1].map(|i| self.extras[i].load(Ordering::Relaxed));
+            let side_gain = f32::from(u8::from(side_on));
             let context = &*data.processContext;
             let offline = f32::from(u8::from(self.offline.load(Ordering::Relaxed)));
             let quiet = context.tempo as f32 / 1000.0 + offline;
@@ -249,9 +267,15 @@ impl IAudioProcessorTrait for Gain {
                 let input = *inputs[1].__field0.channelBuffers32.add(channel);
                 let output = *output.add(channel);
                 for i in 0..data.numSamples as usize {
-                    let value = *input.add(i) * gain + *side.add(i);
+                    let value = *input.add(i) * gain + *side.add(i) * side_gain;
                     peak = peak.max(value.abs());
                     *output.add(i) = if gain == 0.0 { quiet } else { value };
+                }
+            }
+            if extra_on {
+                let extra = *outputs[1].__field0.channelBuffers32;
+                for i in 0..data.numSamples as usize {
+                    *extra.add(i) = *(*output).add(i) * 0.5;
                 }
             }
             if let Some(changes) = ComRef::from_raw(data.outputParameterChanges) {
@@ -870,6 +894,7 @@ impl IPluginFactoryTrait for Factory {
                     latency: AtomicU32::default(),
                     offline: AtomicBool::default(),
                     active: AtomicBool::default(),
+                    extras: Default::default(),
                 })
                 .to_com_ptr::<FUnknown>(),
                 CONTROLLER_CID => ComWrapper::new(Controller::default()).to_com_ptr::<FUnknown>(),

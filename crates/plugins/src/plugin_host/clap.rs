@@ -75,6 +75,8 @@ impl Instance for Loaded {
             gui,
             notes: self.notes.is_some(),
             state: self.state_ext.is_some(),
+            sidechain: self.ports.side().is_some(),
+            outputs: self.ports.extra().count() as u8,
         }
     }
 

@@ -99,7 +99,9 @@ use crate::delay_comp::{Compensation, Feed};
 use crate::delay_removed::Exit;
 use crate::engine::PARAM_RAMP_MS;
 use crate::engine::PLAN_FADE_FRAMES;
+use crate::external::ExternalInsert;
 use crate::external::{ExternalControl, ExternalNote, ExternalTransport};
+use crate::insert::Cables;
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
@@ -107,11 +109,12 @@ use crate::meter::{ChunkStats, MeterWriter};
 use crate::monitor::{MonitorMask, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
-    LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_LANES, Plan, PlanTarget,
-    PlanTrack,
+    LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_CABLES, PLAN_MAX_LANES, Plan,
+    PlanKey, PlanTap, PlanTarget, PlanTrack,
 };
 use crate::playback::pan_gains;
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
+use std::ops::Range;
 
 /// Grundzeit, die eine Fahne ohne Signal im Bus unter [`TAIL_FLOOR`] bleiben muss, bevor ihre
 /// Kette schlaeft. Dazu kommen die Pausen der Plaetze (siehe Moduldoku).
@@ -283,6 +286,8 @@ pub(crate) struct PlanMixer {
     /// Abstand, in dem fremde Plugins ihre Werte erneut bekommen, und was davon uebrig ist.
     resend_frames: usize,
     resend_left: usize,
+    /// Schluessel und Abgriffe des laufenden Stuecks, aus dem Plan.
+    cables: PlanCables,
     /// Verzoegerungen des Latenzausgleichs.
     comp: Compensation,
     /// Stand von `faders`, `send_ramps` und `content` vor dem Umlegen nach einem Planwechsel.
@@ -354,6 +359,7 @@ impl PlanMixer {
             release_frames: (OVERRIDE_RELEASE_MS * ramp_frames_per_ms(sample_rate)).max(1.0),
             resend_frames: (EXTERNAL_RESEND_MS * ramp_frames_per_ms(sample_rate)) as usize,
             resend_left: 0,
+            cables: PlanCables::new(),
             comp: Compensation::new(ramp),
             old_plan: false,
             latency_dirty: true,
@@ -682,13 +688,15 @@ impl PlanMixer {
                 chain.forget_declick();
             }
             let chains = &self.chains;
-            self.comp.recompute(plan, |i| {
-                plan.tracks
-                    .get(i)
-                    .and_then(|t| t.inserts)
-                    .and_then(|c| chains.get(c))
-                    .map_or(0, InsertChain::latency)
-            });
+            let chain = |i: usize| {
+                let track = plan.tracks.get(i);
+                track.and_then(|t| t.inserts).and_then(|c| chains.get(c))
+            };
+            self.comp.recompute(
+                plan,
+                |i| chain(i).map_or(0, InsertChain::latency),
+                |i, slot| chain(i).map_or(0, |c| c.latency_through(slot)),
+            );
             let comp = &self.comp;
             comp.follow(&mut self.faders, &mut self.faders_was, 1);
             comp.follow(&mut self.send_ramps, &mut self.send_ramps_was, MAX_SENDS);
@@ -767,6 +775,13 @@ impl PlanMixer {
             if self.soloed.get(i).copied() == Some(true) {
                 for b in self.sends_of(i).into_iter().flatten().map(|(b, _)| b) {
                     if let Some(up) = self.soloed.get_mut(b) {
+                        *up = true;
+                    }
+                }
+                // Ein weiterer Ausgang auch. Rueckwaerts nicht: Solo auf dem Ziel macht den Haupt
+                // Ausgang des Plugins nicht hoerbar.
+                for tap in plan.taps.iter().filter(|t| valid && t.track == i) {
+                    if let Some(up) = self.soloed.get_mut(tap.target) {
                         *up = true;
                     }
                 }
@@ -878,6 +893,7 @@ impl PlanMixer {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
         }
         self.wire(plan);
+        self.cables.begin(plan);
         for (i, ((fl, fr), &had_content)) in self
             .faders
             .iter_mut()
@@ -1091,6 +1107,9 @@ impl PlanMixer {
     /// dem Fader hoert auch bei Fader 0 (ADR 0046).
     pub(crate) fn is_silent(&self, track: usize) -> bool {
         let track = self.track_of(track);
+        if self.cables.touch(track) {
+            return false;
+        }
         let fader_off = self.faders.get(track).is_none_or(|(l, r)| {
             l.is_settled() && r.is_settled() && l.get() == 0.0 && r.get() == 0.0
         });
@@ -1200,6 +1219,7 @@ impl PlanMixer {
             release_frames: _,
             resend_frames: _,
             resend_left: _,
+            cables,
             comp,
             latency_dirty: _,
             old_plan: _,
@@ -1276,6 +1296,7 @@ impl PlanMixer {
                 );
             }
         }
+        cables.clear_keys(n);
         for &i in order.iter().take(*span) {
             if delays && comp.is_removed(i) {
                 continue;
@@ -1301,7 +1322,7 @@ impl PlanMixer {
                 if n > 0 {
                     ch.prime();
                 }
-                if is_used {
+                if is_used || cables.has_key(i, n) {
                     wake(ch, asleep, quiet, stale);
                 }
                 if !ch.is_idle() && !*asleep {
@@ -1314,6 +1335,10 @@ impl PlanMixer {
                 n,
             };
             if !is_used && chain.is_none() {
+                // Auch was von weiteren Ausgaengen noch in den Leitungen steckt.
+                if delays {
+                    delayed_cables(cables, comp, i, n, false, bus_l, bus_r, used, content);
+                }
                 fl.snap();
                 fr.snap();
                 let Some(ramps) = send_ramps.get_mut(i * MAX_SENDS..(i + 1) * MAX_SENDS) else {
@@ -1379,15 +1404,22 @@ impl PlanMixer {
             }
             // Pre Fader: die Kette sieht den Bus mit allen Eingaengen vor Pegel, Pan, Mute und
             // Solo.
+            let tapped = chain.is_some();
             if let Some((chain, quiet, asleep, stale)) = chain {
                 let (Some(bl), Some(br)) = (bus_l.get_mut(at..at + n), bus_r.get_mut(at..at + n))
                 else {
                     continue; // kann nicht vorkommen, die Busse fassen `NOTE_BLOCK` Frames
                 };
-                chain.process(bl, br);
+                if cables.touch(i) {
+                    cables.clear_taps(i, n);
+                    chain.process_wired(bl, br, &mut TrackCables { cables, track: i });
+                } else {
+                    chain.process(bl, br);
+                }
                 if !is_used {
                     // Ist die Fahne lange genug verklungen, schlaeft die Kette.
-                    let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR);
+                    let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR)
+                        || cables.is_loud(i, n);
                     if loud || chain.holds_notes() {
                         *quiet = 0;
                     } else {
@@ -1402,6 +1434,20 @@ impl PlanMixer {
                             *stale = true;
                             *stale_pending = true;
                         }
+                    }
+                }
+            }
+            cables.store_key(i, bus_l.get(at..at + n), bus_r.get(at..at + n));
+            if delays {
+                delayed_cables(cables, comp, i, n, tapped, bus_l, bus_r, used, content);
+            } else if tapped {
+                for (k, target) in cables.targets(i) {
+                    claim(bus_l, bus_r, used, content, target);
+                    let tap = cables.tap(k, n);
+                    if let (Some((l, r)), Some(dl), Some(dr)) =
+                        (tap, bus_at(bus_l, target, n), bus_at(bus_r, target, n))
+                    {
+                        add_into(l, r, dl, dr);
                     }
                 }
             }
@@ -1511,6 +1557,244 @@ impl PlanMixer {
             *stats = ChunkStats::default();
         }
         self.meter_span = live;
+    }
+}
+
+/// Schluessel und Abgriffe eines Stuecks. Alles ist beim Anlegen reserviert.
+struct PlanCables {
+    keys: [PlanKey; PLAN_MAX_CABLES],
+    key_len: usize,
+    taps: [PlanTap; PLAN_MAX_CABLES],
+    tap_len: usize,
+    /// Signal der Quellen nach ihren Inserts, `NOTE_BLOCK` Frames je Spur.
+    key_l: Box<[f32]>,
+    key_r: Box<[f32]>,
+    /// Die weiteren Ausgaenge der Spur, die gerade rechnet, `NOTE_BLOCK` Frames je Abgriff.
+    tap_l: Box<[f32]>,
+    tap_r: Box<[f32]>,
+}
+
+impl PlanCables {
+    fn new() -> Self {
+        let zeros = |blocks: usize| vec![0.0; blocks * NOTE_BLOCK].into_boxed_slice();
+        Self {
+            keys: [PlanKey {
+                track: 0,
+                slot: 0,
+                source: 0,
+            }; PLAN_MAX_CABLES],
+            key_len: 0,
+            taps: [PlanTap {
+                track: 0,
+                slot: 0,
+                output: 0,
+                target: 0,
+            }; PLAN_MAX_CABLES],
+            tap_len: 0,
+            key_l: zeros(PLAN_MIX_TRACKS),
+            key_r: zeros(PLAN_MIX_TRACKS),
+            tap_l: zeros(PLAN_MAX_CABLES),
+            tap_r: zeros(PLAN_MAX_CABLES),
+        }
+    }
+
+    /// Uebernimmt die Kabel von `plan`. Ohne gueltige Reihenfolge gelten keine, wie bei Ausgaengen.
+    fn begin(&mut self, plan: &Plan) {
+        let valid = plan.mix_order.len() == plan.tracks.len().min(PLAN_MIX_TRACKS);
+        self.key_len = 0;
+        self.tap_len = 0;
+        if !valid {
+            return;
+        }
+        for (to, from) in self.keys.iter_mut().zip(&plan.keys) {
+            *to = *from;
+            self.key_len += 1;
+        }
+        for (to, from) in self.taps.iter_mut().zip(&plan.taps) {
+            *to = *from;
+            self.tap_len += 1;
+        }
+    }
+
+    fn keys(&self) -> &[PlanKey] {
+        self.keys.get(..self.key_len).unwrap_or_default()
+    }
+
+    fn taps(&self) -> &[PlanTap] {
+        self.taps.get(..self.tap_len).unwrap_or_default()
+    }
+
+    fn is_source(&self, track: usize) -> bool {
+        self.keys().iter().any(|k| k.source == track)
+    }
+
+    /// Ob an der Spur ein Kabel haengt. Ihr Signal wird dann auch bei Fader 0 gebraucht.
+    fn touch(&self, track: usize) -> bool {
+        self.is_source(track)
+            || self.keys().iter().any(|k| k.track == track)
+            || self.taps().iter().any(|t| t.track == track)
+    }
+
+    /// Eine Quelle, die im Stueck nicht rechnet, liefert Stille.
+    fn clear_keys(&mut self, n: usize) {
+        for k in self.keys.iter().take(self.key_len) {
+            for buf in [&mut self.key_l, &mut self.key_r] {
+                if let Some(b) = bus_at(buf, k.source, n) {
+                    b.fill(0.0);
+                }
+            }
+        }
+    }
+
+    fn clear_taps(&mut self, track: usize, n: usize) {
+        for (k, tap) in self.taps.iter().enumerate().take(self.tap_len) {
+            if tap.track != track {
+                continue;
+            }
+            for buf in [&mut self.tap_l, &mut self.tap_r] {
+                if let Some(b) = bus_at(buf, k, n) {
+                    b.fill(0.0);
+                }
+            }
+        }
+    }
+
+    /// Ob ein Platz der Spur gerade einen hoerbaren Schluessel bekommt.
+    fn has_key(&self, track: usize, n: usize) -> bool {
+        let mut keys = self.keys().iter().filter(|k| k.track == track);
+        keys.any(|k| is_loud(&self.key_l, k.source, n) || is_loud(&self.key_r, k.source, n))
+    }
+
+    /// Ob die Kette der Spur wegen eines Kabels wach bleiben muss, nach ihrem Stueck.
+    fn is_loud(&self, track: usize, n: usize) -> bool {
+        let tap = |k| is_loud(&self.tap_l, k, n) || is_loud(&self.tap_r, k, n);
+        self.has_key(track, n) || self.targets(track).any(|(k, _)| tap(k))
+    }
+
+    /// Merkt das Signal der Spur, wenn jemand darauf hoert.
+    fn store_key(&mut self, track: usize, left: Option<&[f32]>, right: Option<&[f32]>) {
+        if !self.is_source(track) {
+            return;
+        }
+        for (buf, src) in [(&mut self.key_l, left), (&mut self.key_r, right)] {
+            if let Some(src) = src
+                && let Some(b) = bus_at(buf, track, src.len())
+            {
+                b.copy_from_slice(src);
+            }
+        }
+    }
+
+    /// Nummer und Ziel jedes Abgriffs der Spur.
+    fn targets(&self, track: usize) -> impl Iterator<Item = (usize, usize)> + use<'_> {
+        let taps = self.taps().iter().enumerate();
+        taps.filter(move |(_, t)| t.track == track)
+            .map(|(k, t)| (k, t.target))
+    }
+
+    fn tap(&self, k: usize, n: usize) -> Option<(&[f32], &[f32])> {
+        let at = k * NOTE_BLOCK;
+        Some((self.tap_l.get(at..at + n)?, self.tap_r.get(at..at + n)?))
+    }
+}
+
+/// Die Kabel aus Sicht der Kette einer Spur.
+struct TrackCables<'a> {
+    cables: &'a mut PlanCables,
+    track: usize,
+}
+
+impl Cables for TrackCables<'_> {
+    fn key(
+        &self,
+        slot: usize,
+        _sidechain: Option<usize>,
+        range: Range<usize>,
+    ) -> Option<(&[f32], &[f32])> {
+        let mut keys = self.cables.keys().iter();
+        let key = keys.find(|k| k.track == self.track && k.slot == slot)?;
+        let at = key.source * NOTE_BLOCK;
+        let range = at + range.start..at + range.end;
+        Some((
+            self.cables.key_l.get(range.clone())?,
+            self.cables.key_r.get(range)?,
+        ))
+    }
+
+    fn fade_taps(&mut self, slot: usize, range: Range<usize>, gains: &[f32]) {
+        let PlanCables {
+            taps,
+            tap_len,
+            tap_l,
+            tap_r,
+            ..
+        } = &mut *self.cables;
+        for (k, tap) in taps.iter().enumerate().take(*tap_len) {
+            if tap.track != self.track || tap.slot != slot {
+                continue;
+            }
+            let at = k * NOTE_BLOCK;
+            for buf in [&mut *tap_l, &mut *tap_r] {
+                if let Some(buf) = buf.get_mut(at + range.start..at + range.end) {
+                    for (x, g) in buf.iter_mut().zip(gains) {
+                        *x *= g;
+                    }
+                }
+            }
+        }
+    }
+
+    fn take_taps(&mut self, slot: usize, range: Range<usize>, fx: &mut ExternalInsert) {
+        let PlanCables {
+            taps,
+            tap_len,
+            tap_l,
+            tap_r,
+            ..
+        } = &mut *self.cables;
+        for (k, tap) in taps.iter().enumerate().take(*tap_len) {
+            let at = k * NOTE_BLOCK;
+            let range = at + range.start..at + range.end;
+            if tap.track == self.track
+                && tap.slot == slot
+                && let (Some(l), Some(r)) = (tap_l.get_mut(range.clone()), tap_r.get_mut(range))
+            {
+                fx.tap(tap.output, l, r);
+            }
+        }
+    }
+}
+
+/// Ob der Puffer der Nummer `at` mehr als Stille enthaelt.
+fn is_loud(buf: &[f32], at: usize, n: usize) -> bool {
+    let at = at * NOTE_BLOCK;
+    let part = buf.get(at..at + n);
+    part.is_some_and(|b| b.iter().any(|s| s.abs() > TAIL_FLOOR))
+}
+
+/// Die weiteren Ausgaenge der Spur `i` durch ihre Leitungen auf ihre Ziele. `fresh`, wenn ihre
+/// Kette im Stueck gerechnet hat, sonst klingt nur aus, was noch drin steckt.
+#[allow(clippy::too_many_arguments)]
+fn delayed_cables(
+    cables: &PlanCables,
+    comp: &mut Compensation,
+    i: usize,
+    n: usize,
+    fresh: bool,
+    bus_l: &mut [f32],
+    bus_r: &mut [f32],
+    used: &mut [bool],
+    content: &mut [bool],
+) {
+    for (k, target) in cables.targets(i) {
+        if !fresh && !comp.cable_holds(k) {
+            continue; // sonst hielte der Abgriff sein Ziel fuer immer wach
+        }
+        claim(bus_l, bus_r, used, content, target);
+        if let (Some(dl), Some(dr)) = (bus_at(bus_l, target, n), bus_at(bus_r, target, n)) {
+            let signal = cables.tap(k, n).filter(|_| fresh);
+            comp.run_cable(k, signal, n, |f, l, r| add_frame(dl, dr, f, l, r));
+        }
     }
 }
 

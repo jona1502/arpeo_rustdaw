@@ -33,7 +33,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -52,8 +52,8 @@ use crate::control::{
 use crate::host_callbacks::{Signals, Watches};
 use crate::info::PluginFormat;
 use crate::shm::{
-    NOTE_RING, PARAM_RING, PackedControl, PackedEvent, PackedNote, RESULT_BAD_BLOCK, RESULT_OK,
-    RESULT_PLUGIN_ERROR, SharedBlock, now_ns, unpack_param,
+    EXTRA_OUTPUTS, NOTE_RING, PARAM_RING, PackedControl, PackedEvent, PackedNote, RESULT_BAD_BLOCK,
+    RESULT_OK, RESULT_PLUGIN_ERROR, SharedBlock, now_ns, unpack_param,
 };
 use crate::x11::{HostWindow, WindowEvent};
 
@@ -275,7 +275,7 @@ fn main_loop(
         };
         let ok = match Request::parse(&line) {
             Some(Request::Shutdown) => return true,
-            Some(request) => answer(plugin, request, reader, send, &link.mailbox),
+            Some(request) => answer(plugin, request, reader, send, link),
             None => send(&Reply::Error(format!("unbekannte Anfrage {line:?}"))),
         };
         if !ok {
@@ -366,8 +366,9 @@ fn answer(
     request: Request,
     reader: &mut BufReader<UnixStream>,
     send: &mut impl FnMut(&Reply) -> bool,
-    mailbox: &Mailbox,
+    link: &Link,
 ) -> bool {
+    let mailbox = &*link.mailbox;
     let result = |r: Result<(), String>| r.map_or_else(Reply::Error, |()| Reply::Ok);
     match request {
         Request::Params => {
@@ -427,6 +428,11 @@ fn answer(
             }
             send(&result(loaded))
         }
+        Request::Connect { side, outputs } => {
+            // Ein Neustart verlöre Werte, die noch unterwegs sind.
+            settle_params(plugin.core(), mailbox);
+            send(&result(plugin.connect(side, outputs, link)))
+        }
         Request::Shutdown => true,
     }
 }
@@ -474,6 +480,12 @@ trait Instance {
     /// Lädt das Preset an dieser Stelle von [`Instance::presets`].
     fn load_preset(&mut self, _index: usize) -> Result<(), String> {
         Err("Plugin hat keine Presets".into())
+    }
+
+    /// Schaltet Sidechain und weitere Ausgänge ein oder aus. Nur VST3 kennt das, sonst sind sie
+    /// immer an.
+    fn connect(&mut self, _side: bool, _outputs: bool, _link: &Link) -> Result<(), String> {
+        Ok(())
     }
 
     /// Startet den Audio Thread.
@@ -699,6 +711,22 @@ struct Ports {
     outputs: Vec<Port>,
 }
 
+impl Ports {
+    /// Der Eingang für den Sidechain: der erste neben dem Haupt Eingang.
+    fn side(&self) -> Option<usize> {
+        self.inputs.iter().position(|p| !p.main && p.channels > 0)
+    }
+
+    /// Die Ausgänge neben dem Haupt Ausgang, soweit sie bedient werden.
+    fn extra(&self) -> impl Iterator<Item = usize> + use<'_> {
+        let outputs = self.outputs.iter().enumerate();
+        outputs
+            .filter(|(_, p)| !p.main && p.channels > 0)
+            .map(|(i, _)| i)
+            .take(EXTRA_OUTPUTS as usize)
+    }
+}
+
 /// Puffer mit der Grenze [`MAX_STATE`].
 struct Capped(Vec<u8>);
 
@@ -841,14 +869,24 @@ impl AudioLoop {
         }
     }
 
-    /// Kopiert den Eingang in den Haupt Anschluss, alle anderen bleiben still.
+    /// Kopiert den Eingang in den Haupt Anschluss und den Sidechain in seinen, alle anderen bleiben
+    /// still.
     fn read_input(&self, inputs: &mut PortBuffers, frames: usize) {
-        for (port, info) in inputs.iter_mut().zip(&self.ports.inputs) {
-            if !info.main {
+        let side = self.ports.side();
+        let keyed = self.shm.header().side.load(Ordering::Relaxed) != 0;
+        for (i, (port, info)) in inputs.iter_mut().zip(&self.ports.inputs).enumerate() {
+            let (l, r) = if info.main {
+                (self.shm.input(0), self.shm.input(1))
+            } else if side == Some(i) && keyed {
+                (self.shm.side(0), self.shm.side(1))
+            } else {
+                // Auch wenn ein Plugin in seinen Eingang schreibt.
+                for buf in port.iter_mut() {
+                    buf[..frames].fill(0.0);
+                }
                 continue;
-            }
-            let (l, r) = (self.shm.input(0), self.shm.input(1));
-            let get = |w: &std::sync::atomic::AtomicU32| f32::from_bits(w.load(Ordering::Relaxed));
+            };
+            let get = |w: &AtomicU32| f32::from_bits(w.load(Ordering::Relaxed));
             if let [mono] = port.as_mut_slice() {
                 for ((dst, l), r) in mono[..frames].iter_mut().zip(l).zip(r) {
                     *dst = (get(l) + get(r)) * 0.5;
@@ -863,21 +901,24 @@ impl AudioLoop {
         }
     }
 
-    /// Kopiert den Haupt Ausgang heraus, Mono auf beide Seiten.
+    /// Kopiert die Ausgänge heraus, Mono auf beide Seiten.
     fn write_output(&self, outputs: &PortBuffers, frames: usize) {
-        let main = outputs
-            .iter()
-            .zip(&self.ports.outputs)
-            .find(|(_, p)| p.main);
-        let Some((port, _)) = main else {
-            return;
-        };
-        for ch in 0..CHANNELS {
-            let Some(buf) = port.get(ch as usize).or(port.first()) else {
-                return;
-            };
-            for (dst, src) in self.shm.output(ch).iter().zip(&buf[..frames]) {
-                dst.store(src.to_bits(), Ordering::Relaxed);
+        for (i, (port, info)) in outputs.iter().zip(&self.ports.outputs).enumerate() {
+            let extra = self.ports.extra().position(|e| e == i);
+            if !info.main && extra.is_none() {
+                continue;
+            }
+            for ch in 0..CHANNELS {
+                let Some(buf) = port.get(ch as usize).or(port.first()) else {
+                    break;
+                };
+                let to = match extra {
+                    Some(n) => self.shm.extra(n as u32, ch),
+                    None => self.shm.output(ch),
+                };
+                for (dst, src) in to.iter().zip(&buf[..frames]) {
+                    dst.store(src.to_bits(), Ordering::Relaxed);
+                }
             }
         }
     }

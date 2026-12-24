@@ -386,6 +386,17 @@ impl<'a> PluginAudioProcessor<'a, SynthShared<'a>, SynthMain<'a>> for SynthProce
         if let Some(right) = channels.channel_mut(1) {
             right.fill(beats as f32);
         }
+        // Der zweite Ausgang steht fest.
+        let mut extra = audio
+            .output_port(1)
+            .ok_or(PluginError::Message("kein zweiter Ausgang"))?;
+        if let Some(mut channels) = extra.channels()?.into_f32() {
+            for (channel, value) in [(0, 0.125), (1, -0.125)] {
+                if let Some(buffer) = channels.channel_mut(channel) {
+                    buffer.fill(value);
+                }
+            }
+        }
         Ok(ProcessStatus::Continue)
     }
 }

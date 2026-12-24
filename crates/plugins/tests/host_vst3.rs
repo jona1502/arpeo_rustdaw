@@ -100,6 +100,57 @@ fn an_effect_processes_and_describes_its_parameters() {
 }
 
 #[test]
+fn sidechain_and_extra_output_work_once_connected() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    let caps = control.caps();
+    assert!(caps.sidechain);
+    assert_eq!(caps.outputs, 1);
+    let run = |audio: &mut PluginAudio, key: Option<f32>| {
+        let (mut l, mut r) = ([9.0; 64], [9.0; 64]);
+        let key = key.map(|k| ([k; 64], [k * 3.0; 64]));
+        let key = key.as_ref().map(|(l, r)| [&l[..], &r[..]]);
+        let input: [&[f32]; 2] = [&[0.25; 64], &[0.5; 64]];
+        let got = audio.process_keyed(input, key, [&mut l, &mut r], SLACK);
+        assert_eq!(got, Processed::Wet);
+        let (mut xl, mut xr) = ([9.0; 64], [9.0; 64]);
+        assert!(audio.extra(0, &mut xl, &mut xr));
+        assert_eq!(xl, xr, "Mono auf beiden Seiten");
+        (l[63], r[63], xl[63])
+    };
+    assert_eq!(run(&mut audio, Some(0.125)), (0.25, 0.5, 0.0), "noch aus");
+    control.set_param(MODE, 1.0).unwrap();
+    control.connect(true, true).unwrap();
+    // Mono hört die Mitte beider Seiten.
+    assert_eq!(run(&mut audio, Some(0.125)), (0.5, 0.75, 0.25));
+    assert_eq!(
+        run(&mut audio, None),
+        (0.25, 0.5, 0.125),
+        "ohne Quelle still"
+    );
+    assert_eq!(param(&mut control, MODE), 1.0);
+    control.connect(false, false).unwrap();
+    assert_eq!(run(&mut audio, Some(0.125)), (0.25, 0.5, 0.0));
+
+    let (mut l, mut r) = ([9.0; 64], [9.0; 64]);
+    assert!(!audio.extra(1, &mut l, &mut r), "gibt es nicht");
+    assert!(!audio.extra(0, &mut l[..32], &mut r[..32]), "andere Länge");
+    assert_eq!((l, r), ([9.0; 64], [9.0; 64]));
+    let (synth, _audio) = start_vst3(VST3_SYNTH, 64);
+    assert_eq!((synth.caps().sidechain, synth.caps().outputs), (false, 0));
+}
+
+#[test]
+fn a_plugin_that_refuses_its_extra_outputs_keeps_running() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    control.set_param(MODE, 3.0).unwrap();
+    wait_for("Stufe", || control.status().unwrap().latency == 300);
+    assert!(control.connect(true, true).is_err());
+    assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.25; 64]);
+    control.connect(true, false).unwrap();
+    assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.25; 64]);
+}
+
+#[test]
 fn a_new_latency_restarts_the_plugin_in_place() {
     let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
     assert_eq!(control.startup_latency(), 0);

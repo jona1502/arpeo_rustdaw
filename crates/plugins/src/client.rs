@@ -169,6 +169,8 @@ struct Shared {
     misses: AtomicU64,
     /// Zahl der bisher ausgegebenen [`PluginAudio`]. Nur die jüngste rechnet.
     generation: AtomicU32,
+    /// Weitere Ausgänge des Plugins, siehe [`Caps::outputs`].
+    outputs: AtomicU32,
 }
 
 impl Shared {
@@ -256,6 +258,7 @@ pub fn spawn(
         dead: AtomicBool::new(false),
         misses: AtomicU64::new(0),
         generation: AtomicU32::new(0),
+        outputs: AtomicU32::new(0),
     });
     let (exit_tx, exit_rx) = mpsc::channel();
     let watcher = {
@@ -301,6 +304,8 @@ pub fn spawn(
         Reply::Error(text) => return Err(HostError::Failed(text)),
         other => return Err(control.fail(HostError::Protocol(format!("{other:?}")))),
     }
+    let outputs = u32::from(control.caps.outputs);
+    shared.outputs.store(outputs, Ordering::Relaxed);
     control.set_timeout(config.reply_timeout)?;
     let audio = control.audio();
     Ok((control, audio))
@@ -501,6 +506,15 @@ impl PluginControl {
         self.done(reply)
     }
 
+    /// Schaltet den Sidechain Eingang und alle weiteren Ausgänge ein oder aus. Ein VST3 Plugin
+    /// startet dafür kurz neu, seine Latenz kann danach eine andere sein.
+    pub fn connect(&mut self, side: bool, outputs: bool) -> Result<(), HostError> {
+        self.slow(|s| {
+            let reply = s.request(&Request::Connect { side, outputs })?;
+            s.done(reply)
+        })
+    }
+
     /// Beendet den Host sauber und wartet auf sein Ende, nach `SHUTDOWN_GRACE` mit
     /// `SIGKILL`. Liefert den Exit Status, wenn er sich lesen ließ.
     pub fn shutdown(mut self) -> Option<ExitStatus> {
@@ -699,6 +713,8 @@ pub struct PluginAudio {
     max_frames: usize,
     timing: Option<BlockTiming>,
     late: Late,
+    /// Frames des letzten Blocks, wenn ihn das Plugin gerechnet hat, sonst 0.
+    wet: usize,
 }
 
 /// Der jüngste Wert je Regler, für den im Ring kein Platz war. Ohne ihn bliebe ein Rad verstellt,
@@ -724,6 +740,7 @@ impl PluginAudio {
                 values: [None; CONTROLS],
                 any: false,
             },
+            wet: 0,
         }
     }
 
@@ -883,11 +900,25 @@ impl PluginAudio {
         output: [&mut [f32]; 2],
         timeout: Duration,
     ) -> Processed {
+        self.process_keyed(input, None, output, timeout)
+    }
+
+    /// Wie [`PluginAudio::process`], dazu das Signal für den Sidechain, so lang wie der Eingang.
+    /// Ohne ist er still.
+    pub fn process_keyed(
+        &mut self,
+        input: [&[f32]; 2],
+        key: Option<[&[f32]; 2]>,
+        output: [&mut [f32]; 2],
+        timeout: Duration,
+    ) -> Processed {
+        self.wet = 0;
         let frames = input[0].len();
         let fits = frames > 0
             && frames <= self.max_frames
             && input[1].len() == frames
-            && output.iter().all(|o| o.len() == frames);
+            && output.iter().all(|o| o.len() == frames)
+            && key.is_none_or(|k| k.iter().all(|k| k.len() == frames));
         if !fits {
             return dry(input, output, DryReason::BadBlock);
         }
@@ -907,11 +938,20 @@ impl PluginAudio {
             self.shared.misses.fetch_add(1, Ordering::Relaxed);
             return dry(input, output, DryReason::Busy);
         }
-        for (ch, samples) in input.iter().enumerate() {
-            for (dst, src) in shm.input(ch as u32).iter().zip(samples.iter()) {
+        let write = |to: &[AtomicU32], samples: &[f32]| {
+            for (dst, src) in to.iter().zip(samples) {
                 dst.store(src.to_bits(), Ordering::Relaxed);
             }
+        };
+        for (ch, samples) in (0..).zip(input) {
+            write(shm.input(ch), samples);
         }
+        for (ch, samples) in (0..).zip(key.into_iter().flatten()) {
+            write(shm.side(ch), samples);
+        }
+        header
+            .side
+            .store(u32::from(key.is_some()), Ordering::Relaxed);
         header.frames.store(frames as u32, Ordering::Relaxed);
         let start = now_ns();
         header.request_ns.store(start, Ordering::Relaxed);
@@ -947,19 +987,41 @@ impl PluginAudio {
         if header.result.load(Ordering::Relaxed) != RESULT_OK {
             return dry(input, output, DryReason::PluginError);
         }
-        let [left, right] = output;
-        for (ch, out) in [left, right].into_iter().enumerate() {
-            for (dst, src) in out.iter_mut().zip(shm.output(ch as u32)) {
-                let v = f32::from_bits(src.load(Ordering::Relaxed));
-                *dst = if v.is_finite() { v } else { 0.0 };
-            }
+        for (ch, out) in (0..).zip(output) {
+            read(shm.output(ch), out);
         }
+        self.wet = frames;
         let woke = header.woke_ns.load(Ordering::Relaxed);
         self.timing = (start <= woke && woke <= end).then(|| BlockTiming {
             wake: Duration::from_nanos(woke - start),
             round_trip: Duration::from_nanos(end - start),
         });
         Processed::Wet
+    }
+
+    /// Liest den weiteren Ausgang `output` (ab 0) des letzten Blocks. Echtzeit sicher. `false`,
+    /// wenn der Block ausfiel, eine andere Länge hatte oder es den Ausgang nicht gibt, `left` und
+    /// `right` bleiben dann, wie sie sind.
+    pub fn extra(&self, output: usize, left: &mut [f32], right: &mut [f32]) -> bool {
+        let fits = self.wet > 0 && left.len() == self.wet && right.len() == self.wet;
+        if !fits
+            || output >= self.shared.outputs.load(Ordering::Relaxed) as usize
+            || !self.is_current()
+        {
+            return false;
+        }
+        for (ch, out) in [(0, left), (1, right)] {
+            read(self.shared.shm.extra(output as u32, ch), out);
+        }
+        true
+    }
+}
+
+/// Kopiert Samples aus dem geteilten Speicher. Was nicht endlich ist, wird 0.
+fn read(from: &[AtomicU32], to: &mut [f32]) {
+    for (dst, src) in to.iter_mut().zip(from) {
+        let v = f32::from_bits(src.load(Ordering::Relaxed));
+        *dst = if v.is_finite() { v } else { 0.0 };
     }
 }
 
@@ -1005,6 +1067,7 @@ mod tests {
             dead: AtomicBool::new(false),
             misses: AtomicU64::new(0),
             generation: AtomicU32::new(0),
+            outputs: AtomicU32::new(0),
         });
         let mut new = PluginAudio::of(&shared);
         let header = shared.shm.header();

@@ -58,6 +58,17 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+fn a_second_output_is_read_after_each_block() {
+    let (control, mut audio) = start(SYNTH_ID, 64);
+    assert_eq!(control.caps().outputs, 1);
+    let (mut l, mut r) = ([9.0; 64], [9.0; 64]);
+    assert!(!audio.extra(0, &mut l, &mut r), "noch kein Block");
+    block(&mut audio);
+    assert!(audio.extra(0, &mut l, &mut r));
+    assert_eq!((l, r), ([0.125; 64], [-0.125; 64]));
+}
+
+#[test]
 fn a_wheel_turned_back_while_the_plugin_got_no_blocks_ends_at_rest() {
     let (_control, mut audio) = start(SYNTH_ID, 64);
     audio.note(on(0, 60, 0.5));

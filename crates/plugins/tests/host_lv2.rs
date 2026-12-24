@@ -51,7 +51,7 @@ fn the_scanner_reads_a_bundle() {
     assert_eq!(gain.path, lv2_bundle());
     assert_eq!(gain.kind(), PluginKind::AudioEffect);
     assert_eq!(find(LV2_SYNTH).kind(), PluginKind::Instrument);
-    assert_eq!(found.len(), 2);
+    assert_eq!(found.len(), 4);
 }
 
 #[test]
@@ -79,6 +79,35 @@ fn an_effect_processes_and_keeps_its_sidechain_silent() {
     // Automation kommt als Anteil des Bereichs 0 bis 4.
     assert!(audio.automate(LV2_GAIN_PARAM, 0.75));
     assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.75; 64]);
+}
+
+#[test]
+fn an_effect_hears_its_sidechain_and_has_another_output() {
+    for id in [
+        LV2_GAIN,
+        "urn:arpeo:test:gain-group",
+        "urn:arpeo:test:gain-name",
+    ] {
+        hears_its_sidechain(id);
+    }
+}
+
+fn hears_its_sidechain(id: &str) {
+    let (mut control, mut audio) = start_lv2(id, 64);
+    assert_eq!(
+        (control.caps().sidechain, control.caps().outputs),
+        (true, 1),
+        "{id}"
+    );
+    control.connect(true, true).unwrap();
+    let (mut l, mut r) = ([9.0; 64], [9.0; 64]);
+    let input: [&[f32]; 2] = [&[0.25; 64], &[0.5; 64]];
+    let key: [&[f32]; 2] = [&[0.5; 64], &[0.25; 64]];
+    let got = audio.process_keyed(input, Some(key), [&mut l, &mut r], SLACK);
+    assert_eq!(got, Processed::Wet);
+    assert_eq!((l, r), ([0.625; 64], [0.875; 64]));
+    assert!(audio.extra(0, &mut l, &mut r));
+    assert_eq!((l, r), ([-0.625; 64], [-0.625; 64]));
 }
 
 #[test]

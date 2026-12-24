@@ -345,6 +345,39 @@ pub struct PlanSend {
     pub pan: f32,
 }
 
+/// Hoechstens so viele Schluessel und ebenso viele Abgriffe je Plan, [`Plan::normalize`] kuerzt.
+pub const PLAN_MAX_CABLES: usize = 128;
+/// Weitere Stereo Ausgaenge eines Plugins neben dem Haupt Ausgang.
+pub const PLUGIN_TAPS: usize = 15;
+
+/// Sidechain Quelle eines Insert Platzes einer Plan Spur. Wirkt bei Kompressor, Gate und Plugins.
+///
+/// Der Schluessel ist das Signal der Quelle nach ihren Inserts und vor Pegel, Pan, Mute und Solo,
+/// aus demselben Stueck. Nach den Inserts, weil dort auch ein Instrument Plugin sitzt. Eine stumme
+/// Spur schluesselt also weiter. Der Latenzausgleich verschiebt den Schluessel nicht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanKey {
+    /// Index der Plan Spur mit dem Platz.
+    pub track: usize,
+    /// Der Platz in deren Insert Kette.
+    pub slot: usize,
+    /// Index der Plan Spur, auf die der Platz hoert.
+    pub source: usize,
+}
+
+/// Ein weiterer Ausgang eines Plugins, der auf einer anderen Plan Spur spielt, vor deren Inserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanTap {
+    /// Index der Plan Spur mit dem Plugin.
+    pub track: usize,
+    /// Der Platz in deren Insert Kette.
+    pub slot: usize,
+    /// Welcher weitere Ausgang, 0 bis [`PLUGIN_TAPS`] ausgeschlossen.
+    pub output: usize,
+    /// Index der Plan Spur, in deren Bus er geht.
+    pub target: usize,
+}
+
 /// Startwerte einer Plan Spur.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlanTrack {
@@ -722,6 +755,10 @@ pub struct Plan {
     /// hoechstens [`PLAN_MAX_LANES`]. Pro Ziel gilt die erste Lane (sorgt [`Plan::normalize`]
     /// fuer).
     pub lanes: Vec<PlanLane>,
+    /// Sidechain Quellen, je Platz eine, nach Spur sortiert (sorgt [`Plan::normalize`] fuer).
+    pub keys: Vec<PlanKey>,
+    /// Weitere Ausgaenge von Plugins, nach Spur sortiert (sorgt [`Plan::normalize`] fuer).
+    pub taps: Vec<PlanTap>,
 }
 
 impl Plan {
@@ -755,6 +792,9 @@ impl Plan {
     ///   geht in die Summe). Ein Kreis bricht an der ersten Spur (nach Index), die ihn schliesst.
     ///   Danach steht in `mix_order` jede Spur bis `PLAN_MIX_TRACKS` vor dem Bus, in den sie
     ///   ausgibt, bei gleicher Tiefe nach Index.
+    ///
+    /// * Ein Schluessel oder Abgriff mit unbekannter Spur, unbekanntem Platz, auf die Spur selbst
+    ///   oder in einem Kreis faellt weg, ebenso alles ueber [`PLAN_MAX_CABLES`].
     ///
     /// Die Tempo Tabelle ist schon durch ihren Bau stimmig.
     pub fn normalize(&mut self) {
@@ -920,6 +960,22 @@ impl Plan {
         // Indexreihenfolge, eine Kante von jeder Spur in ihren Bus. Kahn mit kleinster Kennung
         // zuerst liefert jede Spur vor ihrem Bus, bei Gleichstand nach Index. Gebaut wird hier,
         // auf der Sendeseite, der Audio Thread liest nur das fertige Ergebnis.
+        let track = |i: usize| i < mixed;
+        let slot = |s: usize| s < INSERT_SLOTS;
+        self.taps.retain(|t| {
+            track(t.track)
+                && track(t.target)
+                && t.track != t.target
+                && slot(t.slot)
+                && t.output < PLUGIN_TAPS
+        });
+        self.taps
+            .sort_by_key(|t| (t.track, t.slot, t.output, t.target));
+        self.taps.dedup();
+        self.taps.truncate(PLAN_MAX_CABLES);
+        self.keys
+            .retain(|k| track(k.track) && track(k.source) && k.track != k.source && slot(k.slot));
+        self.keys.sort_by_key(|k| (k.track, k.slot));
         self.mix_order = self.graph_order(mixed).unwrap_or_default();
     }
 
@@ -961,6 +1017,29 @@ impl Plan {
                 }
             }
         }
+        // Abgriffe und Schluessel genauso: Quelle vor Ziel, ein Kreis faellt weg.
+        let mut connect = |from: usize, to: usize| {
+            let (Some(&from), Some(&to)) = (ids.get(from), ids.get(to)) else {
+                return false;
+            };
+            !matches!(
+                graph.add_edge(Edge::main(from, to)),
+                Err(GraphError::Cycle { .. } | GraphError::UnknownNode(_))
+            )
+        };
+        self.taps.retain(|t| connect(t.track, t.target));
+        // Je Platz gilt die erste Quelle ohne Kreis.
+        let mut last = None;
+        let mut left = PLAN_MAX_CABLES;
+        self.keys.retain(|k| {
+            let place = Some((k.track, k.slot));
+            let keep = left > 0 && last != place && connect(k.source, k.track);
+            if keep {
+                last = place;
+                left -= 1;
+            }
+            keep
+        });
         let order = graph.topological_order().ok()?;
         order
             .into_iter()
