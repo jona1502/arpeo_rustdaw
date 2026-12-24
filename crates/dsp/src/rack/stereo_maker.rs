@@ -1,4 +1,233 @@
 //! Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
+//!
+//! Verfahren: Aus der Mitte (halbe Summe) entsteht eine kuenstliche Seite. Sie kommt links dazu
+//! und wird rechts abgezogen, in der Summe faellt sie also genau heraus: Mono bleibt das Original,
+//! nur der Ausgangspegel wirkt darauf. Eine schon vorhandene Seite bleibt erhalten.
+//!
+//! Die Seite enthaelt alle Frequenzen gleich laut, nur mit anderer Phase. Je nach Phase liegt eine
+//! Frequenz dann mehr links oder mehr rechts. Der Charakter waehlt, wie die Phase laeuft:
+//!
+//! * Weich: sieben Allpaesse, wenige breite Bereiche wechseln die Seite. Ohne Nachklang, fuer
+//!   Stimmen und Einzelspuren.
+//! * Kamm: eine Verzoegerung von 9 ms, viele schmale Bereiche in gleichem Abstand. Am breitesten,
+//!   Anschlaege wirken leicht verdoppelt.
+//! * Dicht: vier verschachtelte Allpaesse mit Verzoegerung, unregelmaessig wie ein sehr kleiner
+//!   Raum. Fuer Flaechen und Gitarren.
+//!
+//! Bei voller Breite sind beide Seiten im Mittel unabhaengig, aus Mono wird es dann je Seite bis
+//! 3 dB lauter. Unterhalb von "Mono unter" nimmt ein Hochpass vierter Ordnung die ganze Seite weg,
+//! ganz links ist er aus.
+
+use super::tape_echo::{Sweep, tune_now};
+use super::tuner::track::Line;
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, ramp_len};
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 4] = [
+    Param::percent("Breite", 0.6),
+    Param::log("Mono unter", (20.0, 500.0), 120.0, Unit::Hz),
+    Param::choice("Charakter", &["Weich", "Kamm", "Dicht"], 0),
+    Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+/// Bis zu dieser Frequenz ist der Mono Bereich aus.
+const MONO_OFF_HZ: f32 = 20.5;
+/// Guete der beiden Stufen eines Butterworth Filters vierter Ordnung.
+const BUTTER4_Q: [f32; 2] = [0.541_2, 1.306_6];
+const INPUT_LIMIT: f32 = 1_000.0;
+/// Mitten und Guete der Allpaesse fuer "Weich".
+const TURNS_HZ: [f32; 7] = [160.0, 370.0, 850.0, 1_900.0, 4_200.0, 9_000.0, 16_000.0];
+const TURNS_Q: f32 = 0.9;
+/// Verzoegerung fuer "Kamm" in ms.
+const COMB_MS: f32 = 9.0;
+/// Vorlauf fuer "Dicht" in ms. Ohne ihn stuende ein Rest des Originals in der Seite, und das Bild
+/// hinge ein knappes dB nach links.
+const DENSE_LEAD_MS: f32 = 1.1;
+/// Verzoegerungen der Allpaesse fuer "Dicht" in ms und ihre Rueckkopplung.
+const DENSE_MS: [f32; 4] = [1.3, 2.9, 5.3, 8.9];
+const DENSE_BACK: f32 = 0.55;
+/// So lange klingen die Verzoegerungen hoechstens nach.
+const GAP_MS: f32 = 60.0;
+
+/// Allpass aus einer Verzoegerung mit Rueckkopplung.
+struct Diffuser {
+    line: Line,
+    delay: u64,
+}
+
+impl Diffuser {
+    fn next(&mut self, now: u64, x: f32) -> f32 {
+        let held = self.line.get(now.wrapping_sub(self.delay));
+        let inner = flush_denormal(x + held * DENSE_BACK);
+        self.line.put(now, inner);
+        held - inner * DENSE_BACK
+    }
+}
+
+/// Mono zu Stereo.
+pub struct StereoMaker {
+    values: [f32; PARAMS.len()],
+    primed: bool,
+    now: u64,
+    width: Ramp,
+    mono: Ramp,
+    output: Ramp,
+    /// Anteil jedes Charakters, beim Wechsel wird ueberblendet.
+    shares: [Ramp; 3],
+    turns: [Biquad; TURNS_HZ.len()],
+    comb: Line,
+    comb_delay: u64,
+    dense_lead: u64,
+    dense: [Diffuser; DENSE_MS.len()],
+    sweep: Sweep,
+    cut: [Biquad; 2],
+}
+
+impl StereoMaker {
+    /// Baut den Effekt, hier wird allokiert (nicht im Audio Thread).
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(8_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        let values = PARAMS.map(|p| p.default);
+        let ramp = Ramp::new(0.0, ramp_len(GLIDE_SECS, sr));
+        let samples = |ms: f32| ((ms * 0.001 * sr).round() as usize).max(1);
+        let mut fx = Self {
+            values,
+            primed: false,
+            now: 0,
+            width: ramp,
+            mono: ramp,
+            output: ramp,
+            shares: [ramp; 3],
+            turns: TURNS_HZ.map(|hz| Biquad::new(sr, FilterKind::AllPass, hz, TURNS_Q, 0.0)),
+            comb: Line::new(samples(COMB_MS) + 1),
+            comb_delay: samples(COMB_MS) as u64,
+            dense_lead: samples(DENSE_LEAD_MS) as u64,
+            dense: DENSE_MS.map(|ms| Diffuser {
+                line: Line::new(samples(ms) + 1),
+                delay: samples(ms) as u64,
+            }),
+            sweep: Sweep::new(values[1], sr),
+            cut: BUTTER4_Q.map(|q| Biquad::new(sr, FilterKind::HighPass, values[1], q, 0.0)),
+        };
+        fx.apply();
+        fx
+    }
+
+    fn apply(&mut self) {
+        let [width, mono, character, output] = self.values;
+        self.width.set_target(width);
+        self.mono
+            .set_target(if mono > MONO_OFF_HZ { 1.0 } else { 0.0 });
+        self.sweep.set(mono);
+        self.output.set_target(10.0f32.powf(output / 20.0));
+        for (i, share) in self.shares.iter_mut().enumerate() {
+            share.set_target(if i == character as usize { 1.0 } else { 0.0 });
+        }
+        if !self.primed {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        for r in [&mut self.width, &mut self.mono, &mut self.output] {
+            r.snap();
+        }
+        self.shares.iter_mut().for_each(Ramp::snap);
+        let hz = self.sweep.snap();
+        self.tune(hz);
+    }
+
+    fn tune(&mut self, hz: f32) {
+        for (f, q) in self.cut.iter_mut().zip(BUTTER4_Q) {
+            tune_now(f, hz, q);
+        }
+    }
+
+    /// Die kuenstliche Seite zur Mitte, so laut wie sie.
+    fn side(&mut self, mid: f32) -> f32 {
+        let soft = self.turns.iter_mut().fold(mid, |v, f| f.process_sample(v));
+        self.comb.put(self.now, mid);
+        let comb = self.comb.get(self.now.wrapping_sub(self.comb_delay));
+        let now = self.now;
+        let early = self.comb.get(now.wrapping_sub(self.dense_lead));
+        let dense = self.dense.iter_mut().fold(early, |v, d| d.next(now, v));
+        self.now = self.now.wrapping_add(1);
+        self.shares
+            .iter_mut()
+            .zip([soft, comb, dense])
+            .map(|(share, v)| share.tick() * v)
+            .sum()
+    }
+}
+
+impl Effect for StereoMaker {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.snap();
+        self.now = 0;
+        self.turns.iter_mut().for_each(Biquad::reset);
+        self.cut.iter_mut().for_each(Biquad::reset);
+        self.comb.clear();
+        self.dense.iter_mut().for_each(|d| d.line.clear());
+    }
+
+    /// Baut den Effekt neu und allokiert, also nicht im Audio Thread aufrufen.
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 8_000.0 {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l).clamp(-INPUT_LIMIT, INPUT_LIMIT);
+            let in_r = sanitize(*r).clamp(-INPUT_LIMIT, INPUT_LIMIT);
+            let mid = 0.5 * (in_l + in_r);
+            if let Some(hz) = self.sweep.tick() {
+                self.tune(hz);
+            }
+            let wide = 0.5 * (in_l - in_r) + self.side(mid) * self.width.tick();
+            let cut = self.cut.iter_mut().fold(wide, |v, f| f.process_sample(v));
+            let side = wide + (cut - wide) * self.mono.tick();
+            let out = self.output.tick();
+            *l = sanitize((mid + side) * out);
+            *r = sanitize((mid - side) * out);
+        }
+    }
+}
+
+impl RackEffect for StereoMaker {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+
+    fn silent_gap_ms(&self) -> f32 {
+        GAP_MS
+    }
+}
 
 #[cfg(test)]
 mod tests {
