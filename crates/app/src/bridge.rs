@@ -1558,14 +1558,14 @@ impl BridgeCore {
     }
 
     /// Wie [`BridgeCore::poll`], mit der Zeit `now` für den Abstand der Positionsmeldungen.
-    fn poll_at(&mut self, _now: std::time::Instant, sink: &mut dyn FnMut(Event)) {
+    fn poll_at(&mut self, now: std::time::Instant, sink: &mut dyn FnMut(Event)) {
         self.deliver_plans();
         self.report_saturation();
         self.observe_master_take(self.position.motion());
         while let Some(event) = self.pending.pop_front() {
             sink(event);
         }
-        if let Some(event) = self.position_event(std::time::Instant::now()) {
+        if let Some(event) = self.position_event(now) {
             sink(event);
         }
         let head = self.playhead.load(Ordering::Relaxed);
