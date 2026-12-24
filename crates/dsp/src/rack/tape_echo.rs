@@ -492,4 +492,29 @@ mod tests {
         // Voll aufgedreht liegt die Grenze bei einem Drittel.
         assert!((tape(100.0, 3.0, 0.0) - 1.0 / 3.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn a_new_time_is_reached_exactly_at_every_sample_rate() {
+        for sr in [48_000.0, 192_000.0] {
+            for (from, to) in [(300.0, 500.0), (500.0, 300.0)] {
+                let mut fx = TapeEcho::new(sr);
+                for (i, v) in plain(from, 0.0).into_iter().enumerate() {
+                    fx.set_param(i, v);
+                }
+                let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+                fx.process(&mut l, &mut r);
+                fx.set_param(0, to);
+                let (mut l, mut r) = (
+                    vec![0.0; (sr * 2.0) as usize],
+                    vec![0.0; (sr * 2.0) as usize],
+                );
+                fx.process(&mut l, &mut r);
+                let off = (fx.delay - fx.target).abs();
+                assert!(
+                    off == 0.0,
+                    "{sr} Hz, {from} auf {to} ms: {off} Samples daneben"
+                );
+            }
+        }
+    }
 }
