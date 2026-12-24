@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rustdaw_plugins::client::{
-    HostConfig, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
+    HostConfig, HostError, Note, PluginAudio, PluginControl, Processed, Transport, spawn,
 };
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 use rustdaw_plugins::{PluginFormat, PluginKind};
@@ -165,16 +165,55 @@ fn a_new_latency_restarts_the_plugin_in_place() {
 #[test]
 fn a_program_list_becomes_presets() {
     let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
-    assert_eq!(control.presets().unwrap(), ["Leise", "Laut"]);
+    let presets = control.presets().unwrap();
+    assert_eq!(presets[..2], ["Leise", "Laut"]);
     control.load_preset(1).unwrap();
     wait_for("Programm", || {
         control.status().unwrap();
         block(&mut audio, 0.5, 0.0).0[63] == 1.0
     });
     assert_eq!(param(&mut control, PRESET), 1.0);
-    assert!(control.load_preset(2).is_err());
+    assert!(control.load_preset(99).is_err());
     let (mut synth, _audio) = start_vst3(VST3_SYNTH, 64);
     assert!(synth.presets().unwrap().is_empty());
+}
+
+/// Dateien neben dem Bündel, erkannt an der Kennung darin.
+#[test]
+fn preset_files_load_the_state_of_the_plugin() {
+    let dir = vst3_bundle().with_file_name("presets").join("Arpeo/Gain");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, id: &str, gain: f64| {
+        let state = [gain, 0.0].map(f64::to_le_bytes).concat();
+        let mut file = b"VST3\x01\0\0\0".to_vec();
+        file.extend(id.as_bytes());
+        file.extend((48 + state.len() as i64).to_le_bytes());
+        file.extend(&state);
+        file.extend(b"List\x01\0\0\0Comp");
+        file.extend(48i64.to_le_bytes());
+        file.extend((state.len() as i64).to_le_bytes());
+        std::fs::write(dir.join(name), file).unwrap();
+    };
+    write("Viertel.VSTPreset", VST3_GAIN, 0.125);
+    write("Fremd.vstpreset", VST3_SYNTH, 0.5);
+    let mut refused = std::fs::read(dir.join("Viertel.VSTPreset")).unwrap();
+    // Der Zustand ist jetzt nur noch acht Bytes lang.
+    let size = refused.len() - 8;
+    refused[size..].copy_from_slice(&8i64.to_le_bytes());
+    std::fs::write(dir.join("Abgelehnt.vstpreset"), refused).unwrap();
+    std::fs::write(dir.join("Kaputt.vstpreset"), "VST3").unwrap();
+
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    let names = ["Leise", "Laut", "Abgelehnt", "Viertel"];
+    assert_eq!(control.presets().unwrap(), names);
+    // Den Zustand nimmt das Plugin nicht, es bleibt, wie es war.
+    assert!(matches!(control.load_preset(2), Err(HostError::Failed(_))));
+    assert_eq!(param(&mut control, GAIN_ID), 0.5);
+    assert!(!control.status().unwrap().changed);
+    control.load_preset(3).unwrap();
+    assert!(control.status().unwrap().changed);
+    assert_eq!(param(&mut control, GAIN_ID), 0.125);
+    assert_eq!(block(&mut audio, 0.5, 0.0).0, vec![0.125; 64]);
 }
 
 #[test]

@@ -1418,13 +1418,16 @@ impl SongPage {
 
     /// Linker Klick auf eine Spurzeile (Druck und Loslassen auf derselben Zeile): Seitenleiste
     /// öffnen, wechseln oder schließen (siehe [`Sidebar::click`]). Ein Knopf der Zeile wechselt
-    /// nur den Inhalt einer offenen Leiste.
+    /// nur den Inhalt einer offenen Leiste. Ein Doppelklick öffnet das Einstellungsfenster.
     pub(crate) fn row_click(&mut self, track: TrackId, click_count: usize, cx: &mut Context<Self>) {
         let Some((pressed, on_control)) = self.row_press.take() else {
             return;
         };
         if pressed != track {
             return;
+        }
+        if click_count == 2 && !on_control {
+            cx.emit(SongEvent::OpenTrackSettings(track));
         }
         let clicked = self
             .sidebar
@@ -2585,6 +2588,28 @@ mod tests {
             .filter(|e| matches!(e, SongEvent::Manage(_)))
             .count();
         assert_eq!(manage, 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_track_opens_its_settings(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let track = page.read_with(cx, |p, _| p.project().tracks[0].id);
+        let opened = || {
+            let events = events.borrow();
+            let settings =
+                |e: &&SongEvent| matches!(e, SongEvent::OpenTrackSettings(t) if *t == track);
+            events.iter().filter(settings).count()
+        };
+        // Druck auf einen Knopf der Zeile, Zahl der Klicks, Fenster danach.
+        for (on_control, clicks, want) in
+            [(false, 1, 0), (true, 2, 0), (false, 2, 1), (false, 3, 1)]
+        {
+            page.update(cx, |p, cx| {
+                p.row_press = Some((track, on_control));
+                p.row_click(track, clicks, cx);
+            });
+            assert_eq!(opened(), want, "{on_control} {clicks}");
+        }
     }
 
     #[gpui::test]
