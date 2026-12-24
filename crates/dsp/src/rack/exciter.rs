@@ -418,4 +418,46 @@ mod tests {
         );
         assert!(max_step(&out) < 0.04, "{}", max_step(&out));
     }
+
+    #[test]
+    fn very_high_tones_do_not_fold_back_either() {
+        // Bis 18 kHz, darueber hoert kaum jemand die Reste knapp unter der halben Abtastrate.
+        for sr in [44_100.0, 48_000.0] {
+            for (freq, color) in [
+                (12_100.0, 0.0),
+                (15_000.0, 1.0),
+                (17_000.0, 0.0),
+                (18_000.0, 0.4),
+                (19_000.0, 1.0),
+                (20_000.0, 0.0),
+                (20_000.0, 1.0),
+            ] {
+                let mut fx = Exciter::new(sr);
+                for (i, v) in [1_500.0, 1.0, 1.0, color].into_iter().enumerate() {
+                    fx.set_param(i, v);
+                }
+                let turn = std::f64::consts::TAU / f64::from(sr);
+                let len = sr as usize / 2;
+                let mut l: Vec<f32> = (0..len)
+                    .map(|i| (turn * freq * i as f64).sin() as f32)
+                    .collect();
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                // 0,2 s enthalten jedes Vielfache von 100 Hz ganz.
+                let part = &l[len - sr as usize / 5..];
+                for bin in 1..=180 {
+                    let f = f64::from(bin) * 100.0;
+                    if (f - freq).abs() < 1.0 {
+                        continue;
+                    }
+                    // `power_at` rechnet mit 48 kHz, deshalb die Frequenz umrechnen.
+                    let level = level(part, (f * 48_000.0 / f64::from(sr)) as f32);
+                    assert!(
+                        level < -50.0,
+                        "{sr}: {freq} Hz ergibt {f} Hz mit {level} dB"
+                    );
+                }
+            }
+        }
+    }
 }
