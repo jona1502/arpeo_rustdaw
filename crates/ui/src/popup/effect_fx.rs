@@ -16,10 +16,10 @@ use gpui::{
 };
 
 use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
-use crate::design::{FONT_SMALL, POPUP_RADIUS};
+use crate::design::POPUP_RADIUS;
 use crate::fx_look::{
-    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, SIMPLE_W, Shape, SimplePlan,
-    shown_spec, span_w,
+    CARD_PAD, CURVE_H, Display, Field, GAP, ITEM_GAP, Item, Plan, REDUCTION_H, SIMPLE_W, Shape,
+    SimplePlan, TITLE_H, Width, shown_spec, span_w,
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
@@ -27,7 +27,8 @@ use crate::layer;
 use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::popup::fx_layout::{
-    IDLE_OPACITY, control_card, display, field, main_choice, row, simple_view, switch,
+    IDLE_OPACITY, control_card, display, field, main_choice, row, simple_view, small, surface,
+    switch,
 };
 use crate::popup::gr_meter::GrMeter;
 use crate::popup::tune_view::{NoteLine, TuneEvent, TuneView};
@@ -53,6 +54,10 @@ const SAT_H: f32 = DISPLAY_H;
 const SAT_RANGE: f32 = 1.5;
 /// Stützpunkte der Kompressor und Sättigungskurve.
 const SHAPE_POINTS: usize = 121;
+/// Breite und Höhe der Karte eines Bands im EQ.
+const EQ_BAND_W: f32 =
+    (span_w(Width::Large.columns()) - (EQ_BANDS - 1) as f32 * GAP) / EQ_BANDS as f32;
+const EQ_BAND_H: f32 = TITLE_H + 2.0 * KNOB_H + ITEM_GAP + 2.0 * CARD_PAD + 2.0;
 /// Breite je Eintrag der Hauptwahl in der einfachen Ansicht.
 const SIMPLE_CHOICE_W: f32 = 88.0;
 /// Die Regler eines Effektfensters samt ihren Abonnements.
@@ -481,33 +486,35 @@ fn eq_body<T: Fn(bool, &mut Window, &mut App) + 'static>(
     let bands = eq_settings(values);
     let columns = (0..EQ_BANDS).map(|band| {
         let on = bands.get(band).is_some_and(|b| b.enabled);
-        let name = div()
-            .text_size(px(FONT_SMALL))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(Hsla::from(theme.text_muted))
-            .child(eq_band_name(band));
-        let switch = toggle(EQ_BANDS * 3 + band);
-        div()
+        let switch = checkbox("fx-band-on", "an", on, theme, toggle(EQ_BANDS * 3 + band));
+        let knobs = (0..3).filter_map(|field| knob(band * 3 + field));
+        // Frequenz und Güte nebeneinander, darunter der Gain.
+        let knobs = div()
             .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.0))
-            .child(name)
-            .child(checkbox("fx-band-on", "an", on, theme, switch))
-            .children((0..3).filter_map(|field| knob(band * 3 + field)))
+            .flex_wrap()
+            .justify_center()
+            .gap(px(ITEM_GAP))
+            .children(knobs);
+        surface(EQ_BAND_W, EQ_BAND_H, theme)
+            .p(px(CARD_PAD))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_between()
+                    .h(px(TITLE_H))
+                    .child(small(eq_band_name(band), theme).font_weight(FontWeight::SEMIBOLD))
+                    .child(switch),
+            )
+            .child(knobs)
+            .into_any_element()
     });
-    let columns = div()
-        .flex()
-        .flex_row()
-        .justify_between()
-        .w_full()
-        .children(columns);
     div()
         .flex()
         .flex_col()
         .gap(px(GAP))
         .children(set.plot.clone())
-        .child(columns)
+        .child(row(columns))
         .into_any_element()
 }
 

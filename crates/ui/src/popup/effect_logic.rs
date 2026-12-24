@@ -4,7 +4,7 @@
 //! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
 //! entschieden wird.
 
-use crate::fx_look::Plan;
+use crate::fx_look::{Plan, Width};
 use crate::fx_params::FxKind;
 use std::collections::HashMap;
 
@@ -51,9 +51,9 @@ pub const EFFECT_W: f32 = 380.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
 /// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0050).
-pub const EQ_WINDOW_W: f32 = 704.0;
+pub const EQ_WINDOW_W: f32 = Width::Large.window();
 /// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
-pub const EQ_WINDOW_H: f32 = 690.0;
+pub const EQ_WINDOW_H: f32 = 650.0;
 
 /// Breite und Höhe des Fensters für den Effekt `effect`, bei eingebauten nach ihrem Aufbau
 /// ([`Plan`]). Andere Fenster zählen nur mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
