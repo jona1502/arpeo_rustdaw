@@ -14,10 +14,12 @@ Wer Gesang mischt, setzt jedes Mal dieselben Effekte in derselben Reihenfolge ei
 * **Eigene Ketten** liegen als `$XDG_DATA_HOME/arpeo/chains/<Name>.json`, nach denselben Regeln für Namen, Schreiben und Prüfen wie die Presets und mit demselben Code (`preset_files`). Nennt eine Datei einen unbekannten Effekt, überspringt die Liste sie mit Grund.
 * **Nur eingebaute Effekte.** Externe Plugins kommen nicht in eine Kette, die Meldung nach dem Speichern nennt, welche fehlen.
 * **Werksketten.** Gesang natürlich, Gesang Pop, Gesang hart, Rap, Sprache, Drum Bus, Bass, Akustikgitarre und Mastering. Atem und Lin EQ fehlen im Gesang wegen ihrer Latenz. Ein Test in `app` schickt künstliche Signale durch die Kette der Engine: höchstens 3 dB Unterschied in LUFS, True Peak nicht über 0 dB. Für Mastering gilt nur die zweite Grenze.
+* **Kein Knacksen.** Einsetzen, Ersetzen und Entfernen schalteten bisher hart, bei der Wiedergabe knackte es fast jedes Mal, schon bei einem einzelnen Effekt. Jetzt blendet die Engine in 10 ms: der neue Effekt bekommt seinen Eingang eingeblendet, der alte rechnet so lange weiter und blendet aus. Das gilt für jeden Platz, nicht nur für Ketten. Ein externes Plugin geht sofort an sein Rack zurück, dort gleicht die Kette nur den Pegelsprung aus.
 
 ## Folgen
 
 * Tune in den Werksketten nennt schon Modus, Flex und Vibrato. Solange die Reglertabelle sie nicht kennt, zählen sie nicht, es wirken Tempo und Natürlich.
 * Die Werksketten sind an künstlichen Signalen eingestellt und noch nicht mit echten Aufnahmen gehört. Schwellen passen zu Spitzen um -9 dB, leisere Aufnahmen brauchen mehr Eingangspegel.
+* Beim Wechsel einer ganzen Kette rechnen alte und neue Effekte 10 ms lang zugleich.
 * Undo stellt die Werte beim Laden her. Was danach von Hand gedreht wurde, steht nicht im Verlauf (ADR 0068).
 * Ein umbenannter Effekt macht eigene Ketten unlesbar, ein umbenannter Regler seinen Wert unwirksam.
