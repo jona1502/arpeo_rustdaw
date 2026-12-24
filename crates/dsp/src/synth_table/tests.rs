@@ -53,7 +53,7 @@ fn order_ranges_and_defaults_are_part_of_the_project_file() {
             ("Verstimmung", -100.0, 100.0, 0.0),
             ("Pulsbreite", 0.05, 0.95, 0.5),
             ("Breite", 0.0, 1.0, 0.0),
-            ("Filter", 0.0, 2.0, 0.0),
+            ("Filtertyp", 0.0, 2.0, 0.0),
             ("Cutoff", 20.0, 20_000.0, 6_000.0),
             ("Resonanz", 0.0, 1.0, 0.1),
             ("Hüllkurve", -8.0, 8.0, 0.0),
