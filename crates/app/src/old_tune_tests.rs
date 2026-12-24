@@ -78,7 +78,7 @@ fn the_knobs_of_an_old_project_keep_their_meaning() {
     };
     for (name, want) in [
         ("Grundton", "D"),
-        ("Tonleiter", "Moll"),
+        ("Tonleiter", "Minor"),
         ("Tempo", "80"),
         ("Natürlich", "0.6"),
         ("Feinstimmung", "-15"),

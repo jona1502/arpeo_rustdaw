@@ -64,13 +64,13 @@ fn c_major_and_a_minor_stay_natural() {
 }
 
 #[test]
-fn key_labels_are_root_and_mode_in_german() {
-    assert_eq!(key_label(key(0, Mode::Major)), "C Dur");
-    assert_eq!(key_label(key(9, Mode::Minor)), "A Moll");
-    assert_eq!(key_label(key(10, Mode::Major)), "Bb Dur");
-    assert_eq!(key_label(key(6, Mode::Major)), "F# Dur");
-    assert_eq!(key_label(key(0, Mode::Minor)), "C Moll");
-    assert_eq!(key_label(key(7, Mode::Minor)), "G Moll");
+fn key_labels_are_root_and_mode() {
+    assert_eq!(key_label(key(0, Mode::Major)), "C Major");
+    assert_eq!(key_label(key(9, Mode::Minor)), "A Minor");
+    assert_eq!(key_label(key(10, Mode::Major)), "Bb Major");
+    assert_eq!(key_label(key(6, Mode::Major)), "F# Major");
+    assert_eq!(key_label(key(0, Mode::Minor)), "C Minor");
+    assert_eq!(key_label(key(7, Mode::Minor)), "G Minor");
 }
 
 #[test]
