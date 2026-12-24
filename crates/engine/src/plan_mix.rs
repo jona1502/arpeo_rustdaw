@@ -135,6 +135,11 @@ pub const PLAN_MIX_TRACKS: usize = 128;
 /// Dauer des Rueckgleitens vom Live Wert zur Kurve nach dem Ende eines Overrides, in ms.
 pub const OVERRIDE_RELEASE_MS: f32 = 50.0;
 
+/// So oft bekommt ein fremdes Plugin den Wert seiner Lane erneut, auch wenn er gleich bleibt, in
+/// ms. Regler im Fenster des Plugins gehen an der Engine vorbei, ohne das bliebe eine
+/// Handbewegung unter einer ruhenden Lane fuer immer stehen.
+const EXTERNAL_RESEND_MS: f32 = 100.0;
+
 /// Zustand des Overrides einer Lane, nach der Kennung `PlanLane::id`.
 #[derive(Clone, Copy, Debug)]
 struct LaneOverride {
@@ -275,6 +280,9 @@ pub(crate) struct PlanMixer {
     override_len: usize,
     /// Laenge des Rueckgleitens in Frames (mindestens 1).
     release_frames: f32,
+    /// Abstand, in dem fremde Plugins ihre Werte erneut bekommen, und was davon uebrig ist.
+    resend_frames: usize,
+    resend_left: usize,
     /// Verzoegerungen des Latenzausgleichs.
     comp: Compensation,
     /// Stand von `faders`, `send_ramps` und `content` vor dem Umlegen nach einem Planwechsel.
@@ -344,6 +352,8 @@ impl PlanMixer {
             overrides: vec![NO_OVERRIDE; PLAN_MAX_LANES].into_boxed_slice(),
             override_len: 0,
             release_frames: (OVERRIDE_RELEASE_MS * ramp_frames_per_ms(sample_rate)).max(1.0),
+            resend_frames: (EXTERNAL_RESEND_MS * ramp_frames_per_ms(sample_rate)) as usize,
+            resend_left: 0,
             comp: Compensation::new(ramp),
             old_plan: false,
             latency_dirty: true,
@@ -489,7 +499,14 @@ impl PlanMixer {
         self.master_gain = None;
         let Some((pos, frames)) = at else {
             self.advance_overrides(chunk);
+            self.resend_left = 0;
             return;
+        };
+        let resend = self.resend_left == 0;
+        self.resend_left = if resend {
+            self.resend_frames
+        } else {
+            self.resend_left.saturating_sub(chunk)
         };
         let end = pos.saturating_add(frames);
         // Anteil des Live Werts am Anfang und am Ende dieses Stuecks beim Rueckgleiten.
@@ -501,6 +518,13 @@ impl PlanMixer {
             .zip(self.lane_last.iter_mut())
             .take(PLAN_MAX_LANES)
         {
+            let external = matches!(
+                lane.target,
+                PlanTarget::External { .. } | PlanTarget::MasterExternal { .. }
+            );
+            if resend && external {
+                *last = f32::NAN;
+            }
             // Override: an heisst die Lane schweigt, der Live Wert gilt. Beim Master ist der Live
             // Wert der Fader der Oberflaeche (`master_live`): die Lane laeuft dann mit Gewicht 1
             // weiter, damit der Fader in der Engine wirkt und die Bruecke auf 1,0 stehen kann.
@@ -509,7 +533,12 @@ impl PlanMixer {
                 .get(..self.override_len)
                 .and_then(|o| o.iter().find(|e| e.id == lane.id))
             {
-                Some(e) if e.on && !matches!(lane.target, PlanTarget::MasterVolume) => continue,
+                Some(e) if e.on && !matches!(lane.target, PlanTarget::MasterVolume) => {
+                    if external {
+                        *last = f32::NAN;
+                    }
+                    continue;
+                }
                 Some(e) if e.on => Some(Release {
                     w: (1.0, 1.0),
                     live: e.live,
@@ -1155,6 +1184,8 @@ impl PlanMixer {
             overrides: _,
             override_len: _,
             release_frames: _,
+            resend_frames: _,
+            resend_left: _,
             comp,
             latency_dirty: _,
             old_plan: _,
