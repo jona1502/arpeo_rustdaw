@@ -597,15 +597,31 @@ fn effect_window(
             }),
         )
         .child(
+            // Der Name steht immer ganz da, gekürzt werden nur Spur und Platz.
             div()
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
+                .items_center()
+                .gap(px(8.0))
                 .whitespace_nowrap()
-                .text_overflow(TextOverflow::Truncate("…".into()))
                 .text_size(px(FONT_RULER))
-                .font_weight(FontWeight::MEDIUM)
-                .child(info.title.clone()),
+                .child(
+                    div()
+                        .debug_selector(|| "effect-name".into())
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .child(info.effect.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .text_color(muted)
+                        .child(info.place.clone()),
+                ),
         )
         .child(header_actions)
         .child(

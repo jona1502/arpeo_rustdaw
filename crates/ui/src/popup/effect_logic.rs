@@ -145,7 +145,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     };
     Some(EffectInfo {
         title: effect_title(owner_name, key.1, name),
-        place: String::new(),
+        place: effect_place(owner_name, key.1),
         effect: name.clone(),
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
