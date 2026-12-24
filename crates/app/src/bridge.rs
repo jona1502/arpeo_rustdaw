@@ -3604,6 +3604,24 @@ mod tests {
     }
 
     #[test]
+    fn knobs_of_a_new_track_wait_for_its_plan() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        core.send(Command::Play);
+        let _ = events(&mut core);
+        let flat = last_left(&mut engine, 4800);
+        // Eine duplizierte Spur: die Oberfläche schickt ihre Werte vor dem Song Stand.
+        core.set_insert_param(TrackId(5), 2, InsertKind::Eq, 2, 6.0);
+        out.send_inserts(vec![eq_on(5, 2)]);
+        out.send_plan(dc_plan(2), vec![TrackId(5)]);
+        let _ = events(&mut core);
+        let boosted = last_left(&mut engine, 4800);
+        assert!((boosted / flat - 2.0).abs() < 0.05, "{flat} {boosted}");
+    }
+
+    #[test]
     fn the_analyzer_follows_the_chain_of_a_song_track_and_the_master() {
         use rustdaw_engine::InsertTarget;
         let (mut core, mut engine) = BridgeCore::demo(SR);

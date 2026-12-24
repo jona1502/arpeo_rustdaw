@@ -380,3 +380,34 @@ fn the_knobs_go_out_again_once_the_song_has_arrived(cx: &mut TestAppContext) {
     });
     assert_eq!(count(&t), 2);
 }
+
+#[gpui::test]
+fn a_duplicated_track_has_the_knobs_of_the_original(cx: &mut TestAppContext) {
+    for bus in [false, true] {
+        let mut t = setup(cx, bus, &["Comp", "Limiter", "Comp"]);
+        let track = t.track;
+        t.turn(t.key(0), COMP, -40.0);
+        t.turn(t.key(1), LIMITER, -6.0);
+        t.mixer(MixerEvent::Duplicate { track });
+        let copy = t.shell.read_with(t.cx, |s, cx| {
+            let tracks = &s.song_page.read(cx).project().tracks;
+            let at = tracks.iter().position(|x| x.id == track).unwrap();
+            InsertOwner::Track(tracks[at + 1].id)
+        });
+        let knobs = |t: &mut Setup| {
+            [
+                t.first((copy, 0), COMP),
+                t.first((copy, 1), LIMITER),
+                t.first((copy, 2), COMP),
+            ]
+        };
+        assert_eq!(knobs(&mut t), [-40.0, -6.0, defaults(COMP)[0]]);
+        // Das Original geht danach eigene Wege.
+        t.turn(t.key(0), COMP, -10.0);
+        t.turn((copy, 1), LIMITER, -3.0);
+        t.undo();
+        assert_eq!(t.first(t.key(0), COMP), -10.0);
+        t.redo();
+        assert_eq!(knobs(&mut t), [-40.0, -3.0, defaults(COMP)[0]]);
+    }
+}
