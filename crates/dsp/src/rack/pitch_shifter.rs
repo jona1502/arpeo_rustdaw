@@ -572,7 +572,7 @@ impl PitchShifter {
         let period = period / self.dec.factor() as f64;
         // Drei Perioden mit Hann Fenster: jeder Teilton faellt in die Nullstellen der anderen.
         let len = (3.0 * period).round() as usize;
-        if len < 6 || len > SLOW_LEN / 2 {
+        if !(6..=SLOW_LEN / 2).contains(&len) {
             return false;
         }
         let x = self
