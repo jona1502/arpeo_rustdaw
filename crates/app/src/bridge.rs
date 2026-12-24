@@ -20,7 +20,7 @@ use rustdaw_engine::enable_ftz_daz;
 use rustdaw_engine::{
     AnalysisTap, Command as EngineCommand, CommandSender, Engine, InsertKind, InsertTarget,
     LatencyReader, LiveNote, LiveNoteInput, MasterTap, MeterReader, MeterReading, MonitorControl,
-    MonitorInput, Motion, PositionReader, ReductionReader, SongPosition, demo_engine,
+    MonitorInput, Motion, PitchReading, PositionReader, ReductionReader, SongPosition, demo_engine,
 };
 use rustdaw_model::{ParamId, TrackId};
 use rustdaw_protocol::{Command, Event, Level, MeterTarget};
@@ -1518,6 +1518,12 @@ impl BridgeCore {
             .map_or(0.0, |target| self.reductions.read(target, slot))
     }
 
+    /// Was die Tonhöhen Korrektur im Platz `slot` der Spur (`None` ist der Master) gerade hört
+    /// (ADR 0070).
+    pub fn insert_pitch(&self, track: Option<TrackId>, slot: usize) -> Option<PitchReading> {
+        self.reductions.read_pitch(self.insert_target(track)?, slot)
+    }
+
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
     pub fn set_master_insert_param(
         &mut self,
@@ -2008,6 +2014,28 @@ pub fn live_of(msg: rustdaw_ui::link::LiveMsg) -> LiveNote {
     }
 }
 
+/// Die Messwerte der Tonhöhen Korrektur, wie die Oberfläche sie kennt (ADR 0070).
+#[cfg(feature = "gui")]
+#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+fn pitch_frame(reading: &PitchReading) -> rustdaw_ui::link::PitchFrame {
+    use rustdaw_model::KeyMode;
+    rustdaw_ui::link::PitchFrame {
+        pitch: reading.pitch,
+        target: reading.target,
+        cents: reading.cents,
+        key: reading.key.filter(|_| false).map(|key| {
+            let mode = if key.minor {
+                KeyMode::Minor
+            } else {
+                KeyMode::Major
+            };
+            (key.tonic, mode)
+        }),
+        certainty: reading.certainty,
+        notes: reading.notes,
+    }
+}
+
 #[cfg(all(feature = "audio", feature = "gui"))]
 impl rustdaw_ui::link::EngineLink for EngineBridge {
     fn send(&mut self, cmd: Command) {
@@ -2115,6 +2143,14 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             InsertOwner::Master => None,
         };
         self.core.borrow().insert_reduction(track, slot)
+    }
+
+    fn insert_pitch(
+        &self,
+        (owner, slot): (rustdaw_ui::popup::effect_logic::InsertOwner, usize),
+    ) -> Option<rustdaw_ui::link::PitchFrame> {
+        let reading = self.core.borrow().insert_pitch(owner.track(), slot)?;
+        Some(pitch_frame(&reading))
     }
 
     fn take_recordings(&mut self) -> Vec<rustdaw_ui::link::Recorded> {
@@ -3640,6 +3676,44 @@ mod tests {
         let (_fresh, handle) = new_engine(SR);
         core.adopt(handle);
         assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0);
+    }
+
+    #[test]
+    fn a_place_without_a_voice_reports_no_pitch() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        assert_eq!(core.insert_pitch(Some(TrackId(4)), 0), None, "keine Spur");
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        for track in [Some(TrackId(4)), Some(TrackId(99)), None] {
+            assert_eq!(core.insert_pitch(track, 0), None, "{track:?}");
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_pitch_reading_keeps_its_values_for_the_window() {
+        use rustdaw_model::KeyMode;
+        let reading = PitchReading {
+            pitch: 57.2,
+            target: 57.0,
+            cents: -20.0,
+            key: Some(rustdaw_engine::PitchKey {
+                tonic: 9,
+                minor: true,
+            }),
+            certainty: 0.8,
+            notes: 0b101,
+        };
+        let frame = pitch_frame(&reading);
+        assert_eq!(frame.key, Some((9, KeyMode::Minor)));
+        assert_eq!((frame.pitch, frame.target), (57.2, 57.0));
+        assert_eq!((frame.cents, frame.certainty), (-20.0, 0.8));
+        assert_eq!(frame.notes, 0b101);
     }
 
     #[test]

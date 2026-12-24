@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use rustdaw_model::{ParamId, Tick, TrackId};
+use rustdaw_model::{KeyMode, ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
 
 use crate::fx_params::FxKind;
@@ -69,6 +69,24 @@ pub struct LiveTake {
     /// Paare, die verloren gingen (die Anzeige füllt sie mit Stille, damit der Rest an seinem
     /// Platz bleibt).
     pub lost: u64,
+}
+
+/// Was die Tonhöhen Korrektur in einem Insert Platz gerade hört und tut (ADR 0070). Nur
+/// Anzeige: nichts davon gelangt ins Projekt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PitchFrame {
+    /// Gesungene Tonhöhe in Halbtönen (MIDI, 69 ist das A mit 440 Hz).
+    pub pitch: f32,
+    /// Zielnote in Halbtönen.
+    pub target: f32,
+    /// Was die Korrektur gerade hinzugibt, in Cent. Gesungen plus Korrektur ist der Ausgang.
+    pub cents: f32,
+    /// Erkannte Tonart als Grundton (0 ist C) und Geschlecht, `None`, solange keine feststeht.
+    pub key: Option<(u8, KeyMode)>,
+    /// Sicherheit der erkannten Tonart, 0 bis 1.
+    pub certainty: f32,
+    /// Erlaubte Noten, Bit 0 ist C, Bit 11 ist H.
+    pub notes: u16,
 }
 
 /// Ein Bild der Spektrum Anzeige eines Insert Platzes (ADR 0050). Nur Anzeige: nichts davon
@@ -166,6 +184,13 @@ pub trait EngineLink: 'static {
     fn insert_reduction(&self, target: (InsertOwner, usize)) -> f32 {
         let _ = target;
         0.0
+    }
+
+    /// Was die Tonhöhen Korrektur im Insert Platz gerade hört (ADR 0070), `None` ohne Ton, im
+    /// Bypass und bei anderen Effekten. Wer nichts misst, ignoriert es (Voreinstellung).
+    fn insert_pitch(&self, target: (InsertOwner, usize)) -> Option<PitchFrame> {
+        let _ = target;
+        None
     }
 
     /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
@@ -281,6 +306,7 @@ mod recording {
         analyzers: Vec<Option<(InsertOwner, usize)>>,
         spectra: VecDeque<SpectrumFrame>,
         held: bool,
+        pitch: Option<PitchFrame>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -382,6 +408,11 @@ mod recording {
             self.0.borrow_mut().held = held;
         }
 
+        /// Was `insert_pitch` für jeden Platz liefert.
+        pub(crate) fn set_pitch(&self, frame: Option<PitchFrame>) {
+            self.0.borrow_mut().pitch = frame;
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -439,6 +470,10 @@ mod recording {
 
         fn poll_spectrum(&mut self) -> Option<SpectrumFrame> {
             self.0.borrow_mut().spectra.pop_front()
+        }
+
+        fn insert_pitch(&self, _: (InsertOwner, usize)) -> Option<PitchFrame> {
+            self.0.borrow().pitch
         }
 
         fn position_held(&self) -> bool {
