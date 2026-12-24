@@ -244,13 +244,14 @@ fn a_tap_counts_the_latency_of_its_plugin() {
 
 /// Eine Spur mit einem Instrument als Plugin, das die ganze Zeit eine Note haelt.
 fn with_note(mut plan: Plan, connect: impl FnOnce(&mut Plan)) -> (Engine, CommandSender) {
-    plan.notes = vec![NoteEvent {
-        sample: 0,
+    let note = |sample, on| NoteEvent {
+        sample,
         track: 0,
-        on: true,
+        on,
         pitch: 60,
         velocity: 0.2,
-    }];
+    };
+    plan.notes = vec![note(0, true), note(LEN as u64, false)];
     connect(&mut plan);
     let (mut e, mut tx) = start(plan, &[(1, 0, 0)]);
     let fx = Fake {
@@ -276,7 +277,8 @@ fn a_muted_instrument_still_plays_its_key() {
                 source: 0,
             }];
         });
-        assert!(near(level(&mut e), reference(0.2)), "Solo: {solo}");
+        let got = level(&mut e);
+        assert!(near(got, reference(0.2)), "Solo: {solo}, {got}");
     }
 }
 
@@ -341,7 +343,8 @@ fn a_tap_arrives_together_with_every_other_path() {
 
 #[test]
 fn a_chain_stays_awake_for_its_taps_and_its_key() {
-    let mut p = plan(vec![]);
+    // Nach einer Sekunde kommt nichts mehr hinein, nur der weitere Ausgang klingt weiter.
+    let mut p = plan(vec![region(0, 0.1)]);
     p.taps = vec![PlanTap {
         track: 0,
         slot: 0,

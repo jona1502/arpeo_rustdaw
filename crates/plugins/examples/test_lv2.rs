@@ -204,9 +204,11 @@ const fn plugin(uri: &'static CStr, run: unsafe extern "C" fn(LV2_Handle, u32)) 
     }
 }
 
-static PLUGINS: Table<[LV2_Descriptor; 2]> = Table([
+static PLUGINS: Table<[LV2_Descriptor; 4]> = Table([
     plugin(c"urn:arpeo:test:gain", run_gain),
     plugin(c"urn:arpeo:test:synth", run_synth),
+    plugin(c"urn:arpeo:test:gain-group", run_gain),
+    plugin(c"urn:arpeo:test:gain-name", run_gain),
 ]);
 
 #[unsafe(no_mangle)]

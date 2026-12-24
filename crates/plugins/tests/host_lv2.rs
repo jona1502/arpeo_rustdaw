@@ -51,7 +51,7 @@ fn the_scanner_reads_a_bundle() {
     assert_eq!(gain.path, lv2_bundle());
     assert_eq!(gain.kind(), PluginKind::AudioEffect);
     assert_eq!(find(LV2_SYNTH).kind(), PluginKind::Instrument);
-    assert_eq!(found.len(), 2);
+    assert_eq!(found.len(), 4);
 }
 
 #[test]
@@ -83,10 +83,21 @@ fn an_effect_processes_and_keeps_its_sidechain_silent() {
 
 #[test]
 fn an_effect_hears_its_sidechain_and_has_another_output() {
-    let (mut control, mut audio) = start_lv2(LV2_GAIN, 64);
+    for id in [
+        LV2_GAIN,
+        "urn:arpeo:test:gain-group",
+        "urn:arpeo:test:gain-name",
+    ] {
+        hears_its_sidechain(id);
+    }
+}
+
+fn hears_its_sidechain(id: &str) {
+    let (mut control, mut audio) = start_lv2(id, 64);
     assert_eq!(
         (control.caps().sidechain, control.caps().outputs),
-        (true, 1)
+        (true, 1),
+        "{id}"
     );
     control.connect(true, true).unwrap();
     let (mut l, mut r) = ([9.0; 64], [9.0; 64]);

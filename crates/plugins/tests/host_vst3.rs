@@ -140,6 +140,17 @@ fn sidechain_and_extra_output_work_once_connected() {
 }
 
 #[test]
+fn a_plugin_that_refuses_its_extra_outputs_keeps_running() {
+    let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
+    control.set_param(MODE, 3.0).unwrap();
+    wait_for("Stufe", || control.status().unwrap().latency == 300);
+    assert!(control.connect(true, true).is_err());
+    assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.25; 64]);
+    control.connect(true, false).unwrap();
+    assert_eq!(block(&mut audio, 0.25, 0.0).0, vec![0.25; 64]);
+}
+
+#[test]
 fn a_new_latency_restarts_the_plugin_in_place() {
     let (mut control, mut audio) = start_vst3(VST3_GAIN, 64);
     assert_eq!(control.startup_latency(), 0);

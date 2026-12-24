@@ -3,7 +3,8 @@
 //!
 //! * `Test Gain`: Effekt mit Sidechain, Prozessor und Bedienung getrennt. Ausgang = Eingang mal
 //!   zweimal [`GAIN`] plus Sidechain, wenn dessen Anschluss an ist. Ein weiterer Ausgang in Mono
-//!   gibt, wenn er an ist, die linke Seite halb so laut aus. Mit Gain 0 steht im Ausgang stattdessen ein Tausendstel des
+//!   gibt, wenn er an ist, die linke Seite halb so laut aus. In der höchsten Stufe von [`MODE`]
+//!   lässt es sich damit nicht aktivieren. Mit Gain 0 steht im Ausgang stattdessen ein Tausendstel des
 //!   Tempos, beim Rechnen für einen Export plus 1. [`MODE`] hat vier Stufen, jede steht für 100
 //!   Frames Latenz. [`METER`] meldet der Prozessor. Die Bedienung stellt beim Öffnen des Fensters
 //!   den Gain auf 0.25 und zählt in [`TICKS`], wie oft ihr Zeitgeber kommt. [`PRESET`] stellt dort
@@ -184,6 +185,9 @@ impl IComponentTrait for Gain {
         kResultOk
     }
     unsafe fn setActive(&self, on: TBool) -> tresult {
+        if on != 0 && self.extras[1].load(Ordering::Relaxed) && load(&self.mode) == 1.0 {
+            return kResultFalse;
+        }
         self.active.store(on != 0, Ordering::Relaxed);
         let latency = (load(&self.mode) * 3.0).round() as u32 * 100;
         self.latency.store(latency, Ordering::Relaxed);
