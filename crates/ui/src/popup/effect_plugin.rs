@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::design::{FONT_CHIP, FONT_SMALL};
 use crate::plugin_instances::{PluginHealth, PluginParam, PluginView};
+use crate::popup::effect_cables::{self, PluginList, Wiring};
 use crate::popup::effect_logic::Key;
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -20,9 +21,9 @@ use crate::theme::Theme;
 /// eigenen Fenster.
 const SHOWN: usize = 200;
 /// Höhe einer Zeile in Pixeln.
-const ROW_H: f32 = 22.0;
+pub(super) const ROW_H: f32 = 22.0;
 /// Größte Höhe der Liste in Pixeln.
-const LIST_H: f32 = 330.0;
+pub(super) const LIST_H: f32 = 330.0;
 /// So viele Pixel Zug gehen über den ganzen Wertebereich.
 const DRAG_RANGE: f32 = 240.0;
 /// So viele Zeichen vom Namen eines Presets passen auf die Schaltfläche.
@@ -117,8 +118,8 @@ pub fn plugin_body(
     key: Key,
     instance: u64,
     title: &str,
-    view: Option<&PluginView>,
-    presets_open: bool,
+    (view, wiring): (Option<&PluginView>, Option<&Wiring>),
+    list: Option<PluginList>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -141,7 +142,7 @@ pub fn plugin_body(
             .hover(move |s| s.border_color(Hsla::from(t.border_strong)))
             .child(label)
     };
-    let mut buttons = div().flex().gap(px(8.0));
+    let mut buttons = div().flex().flex_wrap().gap(px(8.0));
     if let Some(view) = view.filter(|v| v.health == PluginHealth::Ready && v.has_window) {
         let open = view.window_open;
         let title = title.to_owned();
@@ -167,7 +168,23 @@ pub fn plugin_body(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                        shell.effects.toggle_presets(instance);
+                        shell.effects.toggle_list(instance, PluginList::Presets);
+                        cx.notify();
+                    }),
+                ),
+        );
+    }
+    let cables = view
+        .filter(|v| v.health == PluginHealth::Ready)
+        .and_then(|v| Some((wiring?, v)));
+    for (id, label, list) in cables.map_or_else(Vec::new, |(w, v)| effect_cables::buttons(w, v)) {
+        buttons = buttons.child(
+            button(id, label)
+                .debug_selector(|| format!("plugin-{id}"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                        shell.effects.toggle_list(instance, list);
                         cx.notify();
                     }),
                 ),
@@ -204,7 +221,12 @@ pub fn plugin_body(
         ))
         .children(view.and_then(|v| v.note.clone()).map(|n| small(n, muted)))
         .child(buttons);
-    if let Some(view) = presets.filter(|_| presets_open) {
+    if let (Some(cables), Some(list)) = (cables, list)
+        && let Some(list) = effect_cables::cable_list(key, instance, cables, list, &t, cx)
+    {
+        return body.child(list).into_any_element();
+    }
+    if let Some(view) = presets.filter(|_| list == Some(PluginList::Presets)) {
         return body
             .child(preset_list(key, instance, view, &t, cx))
             .into_any_element();
@@ -419,6 +441,8 @@ mod tests {
             params: Vec::new(),
             presets: Arc::default(),
             preset: None,
+            sidechain: false,
+            outputs: 0,
             latency: 64,
             misses: 2,
             note: None,

@@ -88,6 +88,7 @@ use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
+use crate::popup::effect_cables::{PluginList, Wiring, cable_edit};
 use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
 use crate::popup::track_settings::TrackSettingsLayer;
 use crate::popup::track_settings_logic::{TrackSettingsInfo, info as settings_info};
@@ -868,7 +869,7 @@ impl Shell {
                 SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
-                    InsertEdit::Set(e) => shell.state.record(e.clone()),
+                    InsertEdit::Set(e) => shell.state.record(e.as_ref().clone()),
                     InsertEdit::Move(e) => shell.state.record(e.clone()),
                 },
                 SongEvent::FxDrop { target, drag, ctrl } => shell.apply_mixer(
@@ -2689,6 +2690,23 @@ impl Shell {
         }
     }
 
+    /// Legt ein Kabel des Plugins im Platz `key` auf eine andere Spur, ein Undo Schritt.
+    pub(crate) fn wire_plugin(
+        &mut self,
+        key: Key,
+        list: PluginList,
+        other: Option<TrackId>,
+        cx: &mut Context<Self>,
+    ) {
+        let InsertOwner::Track(track) = key.0 else {
+            return;
+        };
+        let project = self.song_page.read(cx).project();
+        if let Some(edit) = cable_edit(project, track, key.1, list, other) {
+            self.apply_slot_edit(edit, cx);
+        }
+    }
+
     /// Entfernt den Effekt im Platz `key`, ein Undo Schritt. Das Fenster schließt beim nächsten
     /// Zeichnen, weil der Platz dann leer ist.
     pub(crate) fn effect_remove(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -2837,11 +2855,16 @@ impl Shell {
 
     /// Die Angaben zu den offenen Effektfenstern, in Zeichenreihenfolge.
     fn effect_infos(&self, cx: &Context<Self>) -> Vec<(Key, EffectInfo)> {
-        let project = self.song_page.read(cx).project();
+        let page = self.song_page.read(cx);
+        let (project, frozen) = (page.project(), page.frozen_ids());
         self.effects
             .keys()
             .iter()
-            .filter_map(|&k| effect_logic::info(project, k).map(|i| (k, i)))
+            .filter_map(|&k| {
+                let mut info = effect_logic::info(project, k)?;
+                info.wiring = Wiring::of(project, k, frozen);
+                Some((k, info))
+            })
             .collect()
     }
 
