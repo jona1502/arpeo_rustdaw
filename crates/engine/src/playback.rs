@@ -371,6 +371,11 @@ impl Playback {
         self.mixer.running(chain)
     }
 
+    /// Alle Ketten, ohne sie zu wecken.
+    pub(crate) fn chains_mut(&mut self) -> impl Iterator<Item = &mut crate::insert::InsertChain> {
+        self.mixer.chains_mut()
+    }
+
     /// Wie [`Playback::chain`], veraenderlich.
     pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut crate::insert::InsertChain> {
         self.mixer.chain_mut(chain)

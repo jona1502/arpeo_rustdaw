@@ -13,6 +13,8 @@ pub mod buffer_watch;
 pub mod cached_probe;
 pub mod capture;
 #[cfg(feature = "gui")]
+pub mod chain_presets;
+#[cfg(feature = "gui")]
 pub mod chord_decode;
 pub mod clip_loader;
 #[cfg(feature = "gui")]
@@ -59,6 +61,8 @@ pub mod plugin_fx;
 #[cfg(feature = "gui")]
 pub mod plugin_port;
 pub mod plugin_rack;
+#[cfg(feature = "gui")]
+mod preset_files;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;

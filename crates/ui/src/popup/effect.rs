@@ -78,7 +78,7 @@ pub struct EffectLayer {
     /// Alle Regler statt der einfachen Ansicht, für alle Fenster (ADR 0070).
     advanced: bool,
     /// Die offene Liste "Presets", höchstens eine (ADR 0068).
-    preset_panel: Option<(Key, Entity<PresetPanel>, Subscription)>,
+    preset_panel: Option<(Key, FxKind, Entity<PresetPanel>, Subscription)>,
 }
 
 impl EffectLayer {
@@ -96,7 +96,7 @@ impl EffectLayer {
     /// einer anderen Art gehören, und gleicht die Farben an. Fenster mit anderen Effekten
     /// haben keine Regler.
     pub fn prepare(&mut self, infos: &[(Key, EffectInfo)], theme: &Theme, cx: &mut Context<Shell>) {
-        if let Some((_, panel, _)) = &self.preset_panel {
+        if let Some((_, _, panel, _)) = &self.preset_panel {
             panel.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         for (key, info) in infos {
@@ -289,7 +289,7 @@ impl EffectLayer {
             self.knobs.remove(&key);
         }
         let drag = self.drag.as_mut().map(|d| &mut d.key);
-        let list = self.preset_panel.as_mut().map(|(key, _, _)| key);
+        let list = self.preset_panel.as_mut().map(|(key, ..)| key);
         for key in drag.into_iter().chain(list).chain(&mut self.pending) {
             *key = order.moved(*key);
         }
@@ -306,21 +306,21 @@ impl EffectLayer {
     pub fn preset_panel(&self, key: Key) -> Option<&Entity<PresetPanel>> {
         self.preset_panel
             .as_ref()
-            .filter(|(k, _, _)| *k == key)
-            .map(|(_, panel, _)| panel)
+            .filter(|(k, ..)| *k == key)
+            .map(|(_, _, panel, _)| panel)
     }
 
     /// Platz und Art, für die die offene Liste "Presets" gilt.
-    pub fn preset_target(&self, cx: &App) -> Option<(Key, FxKind)> {
-        let (key, panel, _) = self.preset_panel.as_ref()?;
-        Some((*key, panel.read(cx).kind()))
+    pub fn preset_target(&self) -> Option<(Key, FxKind)> {
+        let (key, kind, ..) = self.preset_panel.as_ref()?;
+        Some((*key, *kind))
     }
 
     /// Zeigt `panel` im Fenster `key`, holt das Fenster nach vorn und gibt der Liste den Fokus.
     /// Eine andere offene Liste schließt.
     pub fn open_presets(
         &mut self,
-        key: Key,
+        (key, kind): (Key, FxKind),
         panel: Entity<PresetPanel>,
         subscription: Subscription,
         window: &mut Window,
@@ -328,7 +328,7 @@ impl EffectLayer {
     ) {
         self.raise(key, window, cx);
         window.focus(&panel.focus_handle(cx), cx);
-        self.preset_panel = Some((key, panel, subscription));
+        self.preset_panel = Some((key, kind, panel, subscription));
         cx.notify();
     }
 
@@ -341,7 +341,7 @@ impl EffectLayer {
 
     /// Schließt die Liste "Presets", der Fokus geht an ihr Fenster.
     pub fn close_presets(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
-        if let Some((key, _, _)) = self.preset_panel.take() {
+        if let Some((key, ..)) = self.preset_panel.take() {
             self.focus_window(key, window, cx);
             cx.notify();
         }
@@ -400,7 +400,7 @@ impl EffectLayer {
     ) {
         for key in closed {
             self.focus.remove(key);
-            self.preset_panel.take_if(|(k, _, _)| k == key);
+            self.preset_panel.take_if(|(k, ..)| k == key);
             if let Some(tune) = self.knobs.get(key).and_then(|set| set.tune.as_ref()) {
                 tune.update(cx, |t, cx| t.clear(cx));
             }
