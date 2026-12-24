@@ -450,8 +450,13 @@ impl ProjectStore for FileStore {
         })
     }
 
-    fn save_controllers(&self, file: &Path, map: &MidiMap) -> Result<(), String> {
-        controller_file::save(file, map).map_err(|e| e.to_string())
+    fn save_controllers(
+        &self,
+        file: &Path,
+        map: &MidiMap,
+        own: bool,
+    ) -> Result<Option<String>, String> {
+        controller_file::save(file, map, own).map_err(|e| e.to_string())
     }
 
     fn load_controllers(&self, file: &Path) -> (MidiMap, Option<String>) {

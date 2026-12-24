@@ -49,12 +49,12 @@ fn every_kind_of_target_round_trips() {
     let dir = Dir::new("round");
     let project = dir.0.join("Mein Song v1.2.rustdaw");
     assert_eq!(load(&project), (MidiMap::default(), None), "ohne Datei");
-    save(&project, &full()).unwrap();
+    assert_eq!(save(&project, &full(), true).unwrap(), None);
     assert!(dir.0.join("Mein Song v1.2.controller.json").is_file());
     assert_eq!(load(&project), (full(), None));
-    save(&project, &MidiMap::default()).unwrap();
+    assert_eq!(save(&project, &MidiMap::default(), true).unwrap(), None);
     assert!(!path_for(&project).exists());
-    save(&project, &MidiMap::default()).unwrap();
+    assert_eq!(save(&project, &MidiMap::default(), true).unwrap(), None);
 }
 
 #[test]
@@ -114,4 +114,25 @@ fn unknown_entries_are_skipped_and_counted() {
     let (map, skipped) = decode(text.as_bytes()).unwrap();
     assert_eq!(map.entries(), [(cc(1), ControlTarget::MasterVolume)]);
     assert_eq!(skipped, 13);
+}
+
+/// Eine Datei, die nicht zu diesem Projekt gehört, geht nie verloren und gilt auch nicht für es.
+#[test]
+fn a_foreign_file_is_set_aside() {
+    let dir = Dir::new("foreign");
+    let project = dir.0.join("p.rustdaw");
+    let path = path_for(&project);
+    std::fs::write(&path, "fremd 1").unwrap();
+    let text = save(&project, &MidiMap::default(), false).unwrap().unwrap();
+    assert!(text.contains("p.controller.alt.json"), "{text}");
+    assert!(!path.exists());
+    std::fs::write(&path, "fremd 2").unwrap();
+    let text = save(&project, &full(), false).unwrap().unwrap();
+    assert!(text.contains("p.controller.alt 2.json"), "{text}");
+    assert_eq!(load(&project), (full(), None));
+    let read = |name: &str| std::fs::read_to_string(dir.0.join(name)).unwrap();
+    assert_eq!(read("p.controller.alt.json"), "fremd 1");
+    assert_eq!(read("p.controller.alt 2.json"), "fremd 2");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(save(&project, &full(), false).unwrap(), None, "nichts da");
 }

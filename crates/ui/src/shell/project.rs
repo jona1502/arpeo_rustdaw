@@ -1019,7 +1019,7 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
         .background_spawn(async move {
             let saved = writing.save(&request)?;
             // Erst danach: den neuen Ordner gibt es sonst noch nicht.
-            let midi = midi.map(|map| (writing.save_controllers(&request.file, &map), map));
+            let midi = midi.map(|map| (writing.save_controllers(&request.file, &map, true), map));
             Ok::<_, String>((saved, midi))
         })
         .await;
@@ -1028,7 +1028,7 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
         match result {
             Ok((saved, midi)) => {
                 let failed = match midi {
-                    Some((Ok(()), map)) => {
+                    Some((Ok(_), map)) => {
                         shell.files.midi_saved = map;
                         None
                     }

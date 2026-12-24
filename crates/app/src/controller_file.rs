@@ -37,15 +37,16 @@ pub fn path_for(project: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Wenn sich die Datei nicht schreiben oder entfernen lässt.
-pub fn save(project: &Path, map: &MidiMap) -> io::Result<()> {
+pub fn save(project: &Path, map: &MidiMap, _own: bool) -> io::Result<Option<String>> {
     let path = path_for(project);
     if map.is_empty() {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            _ => Ok(None),
         };
     }
-    write_atomic(&path, encode(map).as_bytes())
+    write_atomic(&path, encode(map).as_bytes())?;
+    Ok(None)
 }
 
 /// Liest die Zuweisungen. Fehlt die Datei, gibt es keine. Der Text sagt, was nicht ging.

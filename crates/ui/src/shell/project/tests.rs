@@ -38,6 +38,8 @@ struct FakeState {
     /// Meldung beim Lesen und Grund des Scheiterns beim Schreiben der Zuweisungen.
     controllers_fail: Option<String>,
     controllers_written: usize,
+    /// Ob die zuletzt geschriebene Datei als die eigene galt.
+    controllers_own: Option<bool>,
 }
 
 #[derive(Default)]
@@ -79,14 +81,20 @@ impl ProjectStore for FakeStore {
         })
     }
 
-    fn save_controllers(&self, file: &Path, map: &MidiMap) -> Result<(), String> {
+    fn save_controllers(
+        &self,
+        file: &Path,
+        map: &MidiMap,
+        own: bool,
+    ) -> Result<Option<String>, String> {
         let mut state = self.state();
         if let Some(reason) = state.controllers_fail.clone() {
             return Err(reason);
         }
         state.controllers_written += 1;
+        state.controllers_own = Some(own);
         state.controllers.insert(file.to_path_buf(), map.clone());
-        Ok(())
+        Ok((!own).then(|| "beiseite".to_owned()))
     }
 
     fn load_controllers(&self, file: &Path) -> (MidiMap, Option<String>) {
@@ -1017,4 +1025,36 @@ fn broken_midi_assignments_never_block_the_project(cx: &mut TestAppContext) {
     assert_eq!(store.state().saves.len(), 1);
     assert_eq!(status(cx), "MIDI Zuweisungen nicht gespeichert: kaputt");
     assert!(unsaved(&shell, cx), "noch zu speichern");
+}
+
+/// Nur was dieses Projekt las oder schrieb, darf es ersetzen oder löschen.
+#[gpui::test]
+fn only_its_own_midi_assignments_are_replaced(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let document = stored("/a.wav");
+    let track = document.project.tracks[0].id;
+    put(&store, "/p.rustdaw", document, &[]);
+    let file = PathBuf::from("/p.rustdaw");
+    let save = |cx: &mut VisualTestContext, map: MidiMap| {
+        shell.update(cx, |s, cx| s.set_midi_map(map, cx));
+        command(&shell, cx, FileCommand::Save);
+        store.state().controllers_own.take()
+    };
+    // Beim Öffnen gab es keine Datei: liegt beim Speichern doch eine da, ist sie fremd.
+    command(&shell, cx, FileCommand::Open(Some(file.clone())));
+    assert_eq!(save(cx, midi_map(track, false)), Some(false));
+    let status = shell.read_with(cx, |s, _| s.status.as_ref().unwrap().0.to_string());
+    assert_eq!(status, "beiseite");
+    assert_eq!(save(cx, midi_map(track, true)), Some(true), "geschrieben");
+    assert_eq!(save(cx, MidiMap::default()), Some(true), "gelöscht");
+    assert_eq!(save(cx, midi_map(track, false)), Some(false), "keine da");
+
+    command(&shell, cx, FileCommand::New);
+    command(&shell, cx, FileCommand::Open(Some(file)));
+    assert_eq!(save(cx, midi_map(track, true)), Some(true), "gelesen");
+
+    // Speichern unter: neben der neuen Datei kann eine fremde liegen.
+    command(&shell, cx, FileCommand::SaveAs);
+    pick(cx, "/projects/Song");
+    assert_eq!(store.state().controllers_own.take(), Some(false));
 }

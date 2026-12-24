@@ -105,9 +105,16 @@ pub trait ProjectStore: Send + Sync {
     fn save(&self, request: &SaveRequest) -> Result<Saved, String>;
 
     /// Schreibt die MIDI Zuweisungen neben die Projektdatei `file` (ADR 0071), nach einem
-    /// gelungenen [`Self::save`]. Ohne Zuweisungen entfernt es ihre Datei.
-    fn save_controllers(&self, _file: &Path, _map: &MidiMap) -> Result<(), String> {
-        Ok(())
+    /// gelungenen [`Self::save`]. Ohne Zuweisungen entfernt es ihre Datei. `own` heißt, dass
+    /// die Datei genau das enthält, was dieses Projekt zuletzt las oder schrieb. Eine andere
+    /// bleibt unter einem neuen Namen erhalten, der Text sagt es.
+    fn save_controllers(
+        &self,
+        _file: &Path,
+        _map: &MidiMap,
+        _own: bool,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     /// Liest die MIDI Zuweisungen zur Projektdatei `file`. Was sich nicht lesen lässt, fehlt in
