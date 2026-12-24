@@ -84,7 +84,7 @@ impl Effect for Boxed {
 
 #[test]
 fn every_effect_delays_by_exactly_what_it_reports() {
-    for sr in [44_100.0, 48_000.0, 96_000.0] {
+    for sr in [32_000.0, 44_100.0, 48_000.0, 64_000.0, 96_000.0] {
         for (name, told, mut fx) in all(sr) {
             let (lag, height) = measure(&mut *fx, told + 500);
             println!("{name} {sr}: gemeldet {told}, gemessen {lag}, Hoehe {height:.3}");

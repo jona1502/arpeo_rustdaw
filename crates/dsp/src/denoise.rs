@@ -157,10 +157,17 @@ impl Denoise {
         } else {
             48_000.0
         };
-        let size = FFT_SIZE
-            * ((sr / 48_000.0).round() as usize)
-                .clamp(1, 4)
-                .next_power_of_two();
+        // Bei kleinen Raten kuerzer, damit ein Hop nie laenger als 4 ms dauert.
+        let size = match sr {
+            ..16_000.0 => FFT_SIZE / 4,
+            ..32_000.0 => FFT_SIZE / 2,
+            _ => {
+                FFT_SIZE
+                    * ((sr / 48_000.0).round() as usize)
+                        .clamp(1, 4)
+                        .next_power_of_two()
+            }
+        };
         let (hop, bins) = (size / HOPS, size / 2 + 1);
         let (window, fade) = windows(size, hop);
         let mut planner = RealFftPlanner::<f32>::new();

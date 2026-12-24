@@ -24,7 +24,7 @@
 //!
 //! Bei steilen Einstellungen klingt hoechstens 3 ms lang etwas vor dem Anschlag.
 
-use super::room::conv::{Convolver, block_len};
+use super::room::conv::Convolver;
 use super::{Param, RackEffect, Unit};
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::{flush_denormal, sanitize};
@@ -67,8 +67,8 @@ pub const PARAMS: [Param; 15] = [
 ];
 
 const INPUT_LIMIT: f32 = 1_000.0;
-/// Laengste Dauer der kleinsten Partition in Sekunden.
-const BLOCK_SECS: f32 = 0.001;
+/// Laengste Verzoegerung in Sekunden, danach richtet sich die kleinste Partition.
+const LATENCY_SECS: f32 = 0.004;
 /// Partitionen der beiden Stufen, die zweite hat achtfache Groesse.
 const LARGE: usize = 8;
 const PARTS: [usize; 2] = [15, 14];
@@ -76,6 +76,13 @@ const PARTS: [usize; 2] = [15, 14];
 const DESIGN: usize = 128;
 /// Mitte der Antwort in halben Partitionen.
 const CENTRE_HALVES: usize = 9;
+
+/// Groesste Zweierpotenz, mit der Mitte und ein Block in `LATENCY_SECS` passen.
+fn block_len(sr: f32) -> usize {
+    let most = (LATENCY_SECS * sr) as usize * 2 / (CENTRE_HALVES + 2);
+    (most / 2 + 1).next_power_of_two().max(4)
+}
+
 /// Bis zu diesem Anteil der Mitte zaehlt das Cepstrum als kurz.
 const SHORT: f32 = 0.6;
 /// Kleinster Betrag im Entwurf. Der Logarithmus von 0 waere unendlich.
@@ -307,7 +314,7 @@ impl LinearEq {
         } else {
             48_000.0
         };
-        let block = block_len(sr, BLOCK_SECS);
+        let block = block_len(sr);
         let len = DESIGN * block;
         let mut planner = RealFftPlanner::new();
         let forward = planner.plan_fft_forward(len);
