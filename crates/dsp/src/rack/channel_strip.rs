@@ -8,6 +8,7 @@
 //! Hochpass am unteren, Tiefpass am oberen und Gate am unteren Anschlag sind aus.
 
 use super::amp::{FADE_SECS, SMOOTH_SECS, clean_input, db_to_lin, defaults, store, valid_rate};
+use super::tape_echo::{Sweep, tune_now};
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind, StereoBiquad};
 use crate::compressor::Compressor;
@@ -46,9 +47,10 @@ pub const PARAMS: [Param; 15] = [
     Param::linear("Ausgang", (-24.0, 12.0), 2.0, Unit::Db),
 ];
 
-/// Filter, das sich weich zu und wegschalten laesst.
+/// Filter, das sich weich zu und wegschalten laesst. Seine Frequenz gleitet, siehe [`Sweep`].
 struct Switched {
     filters: [Biquad; 2],
+    freq: Sweep,
     amount: Ramp,
 }
 
@@ -56,19 +58,25 @@ impl Switched {
     fn new(sr: f32, kind: FilterKind) -> Self {
         Self {
             filters: [0, 1].map(|_| Biquad::new(sr, kind, 1_000.0, FRAC_1_SQRT_2, 0.0)),
+            freq: Sweep::new(1_000.0, sr),
             amount: Ramp::new(0.0, ramp_len(FADE_SECS, sr)),
         }
     }
 
     fn set(&mut self, hz: f32, on: bool) {
-        for f in &mut self.filters {
-            f.set_params(hz, FRAC_1_SQRT_2, 0.0);
-        }
+        self.freq.set(hz);
         self.amount.set_target(if on { 1.0 } else { 0.0 });
     }
 
+    fn tune(&mut self, hz: f32) {
+        for f in &mut self.filters {
+            tune_now(f, hz, FRAC_1_SQRT_2);
+        }
+    }
+
     fn snap(&mut self) {
-        self.filters.iter_mut().for_each(Biquad::snap);
+        let hz = self.freq.snap();
+        self.tune(hz);
         self.amount.snap();
     }
 
@@ -78,10 +86,16 @@ impl Switched {
 
     fn set_sample_rate(&mut self, sr: f32) {
         self.filters.iter_mut().for_each(|f| f.set_sample_rate(sr));
+        let hz = self.freq.snap();
+        self.freq = Sweep::new(hz, sr);
+        self.tune(hz);
         self.amount = Ramp::new(self.amount.target(), ramp_len(FADE_SECS, sr));
     }
 
     fn tick(&mut self, x: [f32; 2]) -> [f32; 2] {
+        if let Some(hz) = self.freq.tick() {
+            self.tune(hz);
+        }
         let amount = self.amount.tick();
         let [a, b] = &mut self.filters;
         let wet = [a.process_sample(x[0]), b.process_sample(x[1])];
