@@ -1274,6 +1274,35 @@ mod tests {
         assert!((25.0..=50.0).contains(&natural), "{natural}");
     }
 
+    /// Eine Stimme genau auf der Note braucht keine Korrektur, das Trockensignal darf sich mit
+    /// dem Effekt nicht ausloeschen.
+    #[test]
+    fn half_mix_of_a_voice_in_tune_does_not_comb() {
+        let mut worst = (0.0f64, f64::MIN);
+        for (note, off) in [
+            (40.0, 0.0),
+            (45.0, 0.01),
+            (57.0, 0.0),
+            (60.0, -0.01),
+            (64.0, 0.0),
+            (69.0, 0.0),
+        ] {
+            let x = voice(SR, 1.0, |_| note_hz(note + off));
+            let mut fx = Tuner::new(SR);
+            for (i, v) in [(2, 0.0), (5, 0.0), (6, 0.5)] {
+                fx.set_param(i, v);
+            }
+            let (l, _) = run(&mut fx, &x);
+            let dry = &x[24_000 - fx.latency_samples()..];
+            let rest: Vec<f32> = l[24_000..].iter().zip(dry).map(|(a, b)| a - b).collect();
+            let gain = db(rms(&l[24_000..]) / rms(&x[24_000..]));
+            let rest = db(rms(&rest) / rms(&x));
+            println!("Mix 50 % auf Note {note}: {gain:.2} dB, Abweichung {rest:.1} dB");
+            worst = (worst.0.max(gain.abs()), worst.1.max(rest));
+        }
+        assert!(worst.0 < 0.5 && worst.1 < -15.0, "{worst:.1?}");
+    }
+
     #[test]
     fn slow_tempo_glides_to_the_note() {
         let mut fx = Tuner::new(SR);
