@@ -117,6 +117,7 @@ use crate::timeline::autorec::Recorder;
 use crate::timeline::edit::resize_edit;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::loading::LOAD_FRAME;
+use crate::timeline::plugin_params::PluginParams;
 use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
@@ -808,6 +809,10 @@ pub struct Shell {
     analyzed: Option<Key>,
     /// Aufnahme von Automation (Touch, Latch, Write), siehe [`record`].
     rec: Recorder,
+    /// Die Parameter der Plugins, wie Zeitleiste und Aufnahme der Automation sie kennen, mit dem
+    /// Stand von Projekt und Plugins, aus dem sie stammen.
+    lane_params: Arc<PluginParams>,
+    lane_params_of: Option<(u64, u64)>,
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
     _poller: Task<()>,
@@ -1089,6 +1094,8 @@ impl Shell {
             load_frame: Instant::now(),
             analyzed: None,
             rec: Recorder::new(),
+            lane_params: Arc::default(),
+            lane_params_of: None,
             files: ProjectFiles::new(),
             _poller: poller,
         };
@@ -1290,10 +1297,33 @@ impl Shell {
             self.browser.update(cx, |_, cx| cx.notify());
         }
         let views = self.plugin_instances.revision();
+        let stand = (self.song_page.read(cx).revision(), views);
+        if self.lane_params_of.replace(stand) != Some(stand) {
+            self.sync_lane_params(cx);
+        }
         std::mem::replace(&mut self.plugin_views, views) != views && !self.effects.keys().is_empty()
     }
 
-    /// Setzt einen Parameter eines Plugins.
+    /// Führt nach, welche Parameter der Plugins die Automation kennt.
+    fn sync_lane_params(&mut self, cx: &mut Context<Self>) {
+        let params = PluginParams::collect(
+            self.song_page.read(cx).project(),
+            &*self.plugin_instances,
+            &self.lane_params,
+        );
+        if params != *self.lane_params {
+            self.set_lane_params(Arc::new(params), cx);
+        }
+    }
+
+    fn set_lane_params(&mut self, params: Arc<PluginParams>, cx: &mut Context<Self>) {
+        self.lane_params = params.clone();
+        self.rec.set_plugin_params(params.clone());
+        self.song_page
+            .update(cx, |page, cx| page.set_plugin_params(params, cx));
+    }
+
+    /// Setzt einen Parameter eines Plugins, auch für die Aufnahme von Automation.
     pub(crate) fn set_plugin_param(
         &mut self,
         instance: u64,
@@ -1301,6 +1331,7 @@ impl Shell {
         value: f64,
         cx: &mut Context<Self>,
     ) {
+        self.rec_plugin(instance, id, value, cx);
         self.plugin_instances.set_param(instance, id, value);
         cx.notify();
     }

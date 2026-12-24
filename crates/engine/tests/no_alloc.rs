@@ -2186,7 +2186,11 @@ fn render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees() {
 /// Instanz.
 #[test]
 fn external_instruments_neither_allocate_nor_free() {
-    use rustdaw_engine::{ExternalFx, ExternalNote, ExternalTransport, InsertTarget, PlanTrack};
+    use rustdaw_engine::{
+        ExternalFx, ExternalNote, ExternalTransport, InsertTarget, PlanLane, PlanPoint, PlanTarget,
+        PlanTrack,
+    };
+    use rustdaw_model::PointCurve;
     struct Tone {
         token: u64,
         level: f32,
@@ -2211,6 +2215,10 @@ fn external_instruments_neither_allocate_nor_free() {
         fn all_notes_off(&mut self) {
             self.level = 0.0;
         }
+        fn set_param(&mut self, _id: u32, value: f32) -> bool {
+            self.level *= 1.0 - value * 0.01;
+            true
+        }
         fn set_transport(&mut self, _transport: ExternalTransport) {}
     }
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -2221,6 +2229,22 @@ fn external_instruments_neither_allocate_nor_free() {
             .map(|i| PlanTrack {
                 inserts: Some(i),
                 ..PlanTrack::default()
+            })
+            .collect();
+        p.lanes = (0..3)
+            .map(|track| PlanLane {
+                id: track as u32,
+                target: PlanTarget::External {
+                    track,
+                    slot: 1,
+                    param: 5,
+                },
+                points: Box::new([0, 9000].map(|sample| PlanPoint {
+                    sample,
+                    value: sample as f32 / 9000.0,
+                    curve: PointCurve::Linear,
+                })),
+                scale: None,
             })
             .collect();
         p

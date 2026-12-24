@@ -461,6 +461,9 @@ impl Shell {
         self.punch_take = None;
         self.loop_take = None;
         self.rec = Recorder::new();
+        // Die Instanzen zählen je Projekt, die Namen des alten gälten sonst weiter.
+        self.lane_params_of = None;
+        self.set_lane_params(Arc::default(), cx);
         self.chord_flow = ChordFlow::new();
         self.piano_key = None;
         self.mixer_revision = None;

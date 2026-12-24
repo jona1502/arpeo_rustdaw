@@ -13,6 +13,9 @@
 //!   siehe `insert_params`), die Art folgt aus dem Namen des Platzes ([`FxKind::from_name`]).
 //!   Anzeige in der Einheit des Reglers ([`KnobSpec`](crate::widgets::knob::KnobSpec)).
 //!
+//! * Parameter eines Plugins: `ParamId` ist die Kennung im Plugin, Name und Bereich kommen aus
+//!   [`PluginParams`], sobald das Plugin läuft.
+//!
 //! Ein Ziel kann verschwinden (Send ohne Ziel, leerer Platz, anderer Effekt). Die Lane bleibt
 //! dann im Projekt und wird als "Ziel fehlt" gedimmt gezeigt ([`LaneInfo::missing`]).
 
@@ -21,6 +24,7 @@ use rustdaw_model::{AutoLane, AutoPoint, AutoTarget, ParamId, PointCurve, Projec
 use crate::fx_params::{FxKind, FxParam};
 use crate::mixer::format_db;
 use crate::mixer::layout::slot_letter;
+use crate::timeline::plugin_params::{LaneParam, ParamRange, PluginParams};
 use crate::widgets::slider::Scale;
 
 /// Wem eine Lane gehört: einer Spur (`Track::lanes`) oder dem Master (`Project::master_lanes`).
@@ -63,6 +67,8 @@ pub enum LaneScale {
     Switch,
     /// Parameter eines eingebauten Effekts.
     Fx(FxParam),
+    /// Parameter eines Plugins.
+    Plugin(ParamRange),
     /// Unbekannter Parameter (Ziel fehlt): Anteil in Prozent.
     Plain,
 }
@@ -88,6 +94,7 @@ impl LaneScale {
             }
             Self::Switch => if value >= 0.5 { "an" } else { "aus" }.to_owned(),
             Self::Fx(param) => param.value_text(value),
+            Self::Plugin(range) => range.text(value),
             Self::Plain => format!("{} %", (value * 100.0).round() as u32),
         }
     }
@@ -97,7 +104,7 @@ impl LaneScale {
         match self {
             Self::Level => Some(Scale::Level.to_frac(0.0)),
             Self::Pan => Some(Scale::Pan.to_frac(0.0)),
-            Self::Switch | Self::Fx(_) | Self::Plain => None,
+            Self::Switch | Self::Fx(_) | Self::Plugin(_) | Self::Plain => None,
         }
     }
 
@@ -107,6 +114,7 @@ impl LaneScale {
         match self {
             Self::Switch => Some(2),
             Self::Fx(param) => param.steps(),
+            Self::Plugin(range) => range.steps(),
             Self::Level | Self::Pan | Self::Plain => None,
         }
     }
@@ -142,11 +150,30 @@ pub struct LaneInfo {
 /// Zusatz im Namen einer Lane, deren Ziel fehlt.
 pub const MISSING_SUFFIX: &str = "Ziel fehlt";
 
-/// Der Insert Platz mit Name und Art des Effekts, `None` bei leerem Platz, einem Plugin ohne
-/// Tabelle (nicht eingebaut) und außerhalb der Plätze.
-fn insert_fx(slots: &[Slot], slot: u8) -> Option<(&str, FxKind)> {
+/// Der Inhalt eines Insert Platzes, soweit seine Parameter bekannt sind.
+enum Effect<'a> {
+    /// Ein eingebauter Effekt.
+    BuiltIn(FxKind),
+    /// Ein Plugin mit seinen Parametern.
+    Plugin(&'a [LaneParam]),
+}
+
+/// Der Insert Platz mit Name und Inhalt, `None` bei leerem Platz, einem Namen ohne eingebauten
+/// Effekt und außerhalb der Plätze.
+fn insert_fx<'a>(
+    slots: &'a [Slot],
+    params: &'a PluginParams,
+    slot: u8,
+) -> Option<(&'a str, Effect<'a>)> {
     match slots.get(usize::from(slot))? {
-        Slot::Plugin { name, .. } => FxKind::from_name(name).map(|kind| (name.as_str(), kind)),
+        Slot::Plugin {
+            name,
+            external: Some(plugin),
+            ..
+        } => Some((name, Effect::Plugin(params.of(plugin.instance)))),
+        Slot::Plugin { name, .. } => {
+            FxKind::from_name(name).map(|kind| (name.as_str(), Effect::BuiltIn(kind)))
+        }
         Slot::Empty => None,
     }
 }
@@ -163,8 +190,8 @@ fn slot_char(slot: u8) -> char {
     slot_letter(usize::from(slot))
 }
 
-/// Beschreibt das Ziel gegen den Stand des Projekts.
-pub fn describe(project: &Project, target: AutoTarget) -> LaneInfo {
+/// Beschreibt das Ziel gegen den Stand des Projekts und die bekannten Plugin Parameter.
+pub fn describe(project: &Project, params: &PluginParams, target: AutoTarget) -> LaneInfo {
     let simple = |label: &str, scale| LaneInfo {
         label: label.to_owned(),
         scale,
@@ -195,14 +222,21 @@ pub fn describe(project: &Project, target: AutoTarget) -> LaneInfo {
         AutoTarget::Insert { slot, param, .. } | AutoTarget::MasterInsert { slot, param } => {
             let owner = owner_of(target);
             let index = usize::try_from(param.0).unwrap_or(usize::MAX);
-            let found = insert_fx(inserts_of(project, owner), slot).and_then(|(name, kind)| {
-                let p = kind.param(index).filter(|_| kind.automatable(index))?;
-                Some((name, kind.param_label(index)?, p))
+            let slots = inserts_of(project, owner);
+            let found = insert_fx(slots, params, slot).and_then(|(name, fx)| match fx {
+                Effect::BuiltIn(kind) => {
+                    let p = kind.param(index).filter(|_| kind.automatable(index))?;
+                    Some((name, kind.param_label(index)?, LaneScale::Fx(p)))
+                }
+                Effect::Plugin(list) => {
+                    let p = list.iter().find(|p| p.id == param.0)?;
+                    Some((name, p.name.clone(), LaneScale::Plugin(p.range)))
+                }
             });
             match found {
-                Some((name, label, p)) => LaneInfo {
+                Some((name, label, scale)) => LaneInfo {
                     label: format!("{} {name} \u{b7} {label}", slot_char(slot)),
-                    scale: LaneScale::Fx(p),
+                    scale,
                     missing: false,
                 },
                 None => LaneInfo {
@@ -227,7 +261,7 @@ pub fn head_label(info: &LaneInfo) -> String {
 /// Der normalisierte Wert, den das Ziel ohne Lane hat (eine leere Lane zeigt ihn gestrichelt):
 /// Fader, Pan und Mute der Spur, Pegel des Sends, bei Master Lautstärke und Insert Parametern
 /// der Standard (der Regler steht nicht im Projekt).
-pub fn fixed_value(project: &Project, target: AutoTarget) -> f32 {
+pub fn fixed_value(project: &Project, params: &PluginParams, target: AutoTarget) -> f32 {
     match target {
         AutoTarget::TrackVolume(t) => project
             .track(t)
@@ -241,19 +275,25 @@ pub fn fixed_value(project: &Project, target: AutoTarget) -> f32 {
             .and_then(|t| t.sends.get(usize::from(slot)))
             .map_or(0.5, |s| Scale::Level.to_frac(s.level_db)),
         AutoTarget::MasterVolume => Scale::Level.to_frac(0.0),
-        AutoTarget::Insert { .. } | AutoTarget::MasterInsert { .. } => {
-            match describe(project, target).scale {
-                LaneScale::Fx(p) => p.default_frac(),
-                _ => 0.5,
-            }
+        AutoTarget::Insert { slot, param, .. } | AutoTarget::MasterInsert { slot, param } => {
+            let slots = inserts_of(project, owner_of(target));
+            let value = insert_fx(slots, params, slot).and_then(|(_, fx)| match fx {
+                Effect::BuiltIn(kind) => {
+                    let index = usize::try_from(param.0).ok()?;
+                    let p = kind.param(index).filter(|_| kind.automatable(index))?;
+                    Some(p.default_frac())
+                }
+                Effect::Plugin(list) => list.iter().find(|p| p.id == param.0).map(|p| p.default),
+            });
+            value.unwrap_or(0.5)
         }
     }
 }
 
 /// Die Lane mit gestuften Werten: alle Punkte auf einer Stufe und mit `Hold` (Mute, Schalter und
 /// Wahl springen, sie laufen nicht). Eine Lane mit stufenlosem Ziel bleibt unverändert.
-pub fn normalize_steps(project: &Project, lane: &AutoLane) -> AutoLane {
-    let scale = describe(project, lane.target).scale;
+pub fn normalize_steps(project: &Project, params: &PluginParams, lane: &AutoLane) -> AutoLane {
+    let scale = describe(project, params, lane.target).scale;
     if scale.steps().is_none() {
         return lane.clone();
     }
@@ -325,7 +365,7 @@ pub fn entry_at<'a>(entries: &'a [MenuEntry], path: &[usize]) -> Option<&'a Menu
 /// Lautstärke, Pan, Mute, die belegten Sends (je mit dem Namen des Ziels) und die belegten
 /// Inserts mit ihren automatisierbaren Parametern, beim Master Lautstärke und seine Inserts.
 /// Ziele mit einer Lane sind `taken`. Eine Spur, die es nicht gibt, hat keine Einträge.
-pub fn add_menu(project: &Project, owner: LaneOwner) -> Vec<MenuEntry> {
+pub fn add_menu(project: &Project, params: &PluginParams, owner: LaneOwner) -> Vec<MenuEntry> {
     let lanes = lanes_of(project, owner);
     let taken = |target: AutoTarget| lanes.iter().any(|l| l.target == target);
     let leaf = |label: &str, target: AutoTarget| MenuEntry::Target {
@@ -376,14 +416,20 @@ pub fn add_menu(project: &Project, owner: LaneOwner) -> Vec<MenuEntry> {
         .enumerate()
         .filter_map(|(slot, _)| {
             let slot = u8::try_from(slot).ok()?;
-            let (name, kind) = insert_fx(inserts_of(project, owner), slot)?;
-            let children = (0..kind.param_count())
-                .filter(|&i| kind.automatable(i))
-                .filter_map(|i| {
-                    let param = u32::try_from(i).ok()?;
-                    Some(leaf(&kind.param_label(i)?, insert_target(slot, param)))
-                })
-                .collect();
+            let (name, fx) = insert_fx(inserts_of(project, owner), params, slot)?;
+            let children = match fx {
+                Effect::BuiltIn(kind) => (0..kind.param_count())
+                    .filter(|&i| kind.automatable(i))
+                    .filter_map(|i| {
+                        let param = u32::try_from(i).ok()?;
+                        Some(leaf(&kind.param_label(i)?, insert_target(slot, param)))
+                    })
+                    .collect(),
+                Effect::Plugin(list) => list
+                    .iter()
+                    .map(|p| leaf(&p.name, insert_target(slot, p.id)))
+                    .collect(),
+            };
             Some(MenuEntry::Group {
                 label: format!("{} {name}", slot_char(slot)),
                 children,
@@ -397,15 +443,102 @@ pub fn add_menu(project: &Project, owner: LaneOwner) -> Vec<MenuEntry> {
     out
 }
 
-/// Ob der Besitzer noch ein freies Ziel hat, also ob die Zeile "+ Lane" gebraucht wird.
+/// Ob der Besitzer noch ein freies Ziel hat, also ob die Zeile "+ Lane" gebraucht wird. Ein Plugin
+/// zählt immer als frei: die Zeile soll nicht springen, wenn es seine Parameter meldet.
 pub fn has_free_target(project: &Project, owner: LaneOwner) -> bool {
-    add_menu(project, owner).iter().any(MenuEntry::enabled)
+    inserts_of(project, owner)
+        .iter()
+        .any(|s| s.external().is_some())
+        || add_menu(project, &PluginParams::default(), owner)
+            .iter()
+            .any(MenuEntry::enabled)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{LaneId, Rgb, Send, Track, TrackKind};
+    use rustdaw_model::{LaneId, PluginRef, Rgb, Send, Track, TrackKind};
+
+    // Die meisten Ziele kommen ohne Plugins aus.
+    fn describe(project: &Project, target: AutoTarget) -> LaneInfo {
+        super::describe(project, &PluginParams::default(), target)
+    }
+    fn fixed_value(project: &Project, target: AutoTarget) -> f32 {
+        super::fixed_value(project, &PluginParams::default(), target)
+    }
+    fn normalize_steps(project: &Project, lane: &AutoLane) -> AutoLane {
+        super::normalize_steps(project, &PluginParams::default(), lane)
+    }
+    fn add_menu(project: &Project, owner: LaneOwner) -> Vec<MenuEntry> {
+        super::add_menu(project, &PluginParams::default(), owner)
+    }
+
+    /// Ein Plugin mit zwei Parametern, einer davon gestuft.
+    #[test]
+    fn plugins_offer_their_own_parameters() {
+        let mut p = project();
+        let t = drums(&p);
+        // Der Name gleicht einem eingebauten Effekt, es bleibt ein Plugin.
+        p.tracks[0].inserts[2] = Slot::Plugin {
+            name: "EQ".to_owned(),
+            bypass: false,
+            external: Some(PluginRef {
+                id: "a.b".to_owned(),
+                path: "/x.clap".into(),
+                instance: 9,
+                instrument: false,
+            }),
+        };
+        let param = |id, name: &str, max, stepped| LaneParam {
+            id,
+            name: name.to_owned(),
+            range: ParamRange {
+                min: 0.0,
+                max,
+                stepped,
+            },
+            default: 0.25,
+        };
+        let params = PluginParams::with(
+            9,
+            vec![param(900, "Drive", 10.0, false), param(4, "Art", 2.0, true)],
+        );
+        let target = |id| AutoTarget::Insert {
+            track: t,
+            slot: 2,
+            param: ParamId(id),
+        };
+        let info = super::describe(&p, &params, target(900));
+        assert_eq!(
+            (info.label.as_str(), info.missing),
+            ("C EQ \u{b7} Drive", false)
+        );
+        assert_eq!(info.scale.value_text(0.5), "5.00");
+        assert_eq!(super::fixed_value(&p, &params, target(900)), 0.25);
+        // Nicht gemeldet, oder das Plugin läuft noch nicht: das Ziel fehlt, die Lane bleibt.
+        assert!(super::describe(&p, &params, target(1)).missing);
+        assert!(describe(&p, target(900)).missing);
+
+        let menu = super::add_menu(&p, &params, LaneOwner::Track(t));
+        assert_eq!(
+            entry_at(&menu, &[4, 1, 0]),
+            Some(&MenuEntry::Target {
+                label: "Drive".to_owned(),
+                target: target(900),
+                taken: false
+            })
+        );
+        let mut lane = AutoLane::new(LaneId(1), target(4));
+        lane.insert_point(AutoPoint {
+            tick: rustdaw_model::Tick(0),
+            value: 0.6,
+            curve: PointCurve::Linear,
+        });
+        let stepped = super::normalize_steps(&p, &params, &lane);
+        assert_eq!(stepped.points[0].value, 0.5);
+        assert_eq!(stepped.points[0].curve, PointCurve::Hold);
+        assert!(has_free_target(&p, LaneOwner::Track(t)));
+    }
 
     fn fx(name: &str) -> Slot {
         Slot::Plugin {

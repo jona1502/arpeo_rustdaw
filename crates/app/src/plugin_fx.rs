@@ -147,6 +147,10 @@ impl ExternalFx for HostedFx {
         self.audio.all_notes_off();
     }
 
+    fn set_param(&mut self, id: u32, value: f32) -> bool {
+        self.audio.automate(id, value)
+    }
+
     fn set_transport(&mut self, t: ExternalTransport) {
         let ppq = PPQ as f64;
         self.audio.set_transport(Transport {
@@ -175,6 +179,9 @@ impl ExternalFx for SilentInstrument {
     fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
     fn note(&mut self, _note: ExternalNote) {}
     fn all_notes_off(&mut self) {}
+    fn set_param(&mut self, _id: u32, _value: f32) -> bool {
+        false
+    }
     fn set_transport(&mut self, _transport: ExternalTransport) {}
 }
 

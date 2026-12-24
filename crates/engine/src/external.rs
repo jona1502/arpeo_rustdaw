@@ -57,6 +57,10 @@ pub trait ExternalFx: Send {
     fn note(&mut self, note: ExternalNote);
     /// Laesst alle Noten los.
     fn all_notes_off(&mut self);
+    /// Setzt den Parameter `id` der Instanz ab dem naechsten Stueck, `value` normalisiert von 0 bis
+    /// 1 ueber seinen Bereich. `false`, wenn der Wert gerade nicht ankommt, dann fragt die Engine
+    /// mit dem naechsten Stueck wieder.
+    fn set_param(&mut self, id: u32, value: f32) -> bool;
     /// Stand der Wiedergabe fuer das naechste Stueck.
     fn set_transport(&mut self, transport: ExternalTransport);
 }
@@ -77,6 +81,9 @@ impl ExternalFx for Absent {
     fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
     fn note(&mut self, _note: ExternalNote) {}
     fn all_notes_off(&mut self) {}
+    fn set_param(&mut self, _id: u32, _value: f32) -> bool {
+        false
+    }
     fn set_transport(&mut self, _transport: ExternalTransport) {}
 }
 
@@ -133,6 +140,10 @@ impl ExternalInsert {
     pub(crate) fn all_notes_off(&mut self) {
         self.held = 0;
         self.fx.all_notes_off();
+    }
+
+    pub(crate) fn set_param(&mut self, id: u32, value: f32) -> bool {
+        self.fx.set_param(id, value)
     }
 
     pub(crate) fn set_transport(&mut self, transport: ExternalTransport) {

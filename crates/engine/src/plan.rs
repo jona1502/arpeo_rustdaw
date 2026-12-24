@@ -435,6 +435,12 @@ pub enum PlanTarget {
         param: u8,
         kind: InsertKind,
     },
+    /// Parameter `param` der fremden Instanz (Plugin) im Insert Platz `slot` der Plan Spur. Die
+    /// Werte sind normalisiert und bleiben es, den Bereich kennt nur das Plugin. Die Kennung
+    /// vergibt das Plugin. Steckt im Platz keine fremde Instanz, ist die Lane ohne Wirkung.
+    External { track: usize, slot: u8, param: u32 },
+    /// Wie [`PlanTarget::External`], im Insert Platz des Masters.
+    MasterExternal { slot: u8, param: u32 },
 }
 
 impl PlanTarget {
@@ -445,8 +451,9 @@ impl PlanTarget {
             | Self::TrackPan(t)
             | Self::TrackMute(t)
             | Self::Send { track: t, .. }
-            | Self::Insert { track: t, .. } => Some(t),
-            Self::MasterVolume | Self::MasterInsert { .. } => None,
+            | Self::Insert { track: t, .. }
+            | Self::External { track: t, .. } => Some(t),
+            Self::MasterVolume | Self::MasterInsert { .. } | Self::MasterExternal { .. } => None,
         }
     }
 
@@ -465,6 +472,9 @@ impl PlanTarget {
             | Self::MasterInsert { slot, param, kind } => {
                 usize::from(slot) < INSERT_SLOTS && param < kind.param_count()
             }
+            Self::External { slot, .. } | Self::MasterExternal { slot, .. } => {
+                usize::from(slot) < INSERT_SLOTS
+            }
             _ => true,
         }
     }
@@ -475,7 +485,11 @@ impl PlanTarget {
             Self::TrackVolume(_) | Self::Send { .. } => (LANE_SILENT_DB, LANE_MAX_DB),
             Self::TrackPan(_) => (-1.0, 1.0),
             Self::MasterVolume => (LANE_SILENT_DB, LANE_MASTER_MAX_DB),
-            Self::TrackMute(_) | Self::Insert { .. } | Self::MasterInsert { .. } => (0.0, 1.0),
+            Self::TrackMute(_)
+            | Self::Insert { .. }
+            | Self::MasterInsert { .. }
+            | Self::External { .. }
+            | Self::MasterExternal { .. } => (0.0, 1.0),
         }
     }
 }

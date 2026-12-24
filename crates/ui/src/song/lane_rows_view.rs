@@ -25,6 +25,7 @@ use crate::timeline::autolane::mode_label;
 use crate::timeline::lane_target::{
     LaneOwner, MenuEntry, add_menu, describe, entry_at, has_free_target, head_label,
 };
+use crate::timeline::plugin_params::PluginParams;
 
 /// Einrückung der Lane Zeilen: unter dem Namen der Spur, hinter dem Pfeil.
 const LANE_INDENT: f32 = CHEVRON_PAD_L + CHEVRON_W;
@@ -49,7 +50,8 @@ pub fn lane_row(
     let t = *theme;
     let lane_id = lane.id;
     let key = owner_key(owner);
-    let info = describe(project, lane.target);
+    let none = PluginParams::default();
+    let info = describe(project, ui.params.unwrap_or(&none), lane.target);
     let name = head_label(&info);
     let off = lane.mode == AutoMode::Off || info.missing;
     // Aufnehmende Modi (Touch, Latch, Write) leuchten in der Farbe der scharfen Aufnahme.
@@ -228,13 +230,14 @@ const MENU_MAX_H: f32 = 360.0;
 /// und leere Untermenüs sind ausgegraut und tun nichts. `None`, wenn kein Menü offen ist.
 pub fn menu(
     project: &Project,
+    params: &PluginParams,
     state: Option<&LaneMenu<Point<Pixels>>>,
     theme: &Theme,
     cx: &mut Context<SongPage>,
 ) -> Option<AnyElement> {
     let t = *theme;
     let state = state?;
-    let root = add_menu(project, state.owner);
+    let root = add_menu(project, params, state.owner);
     // Der Pfad zeigt auf das offene Untermenü; ein ungültiger Pfad zeigt die Wurzel.
     let (title, entries): (Option<&str>, &[MenuEntry]) = match entry_at(&root, &state.path) {
         Some(MenuEntry::Group { label, children }) => (Some(label.as_str()), children.as_slice()),

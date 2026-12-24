@@ -954,6 +954,17 @@ impl InsertChain {
             .is_some_and(|fx| fx.set_param(param, value))
     }
 
+    /// Setzt den Parameter `id` der fremden Instanz im Platz, normalisiert von 0 bis 1. `false` ohne
+    /// Instanz oder wenn sie den Wert gerade nicht annimmt.
+    pub(crate) fn set_external_param(&mut self, slot: usize, id: u32, value: f32) -> bool {
+        match self.slots.get_mut(slot).and_then(|s| s.fx.as_deref_mut()) {
+            Some(InsertFx::External(fx)) if value.is_finite() => {
+                fx.set_param(id, value.clamp(0.0, 1.0))
+            }
+            _ => false,
+        }
+    }
+
     /// Schickt das Signal der Reihe nach durch alle Plaetze, die belegt und nicht (fertig) im Bypass
     /// sind. Eine leere Kette fasst die Puffer nicht an. Kompressor und Gate hoeren auf sein eigenes
     /// Eingangssignal.

@@ -143,7 +143,7 @@ impl TimelineView {
         after: AutoLane,
         cx: &mut Context<Self>,
     ) {
-        let after = normalize_steps(&self.project, &after);
+        let after = normalize_steps(&self.project, &self.plugin_params, &after);
         if after == before {
             return;
         }
@@ -389,7 +389,7 @@ impl TimelineView {
     pub(super) fn update_lane_hover(&mut self, x: f32, y: f32) -> bool {
         let tip = self.lane_row_at(y).and_then(|row| {
             let lane = row.lane?;
-            let scale = describe(&self.project, lane.target).scale;
+            let scale = describe(&self.project, &self.plugin_params, lane.target).scale;
             let ly = y - row.top;
             let value = match lane_logic::hit(&lane, &self.viewport, row.h, x, ly) {
                 lane_logic::Hit::Point(tick) => lane.points.iter().find(|p| p.tick == tick)?.value,
@@ -419,6 +419,7 @@ impl TimelineView {
                 .map(|(_, t)| t.clone())
                 .unwrap_or_default(),
             recording: self.lane_recording.clone(),
+            params: self.plugin_params.clone(),
             ..LaneInput::default()
         };
         if let Some(drag) = &self.lane_drag {
@@ -431,7 +432,8 @@ impl TimelineView {
                     let (tick, value) = points.current();
                     input.preview = Some(points.preview());
                     input.active_point = Some(tick);
-                    let scale = describe(&self.project, drag.before.target).scale;
+                    let scale =
+                        describe(&self.project, &self.plugin_params, drag.before.target).scale;
                     input.tip = Some(LaneTip {
                         x: self.viewport.tick_to_x(tick) as f32,
                         y: value_y(value, h),

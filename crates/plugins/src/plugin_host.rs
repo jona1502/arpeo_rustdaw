@@ -59,7 +59,8 @@ use rustix::thread::futex;
 use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
 use crate::host_callbacks::{Host, HostAudio, HostMain, HostShared, Signals, Watches};
 use crate::shm::{
-    NOTE_RING, PackedNote, RESULT_BAD_BLOCK, RESULT_OK, RESULT_PLUGIN_ERROR, SharedBlock, now_ns,
+    NOTE_RING, PARAM_RING, PackedNote, RESULT_BAD_BLOCK, RESULT_OK, RESULT_PLUGIN_ERROR,
+    SharedBlock, now_ns, unpack_param,
 };
 use crate::x11::{HostWindow, WindowEvent};
 
@@ -520,9 +521,28 @@ impl Loaded {
                 hidden: info
                     .flags
                     .intersects(ParamInfoFlags::IS_HIDDEN | ParamInfoFlags::IS_READONLY),
+                automatable: info.flags.contains(ParamInfoFlags::IS_AUTOMATABLE),
                 text: shown,
             });
         }
+        out
+    }
+
+    /// Die Bereiche für die Automation. Sie dürfen sich nur ändern, solange das Plugin nicht aktiv
+    /// ist, der Audio Thread liest sie deshalb einmal beim Start.
+    fn ranges(&mut self) -> Vec<Range> {
+        let mut out: Vec<Range> = self
+            .params()
+            .into_iter()
+            .filter(|p| p.automatable)
+            .map(|p| Range {
+                id: p.id,
+                min: p.min,
+                max: p.max,
+                stepped: p.stepped,
+            })
+            .collect();
+        out.sort_by_key(|r| r.id);
         out
     }
 
@@ -547,6 +567,7 @@ impl Loaded {
         mailbox: &Arc<Mailbox>,
     ) -> Result<(), String> {
         let processor = self.processor.take().ok_or("Plugin ist nicht aktiv")?;
+        let ranges = self.ranges();
         let stop = Arc::new(AtomicBool::new(false));
         let audio = AudioLoop {
             shm: shm.clone(),
@@ -556,6 +577,7 @@ impl Loaded {
             ports: self.ports.clone(),
             notes: self.notes,
             params_ext: self.params_ext,
+            ranges,
         };
         let handle = std::thread::Builder::new()
             .name("plugin-audio".into())
@@ -998,6 +1020,24 @@ fn settle_params(plugin: &Loaded, mailbox: &Mailbox) {
     }
 }
 
+/// Bereich eines Parameters, der sich automatisieren lässt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Range {
+    id: u32,
+    min: f64,
+    max: f64,
+    stepped: bool,
+}
+
+impl Range {
+    /// Der Wert zum normalisierten Wert von 0 bis 1.
+    fn value(self, part: f32) -> f64 {
+        let value = self.min + f64::from(part) * (self.max - self.min);
+        let value = if self.stepped { value.round() } else { value };
+        value.max(self.min).min(self.max)
+    }
+}
+
 /// Alles, was der Audio Thread braucht.
 struct AudioLoop {
     shm: Arc<SharedBlock>,
@@ -1007,6 +1047,8 @@ struct AudioLoop {
     ports: Ports,
     notes: Option<Notes>,
     params_ext: Option<PluginParams>,
+    /// Nach Kennung sortiert.
+    ranges: Vec<Range>,
 }
 
 /// Puffer je Anschluss und Kanal.
@@ -1036,7 +1078,7 @@ impl AudioLoop {
         let channels = |b: &PortBuffers| b.iter().map(Vec::len).sum::<usize>();
         let mut in_ports = AudioPorts::with_capacity(channels(&inputs), inputs.len());
         let mut out_ports = AudioPorts::with_capacity(channels(&outputs), outputs.len());
-        let mut events = EventBuffer::with_capacity(NOTE_RING + EVENTS_PER_BLOCK);
+        let mut events = EventBuffer::with_capacity(NOTE_RING + PARAM_RING + EVENTS_PER_BLOCK);
         let mut reported = EventBuffer::with_capacity(1024);
         let idle = futex::Timespec {
             tv_sec: 0,
@@ -1073,7 +1115,7 @@ impl AudioLoop {
             } else {
                 self.read_input(&mut inputs, frames);
                 events.clear();
-                self.take_params(&mut events);
+                self.take_values(&mut events);
                 self.take_notes(&mut events, &mut panic, frames as u32);
                 let input_audio = in_ports.with_input_buffers(inputs.iter_mut().map(|port| {
                     AudioPortBuffer {
@@ -1159,6 +1201,13 @@ impl AudioLoop {
         }
     }
 
+    /// Alle Parameter Werte. Die Automation kommt zuerst: liegt sie noch aus der Zeit vor einer
+    /// Pause im Ring, gewinnt der Wert, den der Nutzer danach gesetzt hat.
+    fn take_values(&self, events: &mut EventBuffer) {
+        self.take_automation(events);
+        self.take_params(events);
+    }
+
     fn take_params(&self, events: &mut EventBuffer) {
         if let Ok(mut queue) = self.mailbox.try_lock() {
             let n = queue.len().min(EVENTS_PER_BLOCK);
@@ -1173,6 +1222,34 @@ impl AudioLoop {
                 ));
             }
         }
+    }
+
+    /// Holt die Werte der Automation aus dem Ring, sie gelten ab dem Anfang des Blocks. Kommen
+    /// nach einem Ausfall mehrere für denselben Parameter, gilt der letzte.
+    fn take_automation(&self, events: &mut EventBuffer) {
+        let header = self.shm.header();
+        let write = header.param_write.load(Ordering::Acquire);
+        let read = header.param_read.load(Ordering::Relaxed);
+        let count = write.wrapping_sub(read).min(PARAM_RING as u32);
+        for i in 0..count {
+            let word = self.shm.param(read.wrapping_add(i)).load(Ordering::Relaxed);
+            let (id, part) = unpack_param(word);
+            let Some(range) = self
+                .ranges
+                .binary_search_by_key(&id, |r| r.id)
+                .ok()
+                .and_then(|at| self.ranges.get(at))
+            else {
+                continue;
+            };
+            events.push(&ParamValueEvent::new(
+                0,
+                ClapId::new(id),
+                Pckn::match_all(),
+                range.value(part),
+            ));
+        }
+        header.param_read.store(write, Ordering::Release);
     }
 
     /// Holt die Noten aus dem Ring. Ihre Zeiten dürfen nicht fallen, das verlangt CLAP.
@@ -1233,7 +1310,7 @@ impl AudioLoop {
             return;
         };
         events.clear();
-        self.take_params(events);
+        self.take_values(events);
         let asked = self.signals.flush.swap(false, Ordering::AcqRel);
         if events.is_empty() && !asked {
             return;
@@ -1252,6 +1329,20 @@ impl AudioLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automation_covers_the_range_and_steps_land_on_whole_values() {
+        let range = |stepped| Range {
+            id: 1,
+            min: -3.0,
+            max: 2.0,
+            stepped,
+        };
+        assert_eq!(range(false).value(0.0), -3.0);
+        assert_eq!(range(false).value(1.0), 2.0);
+        assert_eq!(range(false).value(0.5), -0.5);
+        assert_eq!(range(true).value(0.55), 0.0);
+    }
 
     fn args(list: &[&str]) -> Option<HostArgs> {
         parse_args(list.iter().map(std::ffi::OsString::from))

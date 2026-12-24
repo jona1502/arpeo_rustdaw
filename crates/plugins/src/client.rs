@@ -44,7 +44,9 @@ use rustix::thread::futex;
 use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
 use crate::plugin_host::CHANNELS;
 use crate::scanner::bin_candidates;
-use crate::shm::{MAX_FRAMES, NOTE_RING, PackedNote, RESULT_OK, SharedBlock, now_ns};
+use crate::shm::{
+    MAX_FRAMES, NOTE_RING, PARAM_RING, PackedNote, RESULT_OK, SharedBlock, now_ns, pack_param,
+};
 
 /// Name des Host Programms.
 pub const HOST_BIN: &str = "rustdaw-plugin-host";
@@ -715,6 +717,28 @@ impl PluginAudio {
         if self.is_current() {
             self.shared.panic();
         }
+    }
+
+    /// Setzt den Parameter `id` ab dem nächsten Block, `value` normalisiert von 0 bis 1 über
+    /// seinen Bereich. Echtzeit sicher. `false`, wenn der Ring voll ist oder diese Hälfte nicht
+    /// mehr gilt.
+    pub fn automate(&mut self, id: u32, value: f32) -> bool {
+        if !self.is_current() {
+            return false;
+        }
+        let shm = &self.shared.shm;
+        let header = shm.header();
+        let write = header.param_write.load(Ordering::Relaxed);
+        let read = header.param_read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= PARAM_RING as u32 {
+            return false;
+        }
+        shm.param(write)
+            .store(pack_param(id, value), Ordering::Relaxed);
+        header
+            .param_write
+            .store(write.wrapping_add(1), Ordering::Release);
+        true
     }
 
     /// Setzt den Transport für den nächsten Block. Echtzeit sicher.

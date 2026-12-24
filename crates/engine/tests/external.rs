@@ -5,9 +5,11 @@ use std::sync::{Arc, Mutex};
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, ExternalFx, ExternalNote,
-    ExternalTransport, InsertKind, InsertTarget, LiveKind, LiveNote, NoteEvent, Plan, PlanTrack,
-    TempoTable, demo_engine,
+    ExternalTransport, InsertKind, InsertTarget, LiveKind, LiveNote, NoteEvent, Plan, PlanLane,
+    PlanPoint, PlanTarget, PlanTrack, TempoTable, demo_engine,
 };
+
+use rustdaw_model::PointCurve;
 
 const SR: u32 = 48_000;
 
@@ -17,6 +19,10 @@ struct Log {
     notes: Vec<(u64, ExternalNote)>,
     offs: usize,
     transport: ExternalTransport,
+    /// Frame, Parameter und Wert.
+    params: Vec<(u64, u32, f32)>,
+    /// Nimmt keine Parameter an.
+    deaf: bool,
     /// Frames bisher.
     frames: u64,
 }
@@ -79,6 +85,15 @@ impl ExternalFx for Fake {
     fn all_notes_off(&mut self) {
         self.held = [0.0; 128];
         self.log.lock().unwrap().offs += 1;
+    }
+    fn set_param(&mut self, id: u32, value: f32) -> bool {
+        let mut log = self.log.lock().unwrap();
+        if log.deaf {
+            return false;
+        }
+        let at = log.frames;
+        log.params.push((at, id, value));
+        true
     }
     fn set_transport(&mut self, transport: ExternalTransport) {
         self.log.lock().unwrap().transport = transport;
@@ -322,4 +337,91 @@ fn a_bypassed_instrument_is_silent_and_a_missing_one_plays_the_synth() {
     .unwrap();
     tx.send(Command::Play).unwrap();
     assert!(peak(&render(&mut e, 8000)) > 0.01, "Durchgang ohne Instanz");
+}
+
+/// Ein Plan mit einer Lane von 0 auf 1 ueber 1000 Samples am Parameter 70000 im Platz 0.
+fn automated() -> Box<Plan> {
+    let mut p = plan(vec![note(200_000, true, 60)], vec![]);
+    let points = [(0, 0.0), (1000, 1.0)].map(|(sample, value)| PlanPoint {
+        sample,
+        value,
+        curve: PointCurve::Linear,
+    });
+    p.lanes = vec![PlanLane {
+        id: 1,
+        target: PlanTarget::External {
+            track: 0,
+            slot: 0,
+            param: 70_000,
+        },
+        points: points.into(),
+        scale: None,
+    }];
+    p
+}
+
+#[test]
+fn a_lane_moves_the_parameter_of_the_plugin_and_then_rests() {
+    let (fx, log) = fake(7, false);
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    let params = log.lock().unwrap().params.clone();
+    assert!(params.iter().all(|p| p.1 == 70_000));
+    assert!(params.windows(2).all(|w| w[0].2 < w[1].2), "{params:?}");
+    for &(at, _, value) in &params {
+        // Der Wert am Ende des Stuecks geht vor dem Stueck an das Plugin.
+        let line = (at as f32 / 1000.0).min(1.0);
+        assert!(value >= line && value - line < 0.27, "{at}: {value}");
+    }
+    assert_eq!(params.last().unwrap().2, 1.0);
+}
+
+/// Regler im Fenster des Plugins gehen an der Engine vorbei. Die ruhende Lane holt sich ihren
+/// Wert trotzdem zurueck, ohne jedes Stueck zu senden.
+#[test]
+fn a_resting_lane_takes_the_parameter_back() {
+    let (fx, log) = fake(7, false);
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    log.lock().unwrap().params.clear();
+    render(&mut e, 48_000);
+    let params = log.lock().unwrap().params.clone();
+    assert!(params.iter().all(|p| p.2 == 1.0));
+    assert!((8..=11).contains(&params.len()), "{}", params.len());
+}
+
+#[test]
+fn after_an_override_the_lane_sends_at_once() {
+    let (fx, log) = fake(7, false);
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    tx.send(Command::SetLaneOverride { lane: 1, on: true })
+        .unwrap();
+    log.lock().unwrap().params.clear();
+    render(&mut e, 24_000);
+    assert!(log.lock().unwrap().params.is_empty(), "Override");
+    tx.send(Command::SetLaneOverride { lane: 1, on: false })
+        .unwrap();
+    render(&mut e, 256);
+    assert_eq!(log.lock().unwrap().params.len(), 1);
+}
+
+#[test]
+fn a_new_instance_and_a_refused_value_get_the_lane_again() {
+    let (fx, log) = fake(7, false);
+    log.lock().unwrap().deaf = true;
+    let (mut e, mut tx) = start(automated(), Some(fx));
+    tx.send(Command::Play).unwrap();
+    render(&mut e, 4096);
+    assert!(log.lock().unwrap().params.is_empty());
+    log.lock().unwrap().deaf = false;
+    render(&mut e, 512);
+    assert_eq!(log.lock().unwrap().params.len(), 1, "einmal genuegt");
+    let (next, log) = fake(8, false);
+    tx.install_external(InsertTarget::Plan(3), 0, next).unwrap();
+    render(&mut e, 4096);
+    assert_eq!(log.lock().unwrap().params.last().unwrap().2, 1.0);
 }

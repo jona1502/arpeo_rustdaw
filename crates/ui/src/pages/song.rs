@@ -368,6 +368,8 @@ pub struct SongPage {
     lanes_shown: LanesShown,
     /// Das offene Menü "+ Lane" (Sitzungszustand).
     lane_menu: Option<crate::song::lane_rows::LaneMenu<Point<Pixels>>>,
+    /// Die Parameter der Plugins, für die Ziele der Automation.
+    plugin_params: Arc<crate::timeline::plugin_params::PluginParams>,
     /// Breiten der Spalten der Spurliste, wie der Nutzer sie gezogen hat.
     cols: ColumnWidths,
     /// Laufendes Ziehen einer Spaltengrenze.
@@ -499,6 +501,7 @@ impl SongPage {
             collapsed: Collapsed::default(),
             lanes_shown: LanesShown::default(),
             lane_menu: None,
+            plugin_params: Arc::default(),
             cols: ColumnWidths::default(),
             col_drag: None,
             page_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -2251,8 +2254,13 @@ impl Render for SongPage {
         let master_menu = master_row_view::menu(&self.project, &self.master, &t, cx);
         let master_auto_menu =
             master_row_view::automation_menu(&self.master, self.lanes_shown.master(), &t, cx);
-        let lane_menu =
-            crate::song::lane_rows_view::menu(&self.project, self.lane_menu.as_ref(), &t, cx);
+        let lane_menu = crate::song::lane_rows_view::menu(
+            &self.project,
+            &self.plugin_params,
+            self.lane_menu.as_ref(),
+            &t,
+            cx,
+        );
         let ui = RowUi {
             selected: self.selected_track(),
             rename: self
@@ -2269,6 +2277,7 @@ impl Render for SongPage {
             frozen: Some(&self.frozen_ids),
             monitored: Some(&self.monitored),
             lanes: Some(&self.lanes_shown),
+            params: Some(&self.plugin_params),
         };
         let rows = track_list::rows_with_ui(
             &self.project,

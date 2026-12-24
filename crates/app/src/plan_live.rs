@@ -107,6 +107,10 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
 fn kinds_under_lane(lanes: &[AutoLane], old: &[Slot], new: &[Slot]) -> bool {
     let kind = |s: &Slot| -> Option<InsertKind> {
         match s {
+            Slot::Plugin {
+                external: Some(plugin),
+                ..
+            } => Some(InsertKind::External(plugin.instance)),
             Slot::Plugin { name, .. } => kind_from_name(name),
             Slot::Empty => None,
         }

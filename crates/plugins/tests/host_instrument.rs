@@ -234,3 +234,45 @@ fn a_state_saved_right_after_a_change_contains_it() {
     second.load_state(&state).unwrap();
     assert_eq!(param(&mut second, LEVEL), 0.125);
 }
+
+#[test]
+fn automation_moves_a_parameter_from_the_next_block_on() {
+    let (mut control, mut audio) = start(SYNTH_ID, 64);
+    let params = control.params().unwrap();
+    let automatable = |id| params.iter().find(|p| p.id == id).unwrap().automatable;
+    assert!(automatable(LEVEL) && !automatable(TICKS));
+    audio.note(on(0, 60, 1.0));
+    assert!(audio.automate(LEVEL, 0.25));
+    assert!(
+        near(block(&mut audio).0[0], 0.25),
+        "gilt ab dem ersten Frame"
+    );
+    // Der letzte Wert gewinnt, unbekannte und feste Parameter bleiben ohne Folge.
+    for (id, value) in [(LEVEL, 0.9), (77, 0.1), (TICKS, 0.7), (LEVEL, 0.5)] {
+        assert!(audio.automate(id, value));
+    }
+    assert!(near(block(&mut audio).0[0], 0.5));
+    assert_eq!(param(&mut control, TICKS), 0.0);
+    // Ohne Blöcke läuft der Ring voll und nimmt nichts mehr an, danach geht es weiter.
+    let taken = (0..3000).filter(|_| audio.automate(LEVEL, 1.0)).count();
+    assert!((1024..3000).contains(&taken), "{taken}");
+    assert!(near(block(&mut audio).0[0], 1.0));
+    assert!(audio.automate(LEVEL, 0.0));
+    assert!(near(block(&mut audio).0[0], 0.0));
+}
+
+/// Ruht das Plugin (umgangen oder still), kommt die Automation trotzdem an. Was der Nutzer danach
+/// setzt, gilt.
+#[test]
+fn automation_reaches_a_resting_plugin_before_a_later_change_by_hand() {
+    let (mut control, mut audio) = start(SYNTH_ID, 64);
+    audio.note(on(0, 60, 1.0));
+    block(&mut audio);
+    assert!(audio.automate(LEVEL, 0.25));
+    wait_for("ohne Block", || {
+        near(param(&mut control, LEVEL) as f32, 0.25)
+    });
+    assert!(audio.automate(LEVEL, 0.5));
+    control.set_param(LEVEL, 0.75).unwrap();
+    assert!(near(block(&mut audio).0[0], 0.75));
+}

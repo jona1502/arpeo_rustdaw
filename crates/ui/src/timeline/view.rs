@@ -84,6 +84,7 @@ use super::looprange::LoopRange;
 use super::markers::{MarkerId, MarkersEdit};
 use super::new_clip::{create_clip_edit, free_span, is_midi_clip};
 use super::peaks::{PeakCache, PeakSource, PlaceholderPeaks};
+use super::plugin_params::PluginParams;
 use super::rows::{RowHeights, RowLayout};
 use super::scissors::{Cut, scissors_cut};
 use super::selection::{Marquee, Selection};
@@ -470,6 +471,8 @@ pub struct TimelineView {
     lane_hover: Option<(LaneId, LaneTip)>,
     /// Lanes mit laufender Aufnahme samt der neuen Strecke (Vorschau, nicht im Projekt).
     lane_recording: Vec<AutoLane>,
+    /// Die Parameter der Plugins, für Namen und Bereich der Automation Ziele.
+    plugin_params: Arc<PluginParams>,
     /// Die Tempo Spur ist an.
     tempo_on: bool,
     /// Laufender Zug an einem Tempo Punkt, die Karte des Projekts bleibt bis zum Loslassen.
@@ -597,6 +600,7 @@ impl TimelineView {
             take_drag: None,
             lane_hover: None,
             lane_recording: Vec::new(),
+            plugin_params: Arc::default(),
             tempo_on: false,
             tempo_drag: None,
             chord_on: false,
@@ -699,6 +703,12 @@ impl TimelineView {
             self.lane_recording = lanes;
             cx.notify();
         }
+    }
+
+    /// Setzt die Parameter der Plugins, nach denen sich Namen und Werte der Automation richten.
+    pub fn set_plugin_params(&mut self, params: Arc<PluginParams>, cx: &mut Context<Self>) {
+        self.plugin_params = params;
+        cx.notify();
     }
 
     /// Tauscht die Quelle der Wellenformen, etwa gegen die Spitzenwerte importierter Dateien.

@@ -158,6 +158,7 @@ fn view(look: Look) -> PluginView {
                 default: p.default,
                 value: p.value,
                 stepped: p.stepped,
+                automatable: p.automatable,
                 text: p.text.clone(),
             })
             .collect(),

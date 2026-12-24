@@ -766,3 +766,120 @@ fn the_beat_pattern_belongs_to_the_project(cx: &mut TestAppContext) {
     assert_eq!(steps(&shell, cx), played);
     assert!(!unsaved(&shell, cx));
 }
+
+/// Ein laufendes Plugin mit der Instanz 5 und einem Regler von -10 bis 10.
+#[derive(Default)]
+struct OnePlugin(std::cell::RefCell<Vec<(u32, f64)>>);
+
+impl crate::plugin_instances::PluginInstances for OnePlugin {
+    fn revision(&self) -> u64 {
+        1
+    }
+    fn state_revision(&self) -> u64 {
+        0
+    }
+    fn view(&self, instance: u64) -> Option<crate::plugin_instances::PluginView> {
+        use crate::plugin_instances::{PluginHealth, PluginParam, PluginView};
+        let value = self.0.borrow().last().map_or(5.0, |v| v.1);
+        (instance == 5).then(|| PluginView {
+            health: PluginHealth::Ready,
+            has_window: false,
+            window_open: false,
+            params: vec![PluginParam {
+                id: 700,
+                name: "Drive".to_owned(),
+                min: -10.0,
+                max: 10.0,
+                default: 0.0,
+                value,
+                stepped: false,
+                automatable: true,
+                text: String::new(),
+            }],
+            latency: 0,
+            misses: 0,
+            note: None,
+        })
+    }
+    fn set_param(&self, _instance: u64, id: u32, value: f64) {
+        self.0.borrow_mut().push((id, value));
+    }
+    fn open_window(&self, _instance: u64, _title: &str) {}
+    fn close_window(&self, _instance: u64) {}
+    fn reload(&self, _instance: u64) {}
+    fn states(&self) -> Vec<PluginState> {
+        Vec::new()
+    }
+    fn refresher(&self) -> Box<dyn FnOnce() + Send> {
+        Box::new(|| {})
+    }
+    fn replace(&self, _project: &Project, _states: &[PluginState]) {}
+    fn copy_state(&self, _from: u64, _to: &rustdaw_model::PluginRef) {}
+}
+
+/// Eine Lane auf den Regler eines Plugins: benannt, sobald es läuft, und im Modus Write folgt sie
+/// dem Regler im Fenster.
+#[gpui::test]
+fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
+    use rustdaw_model::{AutoLane, AutoMode, AutoTarget, LaneId, ParamId, PluginRef};
+    let (shell, cx, store) = shell(cx);
+    let mut document = stored("/a.wav");
+    let track = &mut document.project.tracks[0];
+    track.inserts[3] = Slot::Plugin {
+        name: "EQ".to_owned(),
+        bypass: false,
+        external: Some(PluginRef {
+            id: "a.b".to_owned(),
+            path: "/x.clap".into(),
+            instance: 5,
+            instrument: false,
+        }),
+    };
+    let target = AutoTarget::Insert {
+        track: track.id,
+        slot: 3,
+        param: ParamId(700),
+    };
+    let read = AutoLane::new(LaneId(1), target);
+    let mut write = read.clone();
+    write.mode = AutoMode::Write;
+    track.lanes.push(read.clone());
+    let owner = crate::timeline::lane_target::LaneOwner::Track(track.id);
+    put(&store, "/p.rustdaw", document, &[]);
+    command(
+        &shell,
+        cx,
+        FileCommand::Open(Some(PathBuf::from("/p.rustdaw"))),
+    );
+    let lanes = |s: &Shell, cx: &gpui::App| {
+        let project = s.song_page.read(cx).project().clone();
+        crate::timeline::lane_target::describe(&project, &s.lane_params, target)
+    };
+    shell.read_with(cx, |s, cx| assert!(lanes(s, cx).missing));
+    let plugin = std::rc::Rc::new(OnePlugin::default());
+    shell.update(cx, |s, cx| {
+        s.set_plugin_instances(plugin.clone());
+        s.lane_params_of = None;
+        s.plugin_tick(cx);
+        let info = lanes(s, cx);
+        assert_eq!(info.label, "D EQ \u{b7} Drive");
+        // Write beginnt mit dem Wert, den der Regler zeigt, und gibt ihn dem Plugin, denn bisher
+        // führte die Lane. Danach folgt es dem Regler.
+        // Eine Datei öffnet jede Lane im Modus Read, Write wählt der Nutzer danach.
+        let edit = crate::timeline::autolane_edit::LaneEdit {
+            owner,
+            before: read,
+            after: write,
+        };
+        s.song_page
+            .update(cx, |page, cx| page.apply_recorded_lane(edit, cx));
+        s.state.transport.playing = true;
+        s.rec_tick(cx);
+        assert!(s.rec.is_recording());
+        s.set_plugin_param(5, 700, -10.0, cx);
+        assert_eq!(*plugin.0.borrow(), [(700, 5.0), (700, -10.0)]);
+        s.state.transport.playing = false;
+        s.rec_tick(cx);
+        assert!(!s.rec.is_recording());
+    });
+}

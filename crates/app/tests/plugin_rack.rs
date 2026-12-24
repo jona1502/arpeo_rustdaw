@@ -13,8 +13,9 @@ use rustdaw_app::plugin_fx::SILENT_TOKEN;
 use rustdaw_app::plugin_rack::{Health, NamedPlugin, PluginRack};
 use rustdaw_engine::{Command, CommandSender, Engine, InsertKind, InsertTarget, demo_engine};
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Note, PPQ, PluginRef, PluginState, Project, Rgb, Slot, StateBlob,
-    Tick, Track, TrackId, TrackKind,
+    AutoLane, AutoPoint, AutoTarget, Clip, ClipContent, ClipId, LaneId, Note, PPQ, ParamId,
+    PluginRef, PluginState, PointCurve, Project, Rgb, Slot, StateBlob, Tick, Track, TrackId,
+    TrackKind,
 };
 use rustdaw_plugins::client::HostCommand;
 
@@ -445,4 +446,40 @@ fn export_and_freeze_render_the_plugin_with_its_state() {
     assert!(peak(&frozen.left) > 0.01 && peak(&frozen.right) > 0.01);
 
     assert!(exported(None, &project).is_err(), "ohne Rack kein Export");
+}
+
+/// Eine Lane führt den Regler des Plugins, auch im Export: leise in der ersten Hälfte der Note,
+/// laut in der zweiten.
+#[test]
+fn a_lane_automates_a_plugin_parameter() {
+    let rack = Arc::new(rack());
+    let mut project = project(vec![slot(plugin(SYNTH, 1))]);
+    let target = AutoTarget::Insert {
+        track: TRACK,
+        slot: 0,
+        param: ParamId(LEVEL),
+    };
+    let mut lane = AutoLane::new(LaneId(1), target);
+    for (tick, value) in [(0, 0.1), (3 * PPQ, 0.8)] {
+        lane.insert_point(AutoPoint {
+            tick: Tick(tick),
+            value,
+            curve: PointCurve::Hold,
+        });
+    }
+    project.tracks[0].lanes.push(lane);
+    // Rechts gibt der Test Synthesizer die Songposition aus. Ganz links stört sie den Pegel nicht.
+    project.tracks[0].pan = -1.0;
+    rack.sync(&project);
+    ready(&rack, 1);
+    let out = exported(Some(&rack), &project).expect("Export");
+    let beat = RATE as usize / 2;
+    let (soft, loud) = (
+        peak(&out[beat + 512..3 * beat - 512]),
+        peak(&out[3 * beat + 512..5 * beat - 512]),
+    );
+    assert!(
+        soft > 0.001 && (loud / soft - 8.0).abs() < 0.2,
+        "{soft} {loud}"
+    );
 }
