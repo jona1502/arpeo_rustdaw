@@ -40,6 +40,8 @@ impl Shell {
     ) -> InsertChanges {
         let lost = self.prune_effects(cx);
         self.state.history.keep_for_undo(lost);
+        // Eine laufende Bewegung eines Controllers ist der jüngste Schritt, `next` meint ihn.
+        self.state.finish_gestures();
         next(&mut self.state.history)
     }
 
