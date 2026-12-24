@@ -15,9 +15,10 @@ use ::vst3::Steinberg::Vst::{
     Event_::EventTypes_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
     IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController,
     IEditControllerTrait, IEventList, IMidiMapping, IMidiMappingTrait, IParameterChanges,
-    MediaType, MediaTypes_, NoteOffEvent, NoteOnEvent, ParameterInfo,
+    IUnitInfo, IUnitInfoTrait, MediaType, MediaTypes_, NoteOffEvent, NoteOnEvent, ParameterInfo,
     ParameterInfo_::ParameterFlags_, ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData,
-    ProcessModes_, ProcessSetup, SpeakerArr, String128, SymbolicSampleSizes_, ViewType,
+    ProcessModes_, ProcessSetup, ProgramListInfo, SpeakerArr, String128, SymbolicSampleSizes_,
+    UnitInfo, ViewType,
 };
 use ::vst3::Steinberg::{
     FUnknown, IPlugFrame, IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory,
@@ -45,6 +46,8 @@ struct View {
 
 struct Vst3 {
     core: Core,
+    /// Parameter und Stelle hinter jedem Namen aus [`Instance::presets`].
+    presets: Vec<(u32, u32)>,
     component: ComPtr<IComponent>,
     audio_side: ComPtr<IAudioProcessor>,
     controller: ComPtr<IEditController>,
@@ -166,6 +169,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             handler,
             params,
             midi,
+            presets: Vec::new(),
             wheels,
             ports,
             notes,
@@ -299,6 +303,80 @@ unsafe fn midi_params(controller: &ComPtr<IEditController>) -> Vec<u32> {
         }
     }
     mapped.into_iter().collect()
+}
+
+/// Eine Liste von Programmen und der Parameter, der eines daraus wählt.
+struct Bank {
+    name: String,
+    param: u32,
+    names: Vec<String>,
+}
+
+/// Die Programme des Plugins. Ein Parameter mit `kIsProgramChange` wählt aus der Liste, die an
+/// seiner Einheit hängt.
+///
+/// # Safety
+///
+/// Wie [`param_infos`].
+unsafe fn programs(controller: &ComPtr<IEditController>) -> Vec<Bank> {
+    let units = controller.cast::<IUnitInfo>();
+    // SAFETY: Vertrag der Funktion. Die Strukturen bestehen aus Zahlen, null ist gültig.
+    unsafe {
+        let list_of = |unit: i32| {
+            let units = units.as_ref()?;
+            let count = units.getUnitCount().clamp(0, MAX_PRESETS as i32);
+            (0..count).find_map(|i| {
+                let mut info: UnitInfo = zeroed();
+                let found = units.getUnitInfo(i, &mut info) == kResultOk && info.id == unit;
+                found.then_some(info.programListId)
+            })
+        };
+        let list_name = |list: i32| {
+            let units = units.as_ref()?;
+            let count = units.getProgramListCount().clamp(0, MAX_PRESETS as i32);
+            (0..count).find_map(|i| {
+                let mut info: ProgramListInfo = zeroed();
+                let found = units.getProgramListInfo(i, &mut info) == kResultOk && info.id == list;
+                found.then(|| wide_text(&info.name))
+            })
+        };
+        let mut left = MAX_PRESETS;
+        let mut banks = Vec::new();
+        for info in param_infos(controller) {
+            if !has(&info, ParameterFlags_::kIsProgramChange) || info.stepCount < 1 {
+                continue;
+            }
+            let list = list_of(info.unitId);
+            let name = |at: u32| {
+                let mut text: String128 = zeroed();
+                let listed = units.as_ref().zip(list).is_some_and(|(units, list)| {
+                    units.getProgramName(list, at as i32, &mut text) == kResultOk
+                });
+                if !listed || wide_text(&text).is_empty() {
+                    text = zeroed();
+                    let value = f64::from(at) / f64::from(info.stepCount);
+                    controller.getParamStringByValue(info.id, value, &mut text);
+                }
+                let text = wide_text(&text);
+                if text.is_empty() {
+                    format!("Programm {}", at + 1)
+                } else {
+                    text
+                }
+            };
+            let count = (info.stepCount as usize).saturating_add(1).min(left);
+            left -= count;
+            banks.push(Bank {
+                name: list
+                    .and_then(list_name)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| wide_text(&info.title)),
+                param: info.id,
+                names: (0..count as u32).map(name).collect(),
+            });
+        }
+        banks
+    }
 }
 
 fn finite(value: f64) -> f64 {
@@ -615,6 +693,34 @@ impl Instance for Vst3 {
                 param.settle(self.controller.getParamNormalized(param.id));
             }
         }
+        Ok(())
+    }
+
+    fn presets(&mut self) -> Vec<String> {
+        // SAFETY: Haupt Thread, die Bedienung lebt.
+        let banks = unsafe { programs(&self.controller) };
+        let many = banks.len() > 1;
+        self.presets.clear();
+        let mut names = Vec::new();
+        for bank in banks {
+            for (at, name) in (0..).zip(bank.names) {
+                self.presets.push((bank.param, at));
+                names.push(if many {
+                    format!("{}: {name}", bank.name)
+                } else {
+                    name
+                });
+            }
+        }
+        names
+    }
+
+    /// Ein Programm wählt VST3 über einen Parameter, der Rest geht den Weg jedes Reglers.
+    fn load_preset(&mut self, index: usize) -> Result<(), String> {
+        let &(id, at) = self.presets.get(index).ok_or("Preset gibt es nicht")?;
+        let known = self.params.get(id).is_some_and(|p| !p.read_only);
+        let mailbox = self.handler.mailbox.get().filter(|_| known);
+        set(mailbox.ok_or("Programm nicht wählbar")?, id, f64::from(at));
         Ok(())
     }
 

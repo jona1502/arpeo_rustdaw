@@ -41,7 +41,9 @@ use std::time::Duration;
 use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::thread::futex;
 
-use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
+use crate::control::{
+    Caps, MAX_PARAMS, MAX_PRESETS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line,
+};
 use crate::plugin_host::CHANNELS;
 use crate::scanner::bin_candidates;
 use crate::shm::{
@@ -464,6 +466,30 @@ impl PluginControl {
                 other => return Err(self.unexpected(other)),
             }
         }
+    }
+
+    /// Die Namen der Presets, die das Plugin mitbringt, höchstens [`MAX_PRESETS`].
+    pub fn presets(&mut self) -> Result<Vec<String>, HostError> {
+        self.slow(|this| {
+            let mut reply = this.request(&Request::Presets)?;
+            let mut out = Vec::new();
+            loop {
+                match reply {
+                    Reply::Preset(name) if out.len() < MAX_PRESETS => out.push(name),
+                    Reply::End => return Ok(out),
+                    other => return Err(this.unexpected(other)),
+                }
+                reply = this.read_reply()?;
+            }
+        })
+    }
+
+    /// Lädt das Preset an der Stelle `index` aus [`PluginControl::presets`].
+    pub fn load_preset(&mut self, index: usize) -> Result<(), HostError> {
+        self.slow(|this| {
+            let reply = this.request(&Request::LoadPreset(index))?;
+            this.done(reply)
+        })
     }
 
     /// Setzt einen Parameter, wirksam ab dem nächsten Block.

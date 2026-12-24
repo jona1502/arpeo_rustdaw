@@ -16,7 +16,9 @@ use livi::event::{LV2AtomEventBuilder, LV2AtomSequence};
 use livi::{EmptyPortConnections, Features, FeaturesBuilder, PortIndex, PortType, World};
 
 use super::*;
+use crate::discover::default_search_paths;
 use crate::lv2::{has_property, has_sound_ports, midi_inputs, open_bundle, supports};
+use crate::lv2_presets::Presets;
 use crate::lv2_ui::{Link as UiLink, Pipe, Ui};
 
 /// So groß ist die Folge der Ereignisse eines Anschlusses mindestens, in Bytes.
@@ -102,6 +104,9 @@ impl Knob {
 
 struct Lv2 {
     core: Core,
+    bundle: PathBuf,
+    /// Erst gesucht, wenn jemand nach ihnen fragt.
+    presets: Option<Presets>,
     world: World,
     plugin: livi::Plugin,
     features: Arc<Features>,
@@ -202,6 +207,8 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
     core.param_ids = knobs.iter().map(|k| k.info.id).collect();
     let mut loaded = Lv2 {
         core,
+        bundle: args.plugin.clone(),
+        presets: None,
         world,
         plugin,
         features,
@@ -403,7 +410,11 @@ impl Lv2 {
     }
 
     /// Nach dem Laden eines Zustands stehen die Regler woanders.
-    fn read_back(&self, instance: &livi::Instance) {
+    fn settle(&self, instance: &mut livi::Instance) {
+        // Im Zustand steht auch, ob er beim Export entstand.
+        for &(port, value) in &self.fixed {
+            instance.set_control_input(port, value);
+        }
         for port in instance.iter_control_inputs() {
             if let Some(control) = self.shared.control(port.port_index.0 as u32) {
                 control.set(port.value);
@@ -459,11 +470,27 @@ impl Instance for Lv2 {
             .map_err(failed)?;
         let mut instance = lock(&self.instance);
         instance.restore_state(&state).map_err(failed)?;
-        // Im Zustand steht auch, ob er beim Export entstand.
-        for &(port, value) in &self.fixed {
-            instance.set_control_input(port, value);
+        self.settle(&mut instance);
+        Ok(())
+    }
+
+    fn presets(&mut self) -> Vec<String> {
+        let found = || Presets::find(&self.plugin.uri(), &self.bundle, &default_search_paths());
+        self.presets.get_or_insert_with(found).names()
+    }
+
+    fn load_preset(&mut self, index: usize) -> Result<(), String> {
+        let presets = self.presets.as_ref().ok_or("Presets sind nicht gelesen")?;
+        let mut instance = lock(&self.instance);
+        let values = presets.apply(index, &self.features, instance.raw().instance())?;
+        for (symbol, value) in values {
+            let port = self.shared.symbols.iter().find(|(s, _)| *s == symbol);
+            if let Some(&(_, port)) = port {
+                // Andere Anschlüsse als Regler lehnt `livi` ab.
+                instance.set_control_input(PortIndex(port as usize), value);
+            }
         }
-        self.read_back(&instance);
+        self.settle(&mut instance);
         Ok(())
     }
 
