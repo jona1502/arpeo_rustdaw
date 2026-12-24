@@ -10,7 +10,7 @@ const RATES: [f32; 5] = [44_100.0, 48_000.0, 88_200.0, 96_000.0, 192_000.0];
 /// Mehr darf kein Effekt verzoegern.
 const LIMIT_MS: f32 = 4.0;
 /// Noch nicht gekuerzt.
-const OPEN: &[RackKind] = &[RackKind::Declick, RackKind::PitchShifter, RackKind::Breath];
+const OPEN: &[RackKind] = &[RackKind::Declick];
 
 /// Weisses Rauschen (xorshift), leise genug, dass Dynamik und Kennlinien kaum eingreifen.
 fn noise(len: usize) -> Vec<f32> {
