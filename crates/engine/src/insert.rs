@@ -1084,9 +1084,6 @@ impl InsertChain {
                     s.wet_wait = latency;
                 } else {
                     s.wet.set_target(1.0);
-                    // Ein Effekt mit Leitungen darin gaebe einen harten Anfang seines Eingangs erst
-                    // nach seiner Zeit wieder, wenn die Blende laengst vorbei ist.
-                    s.fresh = primed;
                 }
             } else if s.wet_wait == 0 {
                 s.wet.set_target(1.0);
@@ -1329,6 +1326,15 @@ impl InsertChain {
                     for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
                         *l *= g;
                         *r *= g;
+                    }
+                } else if fx.has_buffers() {
+                    // Eine Leitung im Effekt gaebe einen harten Anfang des Eingangs erst nach ihrer
+                    // Zeit wieder, wenn die Blende laengst vorbei ist. Der Eingang eilt der Blende
+                    // voraus, damit der Pegel dabei kaum sinkt.
+                    for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
+                        let feed = g * (2.0 - g);
+                        *l *= feed;
+                        *r *= feed;
                     }
                 }
                 run_fx(fx, (index, s.sidechain), l, r, cables, done);
