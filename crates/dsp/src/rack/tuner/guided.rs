@@ -480,3 +480,74 @@ fn melody_colour() {
         }
     }
 }
+
+#[test]
+#[ignore = "Diagnose"]
+fn zz_loss() {
+    for (hard, live) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (early, miss) in [
+            (0.0, Miss::Cents(0.0)),
+            (0.0, Miss::Cents(150.0)),
+            (0.0, Miss::Flat(0.1)),
+            (0.1, Miss::Cents(150.0)),
+            (-0.1, Miss::Cents(150.0)),
+            (-0.15, Miss::Cents(150.0)),
+        ] {
+            let mut b = [0usize; 7];
+            for root in [41, 48, 53, 60] {
+                let (x, w) = take(root, miss, early, real(), root as u32 * 7 + 3);
+                let y = play(&mut build(hard, live, true), &x, &steps(&w));
+                let (h, s) = (pitches(&y), pitches(&x));
+                let sh = -(early * 1e3) as isize;
+                let sang = |w: &Written| {
+                    (w.0 / 48).saturating_add_signed(sh)
+                        ..((w.1 / 48).min(h.len())).saturating_add_signed(sh).min(h.len())
+                };
+                for ms in (0..h.len()).filter(|&m| s[m] > 0.0) {
+                    let ons: Vec<_> = w
+                        .iter()
+                        .filter(|w| (w.0 / 48..w.1 / 48).contains(&ms) || sang(w).contains(&ms))
+                        .collect();
+                    if ons.is_empty() {
+                        continue;
+                    }
+                    b[0] += 1;
+                    let ok = ons.iter().any(|w| {
+                        let o = h[ms] - w.2 as f32;
+                        h[ms] > 0.0 && (o - 12.0 * (o / 12.0).round()).abs() < 0.5
+                    });
+                    if ok {
+                        continue;
+                    }
+                    let start = w.iter().map(sang).filter(|r| r.contains(&ms)).next();
+                    let i = w.iter().position(|w| sang(w).contains(&ms));
+                    let k = if h[ms] == 0.0 {
+                        1
+                    } else if let (Some(r), Some(i)) = (start, i) {
+                        let leg = TUNE[i].2;
+                        if ms - r.start < 70 {
+                            if matches!(leg, Lead::Legato) { 2 } else { 3 }
+                        } else if r.end - ms < 40 {
+                            4
+                        } else {
+                            5
+                        }
+                    } else {
+                        6
+                    };
+                    b[k] += 1;
+                }
+            }
+            let p = |i: usize| 100.0 * b[i] as f64 / b[0] as f64;
+            println!("H{hard} L{live} {early:+.2} {miss:?}: richtig {:.1} | stumm {:.1} gebunden {:.1} einsatz {:.1} ende {:.1} mitte {:.1} daneben {:.1}",
+                100.0 - (1..7).map(p).sum::<f64>(), p(1), p(2), p(3), p(4), p(5), p(6));
+        }
+    }
+    for (name, st) in [("echt", real()), ("ohne Schleifen", Style { scoop: 0.0, ..real() })] {
+        let m: Vec<f64> = [41, 48, 53, 60].iter().map(|&r| {
+            let (x, w) = take(r, Miss::Cents(0.0), 0.0, st, r as u32 * 7 + 3);
+            judge(&x, &x, &w, 0.0).right
+        }).collect();
+        println!("unbearbeitet richtig gesungen {name}: {m:.1?}");
+    }
+}
