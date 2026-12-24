@@ -42,6 +42,56 @@ pub(crate) fn files(roots: &[PathBuf], wanted: impl Fn(&Path) -> bool) -> Vec<Pa
     found
 }
 
+/// Länge des Kopfs einer `.vstpreset` Datei: Kennung, Version, Plugin und Stelle der Liste.
+const HEADER: usize = 48;
+
+/// Die `.vstpreset` Dateien unter `roots` für das Plugin mit der Kennung `id`.
+pub(crate) fn vst_presets(roots: &[PathBuf], id: &str) -> Vec<PathBuf> {
+    files(roots, |path| {
+        let named = path.extension().is_some_and(|e| e == "vstpreset");
+        let mut head = [0u8; HEADER];
+        let read = named && File::open(path).is_ok_and(|mut f| f.read_exact(&mut head).is_ok());
+        read && is_for(&head, id)
+    })
+}
+
+fn is_for(head: &[u8], id: &str) -> bool {
+    let class = head.get(8..40);
+    head.starts_with(b"VST3") && class.is_some_and(|c| c.eq_ignore_ascii_case(id.as_bytes()))
+}
+
+/// Der Zustand von Prozessor und Bedienung aus einer `.vstpreset` Datei. Der zweite darf fehlen.
+pub(crate) fn vst_states<'a>(file: &'a [u8], id: &str) -> Result<(&'a [u8], &'a [u8]), String> {
+    if !is_for(file, id) {
+        return Err("Preset ist nicht für dieses Plugin".into());
+    }
+    let (mut sound, mut view) = (None, None);
+    let mut read = || {
+        let list = file.get(usize::try_from(long(file, 40)?).ok()?..)?;
+        let count = list.strip_prefix(b"List")?.first_chunk::<4>()?;
+        for entry in 0..usize::try_from(i32::from_le_bytes(*count)).ok()? {
+            let entry = list.get(8 + entry * 20..)?.first_chunk::<20>()?;
+            let slot = match &entry[..4] {
+                b"Comp" => &mut sound,
+                b"Cont" => &mut view,
+                _ => continue,
+            };
+            let start = usize::try_from(long(entry, 4)?).ok()?;
+            let end = start.checked_add(usize::try_from(long(entry, 12)?).ok()?)?;
+            *slot = Some(file.get(start..end)?);
+        }
+        Some(())
+    };
+    let complete = read();
+    let sound = complete.and(sound).ok_or("Preset ist beschädigt")?;
+    Ok((sound, view.unwrap_or_default()))
+}
+
+fn long(bytes: &[u8], at: usize) -> Option<i64> {
+    let bytes = bytes.get(at..)?.first_chunk::<8>()?;
+    Some(i64::from_le_bytes(*bytes))
+}
+
 /// Der Name einer Datei ohne Endung.
 pub(crate) fn stem(path: &Path) -> String {
     let stem = path.file_stem().unwrap_or(path.as_os_str());

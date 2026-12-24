@@ -12,6 +12,7 @@
 
 pub mod cache;
 pub mod catalog;
+mod clap_presets;
 pub mod clap_scan;
 pub mod client;
 pub mod control;

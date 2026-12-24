@@ -6,7 +6,9 @@
 //! nächsten Block.
 
 use std::collections::BTreeSet;
+use std::fs::File;
 use std::mem::zeroed;
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicU32};
 
@@ -29,6 +31,8 @@ use ::vst3::{ComPtr, ComWrapper, Interface};
 use clack_extensions::timer::TimerId;
 
 use super::*;
+use crate::discover::default_search_paths;
+use crate::preset_files::{stem, vst_presets, vst_states};
 use crate::vst3::{classes, id_text, load_factory, wide_text};
 use crate::vst3_com::{Changes, Context, Events, Handler, Params, Stream, rect_size, stream_ptr};
 
@@ -44,10 +48,21 @@ struct View {
     timer: Option<TimerId>,
 }
 
+/// Woher ein Preset kommt.
+#[derive(Clone)]
+enum Preset {
+    /// Ein Programm: Parameter und sein Wert von 0 bis 1.
+    Program(u32, f64),
+    File(PathBuf),
+}
+
 struct Vst3 {
     core: Core,
-    /// Parameter und sein Wert von 0 bis 1 hinter jedem Namen aus [`Instance::presets`].
-    presets: Vec<(u32, f64)>,
+    /// Was hinter jedem Namen aus [`Instance::presets`] steht.
+    presets: Vec<Preset>,
+    /// Kennung und Bündel des Plugins.
+    id: String,
+    bundle: PathBuf,
     component: ComPtr<IComponent>,
     audio_side: ComPtr<IAudioProcessor>,
     controller: ComPtr<IEditController>,
@@ -172,6 +187,8 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
             params,
             midi,
             presets: Vec::new(),
+            id: args.id.clone(),
+            bundle: args.plugin.clone(),
             wheels,
             ports,
             connected: (false, false),
@@ -382,6 +399,15 @@ unsafe fn programs(controller: &ComPtr<IEditController>) -> Vec<Bank> {
         }
         banks
     }
+}
+
+/// Wo `.vstpreset` Dateien liegen: die Ordner aus der Beschreibung von VST3, dazu neben den Plugins.
+fn preset_dirs(bundle: &Path) -> Vec<PathBuf> {
+    let beside = default_search_paths();
+    let beside = beside.iter().map(PathBuf::as_path).chain(bundle.parent());
+    let mut dirs: Vec<PathBuf> = beside.map(|dir| dir.join("presets")).collect();
+    dirs.extend(["/usr/share/vst3/presets", "/usr/local/share/vst3/presets"].map(PathBuf::from));
+    dirs
 }
 
 fn finite(value: f64) -> f64 {
@@ -599,6 +625,40 @@ impl Vst3 {
         }
     }
 
+    /// Gibt Prozessor und Bedienung ihren Zustand.
+    fn restore(&self, sound: &[u8], view: &[u8]) {
+        // SAFETY: Haupt Thread, die Ströme leben während der Aufrufe. VST3 erlaubt das Laden auch
+        // während der Prozessor rechnet.
+        unsafe {
+            // Die Antwort sagt nichts Verlässliches: manche lehnen einen leeren Zustand ab, den
+            // sie selbst geschrieben haben.
+            self.component.setState(stream_ptr(&Stream::new(sound)));
+            self.controller
+                .setComponentState(stream_ptr(&Stream::new(sound)));
+            if !view.is_empty() {
+                self.controller.setState(stream_ptr(&Stream::new(view)));
+            }
+            // Beide Seiten kennen den Zustand jetzt, nichts davon geht noch einmal hinüber.
+            for param in self.params.iter() {
+                param.settle(self.controller.getParamNormalized(param.id));
+            }
+        }
+    }
+
+    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+        let mut file = Vec::new();
+        let limit = MAX_STATE as u64 + 1;
+        File::open(path)
+            .and_then(|f| f.take(limit).read_to_end(&mut file))
+            .map_err(|e| format!("Preset nicht lesbar: {e}"))?;
+        if file.len() > MAX_STATE {
+            return Err("Preset zu groß".into());
+        }
+        let (sound, view) = vst_states(&file, &self.id)?;
+        self.restore(sound, view);
+        Ok(())
+    }
+
     fn create_view(&self) -> Option<ComPtr<IPlugView>> {
         // SAFETY: Siehe oben, die Referenz gehört dem Aufrufer.
         unsafe {
@@ -712,22 +772,7 @@ impl Instance for Vst3 {
             rest.split_at_checked(len)
         });
         let (sound, view) = parts.ok_or("Zustand ist beschädigt")?;
-        // SAFETY: Haupt Thread, die Ströme leben während der Aufrufe. VST3 erlaubt das Laden auch
-        // während der Prozessor rechnet.
-        unsafe {
-            // Die Antwort sagt nichts Verlässliches: manche lehnen einen leeren Zustand ab, den
-            // sie selbst geschrieben haben.
-            self.component.setState(stream_ptr(&Stream::new(sound)));
-            self.controller
-                .setComponentState(stream_ptr(&Stream::new(sound)));
-            if !view.is_empty() {
-                self.controller.setState(stream_ptr(&Stream::new(view)));
-            }
-            // Beide Seiten kennen den Zustand jetzt, nichts davon geht noch einmal hinüber.
-            for param in self.params.iter() {
-                param.settle(self.controller.getParamNormalized(param.id));
-            }
-        }
+        self.restore(sound, view);
         Ok(())
     }
 
@@ -740,7 +785,7 @@ impl Instance for Vst3 {
         for bank in banks {
             for (at, name) in (0u32..).zip(bank.names) {
                 let value = f64::from(at) / f64::from(bank.steps);
-                self.presets.push((bank.param, value));
+                self.presets.push(Preset::Program(bank.param, value));
                 names.push(if many {
                     format!("{}: {name}", bank.name)
                 } else {
@@ -748,12 +793,21 @@ impl Instance for Vst3 {
                 });
             }
         }
+        for file in vst_presets(&preset_dirs(&self.bundle), &self.id) {
+            names.push(stem(&file));
+            self.presets.push(Preset::File(file));
+        }
         names
     }
 
-    /// Ein Programm wählt VST3 über einen Parameter, der Rest geht den Weg jedes Reglers.
+    /// Ein Programm wählt VST3 über einen Parameter, der Rest geht den Weg jedes Reglers. Eine Datei
+    /// enthält den ganzen Zustand.
     fn load_preset(&mut self, index: usize) -> Result<(), String> {
-        let &(id, value) = self.presets.get(index).ok_or("Preset gibt es nicht")?;
+        let preset = self.presets.get(index).ok_or("Preset gibt es nicht")?;
+        let (id, value) = match preset.clone() {
+            Preset::Program(id, value) => (id, value),
+            Preset::File(path) => return self.load_file(&path),
+        };
         let param = self.params.get(id).filter(|p| !p.read_only);
         let (param, mailbox) = param
             .zip(self.handler.mailbox.get())
