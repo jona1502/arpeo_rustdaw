@@ -7,6 +7,7 @@ use crate::testutil::{max_step, noise, sine};
 pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
     let params = build(48_000.0).params();
     assert!(!params.is_empty() && params.len() <= 32);
+    assert!(params.iter().filter(|p| p.latency).count() <= 1);
     for p in params {
         assert!(
             p.min < p.max && p.accept(p.default) == Some(p.default),

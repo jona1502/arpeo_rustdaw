@@ -4,17 +4,16 @@
 //! ab und die Oberflaeche ihre Regler. Ein neuer Effekt braucht nur seine Datei und einen
 //! Eintrag in der Liste der Arten.
 //!
-//! **Latenz (ADR 0074).** Sie ist fest oder folgt genau den Reglern mit [`Param::latency`]. Ein
-//! solcher Regler schaltet im laufenden Ton um, und zwar sofort:
+//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit [`Param::latency`]:
 //!
 //! * `latency_samples` meldet den neuen Wert direkt nach `set_param`, nie mehr als
 //!   `max_latency_samples`. `process` und `reset` aendern ihn nicht.
 //! * Wird die Latenz kleiner, stimmt der Ausgang ab dem naechsten Sample.
 //! * Wird sie groesser, stimmt er spaetestens, wenn so viele Samples gelaufen sind, wie dazukamen.
-//!   So lange spielt die Engine das Signal ohne den Effekt.
-//! * Der Ausgang darf dabei springen, die Engine glaettet den Uebergang.
+//! * Der Ausgang darf beim Umschalten springen: die Engine blendet den Effekt vorher aus und
+//!   danach wieder ein.
 //!
-//! Solche Regler lassen sich nicht automatisieren.
+//! Einen solchen Regler hat ein Effekt hoechstens einmal, und er laesst sich nicht automatisieren.
 
 use crate::effect::Effect;
 

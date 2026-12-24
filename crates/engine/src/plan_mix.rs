@@ -300,6 +300,8 @@ pub(crate) struct PlanMixer {
     old_plan: bool,
     /// Ob Plan oder Ketten sich geaendert haben und [`PlanMixer::update_latency`] neu rechnen muss.
     latency_dirty: bool,
+    /// Ob eine Kette auf das Umschalten einer Latenz warten kann.
+    switching: bool,
     /// Spuren, die in diesem Stueck den Eingang mithoeren.
     monitored: MonitorMask,
 }
@@ -365,6 +367,7 @@ impl PlanMixer {
             comp: Compensation::new(ramp),
             old_plan: false,
             latency_dirty: true,
+            switching: false,
             monitored: MonitorMask::default(),
             faders_was: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
@@ -675,6 +678,22 @@ impl PlanMixer {
     pub(crate) fn invalidate_lanes(&mut self) {
         self.lane_last.fill(f32::NAN);
         self.latency_dirty = true;
+        self.switching = true;
+    }
+
+    /// Schaltet Latenzen um, deren Platz dafuer bereit ist, siehe `InsertChain::commit_switch`.
+    pub(crate) fn commit_switches(&mut self) -> bool {
+        if !self.switching {
+            return false;
+        }
+        let (mut done, mut waiting) = (false, false);
+        for chain in &mut self.chains {
+            done |= chain.commit_switch();
+            waiting |= chain.is_switching();
+        }
+        self.switching = waiting;
+        self.latency_dirty |= done;
+        done
     }
 
     /// Rechnet den Latenzausgleich neu, wenn sich Plan oder Ketten geaendert haben. Liefert den
@@ -1232,6 +1251,7 @@ impl PlanMixer {
             content_was: _,
             sweep_was: _,
             gates_was: _,
+            switching: _,
             monitored,
         } = self;
         let monitored = std::mem::take(monitored);

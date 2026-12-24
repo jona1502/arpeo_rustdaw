@@ -100,6 +100,12 @@ impl Line {
     }
 }
 
+/// Formt den Anteil einer Ueberblendung so, dass sie weich beginnt und endet. Gerade Rampen haben
+/// an beiden Enden einen Knick, den man bei einem gehaltenen Ton leise hoeren kann.
+pub(crate) fn ease(g: f32) -> f32 {
+    g * g * (3.0 - 2.0 * g)
+}
+
 /// Ein Abgriff mit eigener Verzoegerung.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tap {
@@ -176,7 +182,7 @@ impl Tap {
                     self.hold -= 1;
                 } else {
                     self.fade += 1;
-                    let g = self.fade as f32 / fade_len.max(1) as f32;
+                    let g = ease(self.fade as f32 / fade_len.max(1) as f32);
                     let (nl, nr) = line.read(base + self.next);
                     l += (nl - l) * g;
                     r += (nr - r) * g;

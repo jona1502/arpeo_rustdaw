@@ -134,11 +134,13 @@
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
 //!
 //! **Latenz im Betrieb (ADR 0074).** Ein Regler eines Studio Effekts darf die Latenz aendern
-//! (`rustdaw_dsp::rack`). Der Platz merkt das vor dem naechsten Stueck und geht denselben Weg wie
-//! beim Einsetzen und Entfernen: wird sie kleiner, springt die Spur, wird sie groesser, bleibt das
-//! Signal ohne den Effekt an seiner alten Stelle, bis der neue Weg gefuellt ist.
+//! (`rustdaw_dsp::rack`). Umgeschaltet wird nur, was gerade nicht zu hoeren ist ([`Switch`]): der
+//! Platz blendet auf das Trockensignal an der alten Stelle, dann bekommt der Effekt seinen Wert
+//! (`commit_switch`, der Ausgleich rechnet neu), und sobald der neue Weg gefuellt ist, blendet der
+//! Platz dorthin. Kommt dabei ein weiterer Wert, gilt der letzte nach dieser Blende.
 
 use crate::analysis::Probe;
+use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
@@ -450,14 +452,17 @@ impl InsertFx {
         }
     }
 
-    /// Ob der Regler `param` die Latenz aendert.
-    fn switches_latency(&self, param: u8) -> bool {
+    /// Der Regler, der die Latenz aendert, in seiner Vorgabe.
+    fn latency_switch(&self) -> Option<Switch> {
         let Self::Rack(_, fx, _) = self else {
-            return false;
+            return None;
         };
-        fx.params()
-            .get(usize::from(param))
-            .is_some_and(|p| p.latency)
+        let (param, p) = (0..).zip(fx.params()).find(|(_, p)| p.latency)?;
+        Some(Switch {
+            param,
+            now: p.default,
+            want: p.default,
+        })
     }
 
     /// Ob die Art grosse Puffer haelt (Delay, Hall, Chorus, Flanger), deren Loeschen teuer ist
@@ -673,6 +678,16 @@ impl InsertFx {
     }
 }
 
+/// Der Regler eines Platzes, der die Latenz aendert.
+#[derive(Clone, Copy)]
+struct Switch {
+    param: u8,
+    /// Wert im Effekt.
+    now: f32,
+    /// Zuletzt gesetzter Wert, er wartet, solange er von `now` abweicht.
+    want: f32,
+}
+
 /// Ein Platz: keine oder eine Instanz.
 struct InsertSlot {
     fx: Option<Box<InsertFx>>,
@@ -690,11 +705,9 @@ struct InsertSlot {
     intro_wait: usize,
     /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
     intro_from: usize,
-    /// Latenz, die im letzten Stueck galt.
-    heard: usize,
-    /// Ob der Platz das Signal zuletzt nicht angefasst hat. Dann stand vielleicht die ganze Kette,
-    /// und ihr letzter Ausgang (`Declick`) ist veraltet.
-    untouched: bool,
+    switch: Option<Switch>,
+    /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
+    duck: Ramp,
 }
 
 impl InsertSlot {
@@ -712,6 +725,8 @@ impl InsertSlot {
         self.intro_wait = 0;
         self.intro.set_target(1.0);
         self.intro.snap();
+        self.duck.set_target(1.0);
+        self.duck.snap();
     }
 
     /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
@@ -720,27 +735,59 @@ impl InsertSlot {
         self.intro.snap();
         self.intro_from = from;
         self.intro_wait = added;
+        if added == 0 {
+            self.intro.set_target(1.0);
+        }
     }
 
-    /// Stellt den Platz auf eine Latenz ein, die sich seit dem letzten Stueck geaendert hat.
-    /// Liefert `true`, wenn der Ausgang dabei springen kann.
-    fn follow_latency(&mut self) -> bool {
-        let now = self.latency();
-        let old = std::mem::replace(&mut self.heard, now);
-        if now == old {
+    /// Ob ein Wert auf das Umschalten der Latenz wartet.
+    fn is_switching(&self) -> bool {
+        self.switch.is_some_and(|s| s.now != s.want)
+    }
+
+    /// Ob der Platz an seiner Stelle angekommen ist.
+    fn arrived(&self) -> bool {
+        self.intro_wait == 0 && self.intro.is_settled()
+    }
+
+    /// Ob der Platz auch ohne Latenz den Weg durch die Leitung braucht.
+    fn in_transit(&self) -> bool {
+        let ducked = !self.duck.is_settled() || self.duck.get() < 1.0;
+        self.is_switching() || !self.arrived() || self.wet_wait > 0 || ducked
+    }
+
+    /// Blendet vor dem Umschalten auf den Trockenweg, ohne wartenden Wert wieder zurueck.
+    fn aim_duck(&mut self) {
+        if !self.is_switching() {
+            self.duck.set_target(1.0);
+        } else if self.arrived() {
+            self.duck.set_target(0.0);
+        }
+    }
+
+    /// Gibt den wartenden Wert an den Effekt, wenn dieser nicht mehr zu hoeren ist.
+    fn commit_switch(&mut self) -> bool {
+        let silent = self.duck.is_settled() && self.duck.get() == 0.0;
+        if !(silent && self.arrived() && self.is_switching()) {
             return false;
         }
-        // Wer noch wartet, ist noch an der Stelle davor zu hoeren.
-        let from = if self.intro_wait > 0 {
-            self.intro_from
-        } else {
-            old
-        };
-        self.settle_waits();
-        if now > from {
-            self.hold_back(from, now - from);
+        let old = self.latency();
+        self.apply_switch();
+        let new = self.latency();
+        self.duck.set_target(1.0);
+        self.duck.snap();
+        if self.wet_wait > 0 {
+            self.wet_wait = new.max(1);
         }
-        !self.untouched
+        self.hold_back(old, new.saturating_sub(old));
+        true
+    }
+
+    fn apply_switch(&mut self) {
+        if let (Some(s), Some(fx)) = (self.switch.as_mut(), self.fx.as_deref_mut()) {
+            fx.set_param(s.param, s.want);
+            s.now = s.want;
+        }
     }
 }
 
@@ -778,8 +825,8 @@ impl InsertChain {
                 intro: Ramp::new(1.0, fade),
                 intro_wait: 0,
                 intro_from: 0,
-                heard: 0,
-                untouched: true,
+                switch: None,
+                duck: Ramp::new(1.0, fade),
             }),
             sample_rate,
             dry_l: [0.0; FADE_BLOCK],
@@ -825,7 +872,7 @@ impl InsertChain {
     pub fn is_idle(&self) -> bool {
         !self.declick.active()
             && self.slots.iter().all(|s| {
-                let latent = s.latency() > 0 || s.heard > 0;
+                let latent = s.latency() > 0 || s.in_transit();
                 s.fx.is_none() || (s.bypass && s.wet.is_settled() && !latent)
             })
     }
@@ -920,8 +967,7 @@ impl InsertChain {
         s.sidechain = None;
         s.settle_waits();
         let latency = fx.latency_samples();
-        s.heard = latency;
-        s.untouched = true;
+        s.switch = fx.latency_switch();
         let old = s.fx.replace(fx);
         if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
             self.declick.pending = true;
@@ -942,7 +988,7 @@ impl InsertChain {
         let old = self.slots.get_mut(slot).and_then(|s| {
             s.sidechain = None;
             s.settle_waits();
-            s.heard = 0;
+            s.switch = None;
             s.fx.take()
         });
         if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
@@ -1082,22 +1128,45 @@ impl InsertChain {
         let Some(s) = self.slots.get_mut(slot) else {
             return false;
         };
-        let taken =
-            s.fx.as_deref_mut()
-                .filter(|fx| param < fx.kind().param_count())
-                .is_some_and(|fx| fx.set_param(param, value));
-        if !self.primed {
-            s.heard = s.latency();
+        let Some(fx) = s.fx.as_deref_mut() else {
+            return false;
+        };
+        if param >= fx.kind().param_count() {
+            return false;
         }
-        taken
+        match (&mut s.switch, &*fx) {
+            (Some(switch), InsertFx::Rack(_, rack, _)) if switch.param == param => {
+                let accepted = rack.params().get(usize::from(param));
+                if let Some(value) = accepted.and_then(|p| p.accept(value)) {
+                    switch.want = value;
+                }
+                // Vor dem ersten Frame ist nichts zu hoeren.
+                if !self.primed {
+                    s.apply_switch();
+                }
+                true
+            }
+            _ => fx.set_param(param, value),
+        }
     }
 
-    /// Ob der Regler `param` im Platz die Latenz aendert. Eine Lane darf ihn nicht stellen: ihr
-    /// Wert kaeme erst nach der Rechnung des Ausgleichs, und ein Export schneidet nur die Latenz
-    /// des Anfangs ab.
+    /// Schaltet die Latenz um, wo der Platz dafuer bereit ist. Liefert `true`, wenn sich eine
+    /// geaendert hat: dann muss der Ausgleich vor dem naechsten Stueck neu rechnen.
+    pub(crate) fn commit_switch(&mut self) -> bool {
+        let slots = self.slots.iter_mut();
+        slots.fold(false, |done, s| s.commit_switch() || done)
+    }
+
+    /// Ob ein Platz noch auf das Umschalten seiner Latenz wartet.
+    pub(crate) fn is_switching(&self) -> bool {
+        self.slots.iter().any(InsertSlot::is_switching)
+    }
+
+    /// Ob der Regler `param` im Platz die Latenz aendert. Eine Lane darf ihn nicht stellen: ein
+    /// Export schneidet nur die Latenz des Anfangs ab.
     pub(crate) fn switches_latency(&self, slot: usize, param: u8) -> bool {
-        let fx = self.slots.get(slot).and_then(|s| s.fx.as_deref());
-        fx.is_some_and(|fx| fx.switches_latency(param))
+        let switch = self.slots.get(slot).and_then(|s| s.switch);
+        switch.is_some_and(|s| s.param == param)
     }
 
     /// Setzt den Parameter `id` der fremden Instanz im Platz, normalisiert von 0 bis 1. `false` ohne
@@ -1157,7 +1226,8 @@ impl InsertChain {
             ..
         } = self;
         for (index, s) in slots.iter_mut().enumerate() {
-            declick.pending |= s.follow_latency();
+            s.aim_duck();
+            let transit = s.in_transit();
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
             };
@@ -1168,7 +1238,7 @@ impl InsertChain {
                 p.capture_pre(left, right);
             }
             let latency = fx.latency_samples();
-            let latent = latency > 0;
+            let latent = latency > 0 || transit;
             let mut done = 0;
             // Ein latenter Platz laeuft immer in Stuecken: sein Trockenweg haengt in der Leitung.
             while latent && done < n {
@@ -1202,8 +1272,8 @@ impl InsertChain {
                     .zip(wl.iter().zip(wr.iter()))
                     .zip(gains.iter_mut())
                 {
-                    let g = s.wet.tick();
-                    let h = s.intro.tick();
+                    let g = s.wet.tick() * ease(s.duck.tick());
+                    let h = ease(s.intro.tick());
                     *gain = g * h;
                     *l = crossfade(dl, crossfade(wl, *l, g), h);
                     *r = crossfade(dr, crossfade(wr, *r, g), h);
@@ -1258,7 +1328,6 @@ impl InsertChain {
             {
                 run_fx(fx, (index, s.sidechain), l, r, cables, done);
             }
-            s.untouched = !latent && s.bypass && s.wet.is_settled();
             if let Some(p) = probed {
                 p.write_post(left, right);
             }
