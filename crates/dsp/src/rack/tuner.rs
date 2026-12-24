@@ -15,7 +15,8 @@
 //! lange Toene behalten ihren Ausdruck.
 //!
 //! Die Noten kommen aus Grundton und Tonleiter oder, mit "Tonart" auf Auto, aus dem Gesang selbst
-//! (Modul `key`). Der erkannte Vorrat wechselt nur zwischen zwei Toenen.
+//! (Modul `key`). Der erkannte Vorrat wechselt nur zwischen zwei Toenen. Mit "Ziel" auf Melodie
+//! gibt eine andere Spur sie vor (Modul `guide`).
 //!
 //! Mit "Mix" unter 100 % rueckt eine Stimme, die hoechstens 3 Cent neben der Note liegt, in etwa
 //! einer halben Sekunde zeitgleich auf das Original, damit kein Kammfilter entsteht. Solange
@@ -28,6 +29,9 @@
 
 #[cfg(test)]
 mod bench;
+mod guide;
+#[cfg(test)]
+mod guided;
 mod key;
 #[cfg(test)]
 mod live;
@@ -36,10 +40,12 @@ mod melody;
 pub(super) mod probe;
 pub(super) mod track;
 
+use super::cue::Cue;
 use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
+use guide::Guide;
 pub use key::Key;
 use key::KeyFinder;
 use melody::{Melody, Patience};
@@ -82,8 +88,9 @@ const RANGES: [(f32, f32); 5] = [
 ];
 
 /// Regler des Effekts. Ab 16 stehen die zwoelf Noten der Tonleiter "Eigene", danach zwei Regler
-/// fuer den Ausdruck und der Schalter fuer 0 ms.
-pub const PARAMS: [Param; 31] = [
+/// fuer den Ausdruck, der Schalter fuer 0 ms und die Wahl der Leitmelodie. "Quelle" ist die
+/// Kennung der Spur plus 1, 0 ist keine.
+pub const PARAMS: [Param; 34] = [
     Param::choice("Modus", &["Natürlich", "Hart"], 0),
     Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::choice("Grundton", NOTES, 0),
@@ -115,6 +122,9 @@ pub const PARAMS: [Param; 31] = [
     Param::percent("Flex", 0.0),
     Param::linear("Vibrato", (-12.0, 12.0), 0.0, Unit::None),
     Param::choice("Live", &["Aus", "An"], 0).with_latency(),
+    Param::choice("Ziel", &["Tonart", "Melodie"], 0),
+    Param::choice("Oktave", &["Nächste", "Genau"], 0),
+    Param::track("Quelle"),
 ];
 const MODE: usize = 0;
 const KEY: usize = 1;
@@ -137,8 +147,14 @@ const FLEX: usize = 28;
 /// Gesungenes Vibrato, das erzeugte steht bei `DEPTH`.
 const SUNG: usize = 29;
 const LIVE: usize = 30;
+const GOAL: usize = 31;
+const OCTAVE: usize = 32;
+const SOURCE: usize = 33;
 
 const LATENCY_SECS: f32 = 0.02;
+/// So viele Halbtoene darf der Ausgang bei "Natuerlich" vom Weg zur Note der Melodie abweichen.
+/// Vibrato passt hinein, ein Sprung der Stimme neben der Melodie nicht.
+const ROAM: f32 = 0.45;
 /// So lange blendet "Live" zwischen verzoegertem und sofortigem Signal.
 const SWITCH_SECS: f32 = 0.01;
 /// Abtastrate, fuer die alle Puffer mindestens reichen.
@@ -291,6 +307,9 @@ pub struct Tuner {
     dry: Dry,
     finder: KeyFinder,
     melody: Melody,
+    guide: Guide,
+    /// Weg der Mitte zur Note der Melodie, `None` ohne.
+    path: Option<f32>,
     /// Noten in Benutzung, Bit 0 ist C.
     notes: u16,
     /// Die letzten Tonhoehen, der mittlere Wert zaehlt.
@@ -357,6 +376,8 @@ impl Tuner {
             dry: Dry::On,
             finder: KeyFinder::new(),
             melody: Melody::default(),
+            guide: Guide::default(),
+            path: None,
             notes: SCALE_BITS[0],
             heard: [0.0; 3],
             centre: (0.0, 0.0),
@@ -404,13 +425,14 @@ impl Tuner {
                 let root = self.choice(ROOT) % 12;
                 (bits << root | bits >> (12 - root)) & SCALE_BITS[0]
             }
-            None => (self.values[OWN..].iter().rev())
+            None => (self.values[OWN..OWN + 12].iter().rev())
                 .fold(0, |bits, &on| bits << 1 | u16::from(on > 0.5)),
         }
     }
 
-    /// Neue Auswertung der Erkennung: Zielnote und Korrektur nachfuehren.
-    fn retune(&mut self) {
+    /// Neue Auswertung der Erkennung: Zielnote und Korrektur nachfuehren. `cue` ist die
+    /// Leitmelodie und die Stelle des neuesten Samples darin.
+    fn retune(&mut self, cue: Option<(&Cue, i64)>) {
         let hop = self.tracker.hop_secs();
         let slow = coef(0.02, 1.0 / hop);
         let tuning = self.pitch.next(slow);
@@ -419,7 +441,7 @@ impl Tuner {
         let Some(period) = self.tracker.period() else {
             self.finder.hear(None, hop);
             self.melody.clear();
-            (self.target, self.tone) = (None, None);
+            (self.target, self.tone, self.path) = (None, None, None);
             (self.shift, self.effort) = (0.0, 0.0);
             return;
         };
@@ -448,7 +470,25 @@ impl Tuner {
         } else {
             NATURAL_PATIENCE
         };
-        let fresh = (self.melody).follow(pitch - lean, self.notes, patience, hop);
+        let sounding = pitch + self.shift;
+        let guided = cue.and_then(|(cue, at)| {
+            // Was jetzt entschieden wird, kommt erst um die Latenz spaeter heraus.
+            let latency = self.latency_samples();
+            let at = at - latency as i64;
+            // Ohne Latenz faellt ein Einsatz erst auf, wenn er schon klingt.
+            let late = if latency == 0 { LATENCY_SECS } else { 0.0 };
+            let exact = self.choice(OCTAVE) == 1;
+            (self.guide).follow((cue, at, self.sr), pitch, (new, late), exact, hop)
+        });
+        // Ein neuer Ton beginnt gleich auf der Note, ein laufender gleitet hin.
+        self.path = guided.map(|note| match self.path {
+            _ if new => note as f32,
+            path => path.unwrap_or(sounding),
+        });
+        let fresh = match guided {
+            Some(note) => self.melody.lead(note, hop),
+            None => (self.melody).follow(pitch - lean, self.notes, patience, hop),
+        };
         if fresh {
             self.centre = (pitch + self.shift, pitch + self.shift);
         }
@@ -491,7 +531,8 @@ impl Tuner {
         };
         self.apart += (miss.abs() - self.apart) * coef(FLEX_SECS, 1.0 / hop);
         let flex = self.values[FLEX];
-        if flex > 0.0 {
+        // Neben der Melodie ist auch ein weiter Fehler keine Absicht.
+        if flex > 0.0 && self.path.is_none() {
             let side = if pitch < note { -1 } else { 1 };
             let next = (1..=6).find(|k| melody::allowed(note as i32 + side * k, self.notes));
             let reach = 0.5 * next.unwrap_or(1) as f32;
@@ -510,6 +551,19 @@ impl Tuner {
             coef(glide, 1.0 / hop)
         };
         self.shift += (miss * part - self.shift) * k;
+        if let Some(path) = &mut self.path {
+            // Der Weg haengt nur an der Melodie. Springt die Stimme, kommt die Korrektur mit.
+            // Nach dreimal dieser Zeit ist er zu 95 % da.
+            let glide = change / 3_000.0;
+            let k = if glide < hop {
+                1.0
+            } else {
+                coef(glide, 1.0 / hop)
+            };
+            let free = ROAM + tolerance;
+            *path += (note - *path) * k;
+            self.shift = self.shift.clamp(*path - free - pitch, *path + free - pitch);
+        }
         // Ausschlag um die Mitte des korrigierten Tons.
         let sounding = pitch + self.shift;
         let k = coef(CENTRE_SECS, 1.0 / hop);
@@ -749,7 +803,8 @@ impl Effect for Tuner {
         self.dry = Dry::On;
         self.finder.reset();
         self.melody.clear();
-        (self.target, self.tone) = (None, None);
+        self.guide.clear();
+        (self.target, self.tone, self.path) = (None, None, None);
         (self.shift, self.effort) = (0.0, 0.0);
         self.notes = if self.auto() {
             self.finder.notes()
@@ -782,15 +837,21 @@ impl Effect for Tuner {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.run(left, right, None);
+    }
+}
+
+impl Tuner {
+    fn run(&mut self, left: &mut [f32], right: &mut [f32], cue: Option<&Cue>) {
         self.primed = true;
-        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        for ((l, r), at) in left.iter_mut().zip(right.iter_mut()).zip(0..) {
             let x = [*l, *r].map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
             for (line, v) in self.lines.iter_mut().zip(x) {
                 line.put(self.now, v);
             }
             // Leicht ungleich, damit gegenphasige Seiten sich nicht ausloeschen.
             if self.tracker.push(0.55 * x[0] + 0.45 * x[1]) {
-                self.retune();
+                self.retune(cue.map(|c| (c, at)));
             }
             self.schedule();
             let (dry, wet) = self.render();
@@ -833,6 +894,17 @@ impl RackEffect for Tuner {
 
     fn max_latency_samples(&self) -> usize {
         self.latency
+    }
+
+    fn cue_source(&self) -> Option<u32> {
+        let track = (self.values[SOURCE] as u32).checked_sub(1);
+        track.filter(|_| self.choice(GOAL) == 1)
+    }
+
+    fn process_cued(&mut self, left: &mut [f32], right: &mut [f32], cue: &Cue) {
+        // Ohne Quelle gilt auch eine mitgegebene Melodie nicht.
+        let cue = self.cue_source().map(|_| cue);
+        self.run(left, right, cue);
     }
 
     fn silent_gap_ms(&self) -> f32 {

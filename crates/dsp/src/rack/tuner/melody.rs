@@ -136,6 +136,18 @@ impl Melody {
         true
     }
 
+    /// Folgt einer vorgegebenen Note. `true` bei neuer Note.
+    pub fn lead(&mut self, note: i32, hop: f32) -> bool {
+        (self.next, self.away, self.closer) = (None, 0.0, 0.0);
+        self.since += hop;
+        if self.note == Some(note) {
+            self.age += hop;
+            return false;
+        }
+        self.start(note);
+        true
+    }
+
     fn start(&mut self, note: i32) {
         // Der Fehler lehrt, wie weit das Vibrato reicht, und passiert nicht noch einmal.
         let mistaken = self.before == Some(note) && self.age < RETURN;
