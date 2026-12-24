@@ -7,7 +7,9 @@
 //!
 //! Das gelesene Echo geht durch Hochpass und Tiefpass, wird mit dem Feedback gewichtet und mit
 //! dem Eingang wieder geschrieben. Jede Wiederholung wird so duenner und dumpfer. Beim Schreiben
-//! wirkt eine Kennlinie, die leise Signale unveraendert laesst und bei 1 begrenzt. Ab etwa
+//! wirkt eine Kennlinie, die leise Signale unveraendert laesst. Mit der Saettigung biegt sie
+//! frueher ab (0 Prozent: ab 0,7, Vorgabe: ab 0,42, 100 Prozent: sofort) und begrenzt tiefer (1,
+//! 0,85 und 0,33). Einen Sinus mit Spitze 0,9 macht die Vorgabe rund 1 dB leiser. Ab etwa
 //! 100 Prozent Feedback schwingt der Weg von selbst, die Kennlinie haelt den Pegel dabei fest (Spitzen unter 2).
 //! Die Kennlinie laeuft ohne doppelte Rate, ihre Spiegelungen daempft der Tiefpass im Rueckweg.
 //!
@@ -50,7 +52,7 @@ const SPARE_MS: f32 = 4.0;
 const BUTTER2_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const INPUT_LIMIT: f32 = 1_000.0;
 
-/// Kennlinie des Bandes: Steigung 1 bei 0, linear bis `knee`, Grenze bei 1 durch `drive`.
+/// Kennlinie des Bandes: Steigung 1, linear bis `knee / drive`, Grenze bei `1 / drive`.
 fn tape(x: f32, drive: f32, knee: f32) -> f32 {
     let v = x * drive;
     let a = v.abs();
@@ -151,7 +153,7 @@ impl TapeEcho {
         self.target = time * 0.001 * self.sample_rate;
         self.feedback.set_target(feedback);
         self.wow.set_target(wow);
-        self.drive.set_target(1.0 + 2.0 * saturation);
+        self.drive.set_target(1.0 + 2.0 * saturation * saturation);
         self.knee.set_target(0.7 * (1.0 - saturation));
         self.cross.set_target(ping_pong);
         self.dry.set_target((2.0 - 2.0 * mix).min(1.0));
