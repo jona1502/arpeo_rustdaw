@@ -376,3 +376,61 @@ fn a_changed_scale_is_always_an_undo_step(cx: &mut TestAppContext) {
     });
     assert_eq!(key_values(&shell, cx), before);
 }
+
+/// Eine Note der Melodie zu ändern taut die eingefrorene Stimme auf, ein Undo friert sie wieder ein.
+#[gpui::test]
+fn a_changed_melody_thaws_the_frozen_voice(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_simple(cx);
+    let map = TuneMap::of(tune());
+    let (voice, midi) = shell.read_with(cx, |s, cx| {
+        let project = s.song_page.read(cx).project();
+        let midi = project.tracks.iter().find(|t| {
+            t.kind == rustdaw_model::TrackKind::Midi
+                && !crate::tune_melody::melody(project, t.id).is_empty()
+        });
+        (TrackId(0), midi.expect("Demo mit Noten").id)
+    });
+    shell.update(cx, |shell, cx| {
+        let values = shell.effects.values().values(KEY, tune());
+        for (index, value) in map.follow(&values, midi) {
+            shell.set_inspector_param(KEY, tune(), index, value, cx);
+        }
+        shell.publish_song(Instant::now(), cx);
+        let bpm = shell.state.transport.bpm;
+        shell
+            .song_page
+            .update(cx, |page, cx| page.freeze_as_is(voice, bpm, cx));
+    });
+    let mut frozen = |change: &dyn Fn(&mut Shell, &mut Context<Shell>)| {
+        shell.update(cx, |shell, cx| {
+            change(shell, cx);
+            shell.publish_song(Instant::now(), cx);
+            shell.song_page.read(cx).is_frozen(voice)
+        })
+    };
+    assert!(frozen(&|_, _| ()));
+    let shift = |shell: &mut Shell, cx: &mut Context<Shell>, up: bool| {
+        shell.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |project| {
+                let track = project.tracks.iter_mut().find(|t| t.id == midi).unwrap();
+                for clip in &mut track.clips {
+                    if let rustdaw_model::ClipContent::Midi { notes } = &mut clip.content {
+                        for n in notes {
+                            n.pitch = if up { n.pitch + 1 } else { n.pitch - 1 };
+                        }
+                    }
+                }
+            });
+        });
+    };
+    assert!(!frozen(&|s, cx| shift(s, cx, true)));
+    assert!(frozen(&|s, cx| shift(s, cx, false)));
+    let goal = map.goal.unwrap();
+    assert!(!frozen(&|s, cx| s.set_inspector_param(
+        KEY,
+        tune(),
+        goal,
+        0.0,
+        cx
+    )));
+}
