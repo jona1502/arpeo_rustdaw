@@ -1171,14 +1171,6 @@ impl BridgeCore {
         }
     }
 
-    /// Merkt den Hinweis vor, wenn dieser Wert warten muss.
-    fn hint_latency(&mut self, kind: InsertKind, param: u8) {
-        let recording = self.input_take_active || self.master_take_active;
-        if recording && (self.latency_params)(kind, param) {
-            self.latency_hint.get_or_insert(true);
-        }
-    }
-
     /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
     pub fn take_midi_played(&mut self) -> Vec<(u8, u8)> {
         self.midi.take_played()
@@ -1524,9 +1516,11 @@ impl BridgeCore {
         value: f32,
     ) {
         self.sync_hold();
-        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
-            plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
+            let waits = plans.set_insert_param(&mut self.tx, track, slot, kind, param, value);
+            if waits {
+                self.latency_hint.get_or_insert(true);
+            }
         }
     }
 
@@ -1595,9 +1589,11 @@ impl BridgeCore {
         value: f32,
     ) {
         self.sync_hold();
-        self.hint_latency(kind, param);
         if let Some(plans) = &mut self.plans {
-            plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
+            let waits = plans.set_master_insert_param(&mut self.tx, slot, kind, param, value);
+            if waits {
+                self.latency_hint.get_or_insert(true);
+            }
         }
     }
 

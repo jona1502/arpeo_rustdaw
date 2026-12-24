@@ -377,7 +377,7 @@ impl PlanInbox {
 
     /// Ein Reglerwert der Oberfläche für den Insert Platz `slot` der Spur `track` mit der Art
     /// `kind`. Geht sofort an die Engine, wenn die Spur im laufenden Plan diese Art im Platz hat,
-    /// sonst, sobald es so weit ist.
+    /// sonst, sobald es so weit ist. `true`, wenn der Wert zurückgehalten wird.
     pub fn set_insert_param(
         &mut self,
         tx: &mut CommandSender,
@@ -386,14 +386,16 @@ impl PlanInbox {
         kind: InsertKind,
         param: u8,
         value: f32,
-    ) {
+    ) -> bool {
         self.receive();
         self.inserts.set_param(track, slot, kind, param, value);
         self.inserts.reconcile(tx, self.rack.as_deref());
+        self.inserts.is_waiting(track, slot, param)
     }
 
     /// Ein Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`. Geht sofort
-    /// an die Engine, wenn der Platz diese Art trägt, sonst, sobald es so weit ist.
+    /// an die Engine, wenn der Platz diese Art trägt, sonst, sobald es so weit ist. `true`, wenn der
+    /// Wert zurückgehalten wird.
     pub fn set_master_insert_param(
         &mut self,
         tx: &mut CommandSender,
@@ -401,10 +403,11 @@ impl PlanInbox {
         kind: InsertKind,
         param: u8,
         value: f32,
-    ) {
+    ) -> bool {
         self.receive();
         self.master.set_param(slot, kind, param, value);
         self.master.reconcile(tx, self.rack.as_deref());
+        self.master.is_waiting(slot, param)
     }
 
     /// Tempo Tabelle des Plans, den die Engine zuletzt bekam, und seine Rate. Ohne Plan `None`.
