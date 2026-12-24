@@ -118,7 +118,7 @@ fn turning_a_knob_while_playing_neither_clicks_nor_ends_the_note() {
         ("Mischung", 1.0),
         ("Breite", 1.0),
         ("Osz 1", 1.0),
-        ("Filter", 2.0),
+        ("Filtertyp", 2.0),
     ];
     for (name, value) in turns {
         let (mut engine, mut tx) = playing(plan(1, sound(&sine), &held));
