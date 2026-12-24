@@ -52,13 +52,14 @@ const GRACE: Duration = Duration::from_millis(500);
 /// Exit Code des Wachhundes im Scanner, gilt als Fristüberschreitung.
 const WATCHDOG_EXIT: i32 = 124;
 /// Umgebungsvariablen, die der Scanner erbt. Alles andere (Tokens, Sitzungsdaten, `LD_*`) nicht.
-const ENV_ALLOW: [&str; 7] = [
+const ENV_ALLOW: [&str; 8] = [
     "PATH",
     "HOME",
     "USER",
     "LANG",
     "XDG_RUNTIME_DIR",
     "DISPLAY",
+    "XAUTHORITY",
     "WAYLAND_DISPLAY",
 ];
 /// Abstand der Prüfungen, ob der Prozess fertig ist.
