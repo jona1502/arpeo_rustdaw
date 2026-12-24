@@ -1,4 +1,183 @@
-//! Platzhalter.
+//! Haelt eine Stimme auf gleichem Pegel, wie eine Hand am Fader.
+//!
+//! Ein Hochpass nimmt Trittschall aus der Messung, dann misst ein Mittelwert ueber 50 ms, ob
+//! gerade jemand singt oder spricht. Nur solche Stellen gehen in den langen Mittelwert ein, der
+//! die Fahrt bestimmt: sie zaehlen, wenn sie ueber dem Regler Ruhe liegen und hoechstens 15 dB
+//! unter dem lauten Teil der letzten Sekunden. Der Abstand zum Ziel ist die gewuenschte
+//! Verstaerkung, begrenzt durch die Regler Hoch und Runter, und wird langsam angefahren.
+//!
+//! In Pausen bleibt der Fader kurz stehen und nimmt dann eine Anhebung zurueck, damit Atem und
+//! Rauschen nicht hochgezogen werden. Ein Schutz haelt angehobene Spitzen unter 0 dB. Die Latenz
+//! ist 0, die Fahrt folgt also und sieht nicht voraus.
+
+use super::multiband::{Guard, Knobs, Steps, aim, db_gain, follow, linked_peak, valid_rate};
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef, ramp_len};
+
+const TARGET: usize = 0;
+const UP: usize = 1;
+const DOWN: usize = 2;
+const SPEED: usize = 3;
+const SILENCE: usize = 4;
+const OUTPUT: usize = 5;
+
+/// Hochpass der Messung in Hz.
+const KEY_HZ: f32 = 90.0;
+/// Fenster fuer die Frage, ob Stimme da ist, und fuer den Pegel der Fahrt.
+const SHORT_SECS: f32 = 0.05;
+const LONG_SECS: f32 = 0.3;
+/// Fahrt nach unten und nach oben bei Tempo 1.
+const FALL_SECS: f32 = 0.15;
+const RISE_SECS: f32 = 0.35;
+/// So lange steht der Fader in einer Pause still, dann geht eine Anhebung zurueck.
+const HOLD_SECS: f32 = 0.4;
+const RETURN_SECS: f32 = 0.5;
+/// Stellen, die so weit unter dem lauten Teil liegen, sind Ausklang oder Raum.
+const RELATIVE_DB: f32 = 15.0;
+/// So schnell vergisst die Messung den lauten Teil, in dB je Sekunde.
+const FORGET_DB: f32 = 6.0;
+
+/// Regler von [`Rider`].
+pub const PARAMS: [Param; 6] = [
+    Param::linear("Ziel", (-40.0, -6.0), -20.0, Unit::Db),
+    Param::linear("Hoch", (0.0, 12.0), 6.0, Unit::Db),
+    Param::linear("Runter", (0.0, 12.0), 6.0, Unit::Db),
+    Param::log("Tempo", (0.25, 4.0), 1.0, Unit::None),
+    Param::linear("Ruhe", (-70.0, -30.0), -50.0, Unit::Db),
+    Param::linear("Output", (-12.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Pegelfahrt fuer Stimmen.
+pub struct Rider {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<6>,
+    key: [Biquad; 2],
+    /// Quadratsumme seit dem letzten Schritt und Zahl der Samples.
+    sum: f32,
+    count: u32,
+    short: f32,
+    /// Langer Mittelwert, `None` bis zur ersten Stimme.
+    long: Option<f32>,
+    /// Lauter Teil der letzten Sekunden in dB.
+    loud_db: f32,
+    pause: u32,
+    /// Stellung des Faders in dB.
+    ride: f32,
+    gain: Ramp,
+    guard: Guard,
+    output: Ramp,
+}
+
+/// Effektivwert in dB aus einem mittleren Quadrat.
+fn power_db(power: f32) -> f32 {
+    10.0 * power.max(1e-12).log10()
+}
+
+impl Rider {
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        let key = || Biquad::new(sr, FilterKind::HighPass, KEY_HZ, 0.7, 0.0);
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            key: [key(), key()],
+            sum: 0.0,
+            count: 0,
+            short: 0.0,
+            long: None,
+            loud_db: -120.0,
+            pause: 0,
+            ride: 0.0,
+            gain: steps.ramp(1.0),
+            guard: Guard::new(sr),
+            output: steps.ramp(1.0),
+        }
+    }
+
+    fn restart(&mut self, sr: f32) {
+        let mut next = Self::new(sr);
+        next.knobs.restart(&self.knobs);
+        *self = next;
+    }
+
+    fn step(&mut self) {
+        let (_, jump) = self.knobs.advance();
+        let rate = self.steps.rate(self.sr);
+        let speed = self.knobs.get(SPEED).max(0.1);
+        let power = std::mem::take(&mut self.sum) / std::mem::take(&mut self.count).max(1) as f32;
+        self.short = flush_denormal(self.short + coef(SHORT_SECS, rate) * (power - self.short));
+        let short_db = power_db(self.short);
+        self.loud_db = short_db.max(self.loud_db - FORGET_DB / rate);
+
+        let voice = short_db > self.knobs.get(SILENCE) && short_db > self.loud_db - RELATIVE_DB;
+        if voice {
+            self.pause = 0;
+            // Der erste Ton startet am Ziel, die Fahrt beginnt also bei 0 dB.
+            let start = db_gain(2.0 * self.knobs.get(TARGET));
+            let long = self.long.unwrap_or(start);
+            let long = long + coef(LONG_SECS / speed, rate) * (power - long);
+            self.long = Some(long);
+            let want = (self.knobs.get(TARGET) - power_db(long))
+                .clamp(-self.knobs.get(DOWN), self.knobs.get(UP));
+            let (fall, rise) = (coef(FALL_SECS / speed, rate), coef(RISE_SECS / speed, rate));
+            follow(&mut self.ride, want, fall, rise);
+        } else {
+            self.pause = self.pause.saturating_add(1);
+            if self.pause > ramp_len(HOLD_SECS, rate) {
+                let back = self.ride.min(0.0);
+                follow(&mut self.ride, back, coef(RETURN_SECS, rate), 0.0);
+            }
+        }
+        aim(&mut self.gain, db_gain(self.ride), jump);
+        aim(&mut self.output, db_gain(self.knobs.get(OUTPUT)), jump);
+    }
+}
+
+impl Effect for Rider {
+    fn reset(&mut self) {
+        self.restart(self.sr);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            self.restart(sr);
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let (x, y) = (sanitize(*l), sanitize(*r));
+            let [key_l, key_r] = &mut self.key;
+            let key = linked_peak(key_l.process_sample(x), key_r.process_sample(y));
+            self.sum += key * key;
+            self.count = self.count.saturating_add(1);
+            let gain = self.gain.tick();
+            let peak = linked_peak(x, y);
+            let gain = gain * self.guard.gain(peak, peak * gain) * self.output.tick();
+            (*l, *r) = (sanitize(x * gain), sanitize(y * gain));
+        }
+    }
+}
+
+impl RackEffect for Rider {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
