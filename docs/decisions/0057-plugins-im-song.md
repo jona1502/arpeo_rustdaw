@@ -22,4 +22,5 @@ Arpeo fand installierte Plugins, konnte sie aber nicht in Songs benutzen. Es feh
 
 * Ein Projekt mit Plugins öffnet auch ohne sie. Der Platz meldet dann, was fehlt, und behält Referenz und Zustand.
 * Jede Instanz kostet einen Prozess und zwei Kontextwechsel je Stück.
-* Offen: Automation von Plugin Parametern, VST3 und LV2, Sidechain Eingänge, mehrere Ausgänge.
+* Parameter lassen sich automatisieren, siehe Schritt 6 in [0040](0040-automation.md).
+* Offen: VST3 und LV2, Sidechain Eingänge, mehrere Ausgänge.

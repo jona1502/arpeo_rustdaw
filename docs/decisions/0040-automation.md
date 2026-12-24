@@ -326,3 +326,13 @@ Jede Stufe einer `Hold` oder Mute Lane teilte das Stück, danach liefen `begin_a
 
   "Gleich" heißt: alle Lanes springen auf denselben Samples (Vereinigung alle 16 Samples), "versetzt": je Spur um 5 Samples verschoben (Vereinigung ein Punkt je Sample). Der zweite Fall war der teuerste, das Stück schrumpfte dort auf 1 Frame.
 * **Tests.** `plan_lane_targets.rs` (dichte Mute Stufen wechseln die Rampe nicht mehr bei jeder Stufe, eine einzelne Stufe nach der Gruppe bleibt sample genau, dichte Pegel Stufen überschreiten ihre Werte nicht), Tests von `step_cut` in `playback.rs`, `no_alloc.rs` (`render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees`). Die bestehenden Tests zur Stufe auf dem Sample (einzelne Stufen, Blöcke von 1 bis 300) laufen unverändert.
+
+## Umgesetzt Schritt 6 (Parameter von Plugins)
+
+Eine Lane kann jeden Parameter eines Plugins führen, den das Plugin als automatisierbar meldet. `model` und `protocol` bleiben unverändert.
+
+* **Kennung.** `ParamId` ist bei einem Plugin die Kennung des Parameters aus dem Plugin, nicht sein Platz in einer Liste. Sie bleibt über Versionen des Plugins gleich. Der Wert der Lane ist wie überall normalisiert, den Bereich kennt der Host Prozess.
+* **Weg.** Der Plan trägt `PlanTarget::External` und `MasterExternal`. Der Mischer rechnet je Stück einen Wert und gibt ihn über `ExternalFx::set_param` an das Plugin, nur wenn er sich ändert. In den Host Prozess geht er über einen eigenen Ring im geteilten Speicher (`PARAM_RING`, Version 4 des Aufbaus), ohne Allokation, Sperre oder Systemaufruf. Ist der Ring voll, kommt der Wert mit dem nächsten Stück. Im Block gilt der Wert ab dem Anfang des Stücks, höchstens 256 Frames.
+* **Oberfläche.** Namen, Bereiche und Stufen kommen vom laufenden Plugin (`timeline::plugin_params`). Sie bleiben gemerkt, solange das Plugin im Projekt steht, eine Lane verliert ihren Namen also nicht, während es neu startet. Bis das Plugin nach dem Öffnen läuft, zeigt die Lane "Ziel fehlt", sie spielt aber schon mit.
+* **Aufnahme.** Touch, Latch und Write folgen den Reglern im Effektfenster von Arpeo.
+* **Grenzen.** Regler, die jemand im eigenen Fenster des Plugins bewegt, nimmt Arpeo nicht auf. Nach dem Entfernen einer Lane behält das Plugin den letzten Wert der Kurve. Setzt jemand ein anderes Plugin in denselben Platz, gilt die Lane für dessen Parameter mit derselben Kennung, sonst wirkt sie nicht.
