@@ -318,4 +318,20 @@ mod tests {
         }
         assert_eq!(RackKind::from_name("Fremd"), None);
     }
+
+    #[test]
+    fn no_knob_of_any_effect_clicks_or_bursts() {
+        for kind in RackKind::ALL {
+            checks::turn_every_knob(|| {
+                let mut fx = kind.build(48_000.0);
+                // Hinter einem Anheben um 30 dB braucht der Kompressor des Kanalzugs seinen
+                // Attack, das ist kein Knacken. Seine Regler prueft `channel_strip` selbst.
+                if kind.name() == "Kanal E" {
+                    let ratio = kind.params().iter().position(|p| p.name == "Ratio");
+                    fx.set_param(ratio.unwrap(), 1.0);
+                }
+                fx
+            });
+        }
+    }
 }

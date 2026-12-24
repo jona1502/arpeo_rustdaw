@@ -469,6 +469,6 @@ mod tests {
 
     #[test]
     fn every_knob_turns_both_ways_without_a_click() {
-        crate::rack::imager::turn_every_knob(|| Box::new(Exciter::new(SR)));
+        crate::rack::checks::turn_every_knob(|| Box::new(Exciter::new(SR)));
     }
 }

@@ -160,63 +160,6 @@ impl RackEffect for Imager {
     }
 }
 
-/// Dreht jeden Regler mitten im Ton von unten nach oben und zurueck. Der Ausgang darf dabei weder
-/// springen noch viel lauter werden, als es alte und neue Stellung im Dauerton sind. Die Haelfte
-/// mehr ist erlaubt, weil Stellungen dazwischen selbst lauter sein koennen. Die Toene liegen bei
-/// 100 Hz und, bei Reglern in Hertz, auf beiden Enden des Reglers.
-#[cfg(test)]
-pub(super) fn turn_every_knob(build: impl Fn() -> Box<dyn RackEffect>) {
-    use super::Map;
-    use crate::testutil::{max_step, sine};
-    const TURN: usize = 7_200;
-    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    for (index, p) in build().params().iter().enumerate() {
-        let mut freqs = vec![100.0];
-        if p.unit == Unit::Hz && p.min >= 20.0 {
-            freqs.extend([p.min.max(50.0), p.max.min(8_000.0)]);
-        }
-        for freq in freqs {
-            for (from, to) in [(p.min, p.max), (p.max, p.min)] {
-                let mut fx = build();
-                fx.set_param(index, from);
-                let mut l: Vec<f32> = sine(freq, 14_400).iter().map(|v| v * 0.3).collect();
-                // Ungleiche Seiten, damit auch Regler fuer die Breite etwas zu tun haben.
-                let mut r: Vec<f32> = l.iter().map(|v| v * 0.5).collect();
-                let dry = (max_step(&l), peak(&l));
-                fx.process(&mut l[..TURN], &mut r[..TURN]);
-                fx.set_param(index, to);
-                fx.process(&mut l[TURN..], &mut r[TURN..]);
-                let (before, after) = (&l[4_800..TURN], &l[12_000..]);
-                let step = max_step(before).max(max_step(after)).max(dry.0);
-                let mut top = peak(before).max(peak(after)).max(dry.1);
-                let (moved, loud) = (max_step(&l[TURN - 1..]), peak(&l[TURN..]));
-                if loud >= 1.5 * top {
-                    // Vielleicht ist eine Stellung dazwischen selbst so laut.
-                    for part in [0.2f32, 0.4, 0.6, 0.8] {
-                        let mut fx = build();
-                        fx.set_param(
-                            index,
-                            match p.map {
-                                Map::Log => p.min * (p.max / p.min).powf(part),
-                                _ => p.min + (p.max - p.min) * part,
-                            },
-                        );
-                        let mut l: Vec<f32> = sine(freq, 14_400).iter().map(|v| v * 0.3).collect();
-                        let mut r: Vec<f32> = l.iter().map(|v| v * 0.5).collect();
-                        fx.process(&mut l, &mut r);
-                        top = top.max(peak(&l[4_800..]));
-                    }
-                }
-                assert!(
-                    moved < 1.5 * step + 0.002 && loud < 1.5 * top,
-                    "{} {from} auf {to} bei {freq} Hz: Sprung {moved} statt {step}, Spitze {loud} statt {top}",
-                    p.name
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +264,6 @@ mod tests {
 
     #[test]
     fn every_knob_turns_both_ways_without_a_click() {
-        turn_every_knob(|| Box::new(Imager::new(SR)));
+        checks::turn_every_knob(|| Box::new(Imager::new(SR)));
     }
 }
