@@ -5,15 +5,21 @@
 //! Effekt bringt eigenen Code für sein Aussehen mit, nur eine Beschreibung.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext as _, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::design::{DROPDOWN_H, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL};
-use crate::fx_look::{CARD_PAD, Card, FOOTER_H, GAP, ITEM_GAP, Item, SWITCH_H, TITLE_H, span_w};
+use crate::fx_look::{
+    CARD_PAD, Card, FOOTER_H, GAP, ITEM_GAP, Item, SIMPLE_ROW_H, STAR_PAD, SWITCH_H, TITLE_H,
+    span_w,
+};
+use crate::mixer::view::NameTip;
 use crate::theme::Theme;
 use crate::widgets::field_bg;
 use crate::widgets::knob::KNOB_TEXT_H;
+use crate::widgets::segmented::segmented_sized;
 
 /// Rundung von Karten und Anzeigeflächen in Pixeln.
 pub const CARD_RADIUS: f32 = 8.0;
@@ -228,8 +234,74 @@ pub fn main_choice(
     row(buttons).w_full().into_any_element()
 }
 
+/// Die einfache Ansicht: `head` in einer flachen Zeile, darunter die Regler gleich groß nebeneinander.
+pub fn simple_view(
+    head: impl IntoIterator<Item = AnyElement>,
+    knobs: impl IntoIterator<Item = AnyElement>,
+) -> AnyElement {
+    let knobs = knobs
+        .into_iter()
+        .map(|knob| div().flex().flex_1().justify_center().child(knob));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(SIMPLE_ROW_H))
+                .children(head),
+        )
+        .child(div().flex().py(px(STAR_PAD)).children(knobs))
+        .into_any_element()
+}
+
+/// Umschalter "Einfach" und "Erweitert" der Titelleiste. `noted` sind Regler, die in der einfachen
+/// Ansicht fehlen und trotzdem wirken, eine Marke weist auf sie hin.
+pub fn view_switch(
+    advanced: bool,
+    noted: &[&str],
+    t: &Theme,
+    set: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let t = *t;
+    let mark = !advanced && !noted.is_empty();
+    let tip = SharedString::from(format!("Wirkt in Erweitert: {}", noted.join(", ")));
+    div()
+        .id("effect-view")
+        .debug_selector(|| "effect-view".into())
+        .relative()
+        .flex_none()
+        .child(segmented_sized(
+            "effect-view-part",
+            &["Einfach", "Erweitert"],
+            usize::from(advanced),
+            144.0,
+            &t,
+            move |at, window, cx| set(at == 1, window, cx),
+        ))
+        .when(mark, |d| {
+            d.tooltip(move |_, cx| cx.new(|_| NameTip(tip.clone(), t)).into())
+                .child(
+                    div()
+                        .debug_selector(|| "effect-view-mark".into())
+                        .absolute()
+                        .top(px(-3.0))
+                        .right(px(-3.0))
+                        .size(px(9.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(Hsla::from(t.panel))
+                        .bg(Hsla::from(t.accent)),
+                )
+        })
+        .into_any_element()
+}
+
 /// Fußzeile mit einem Hinweis links und einem Knopf rechts.
-pub fn footer(hint: Option<&'static str>, button: impl IntoElement, t: &Theme) -> Div {
+pub fn footer(hint: Option<AnyElement>, button: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_none()
@@ -237,6 +309,6 @@ pub fn footer(hint: Option<&'static str>, button: impl IntoElement, t: &Theme) -
         .justify_between()
         .gap(px(GAP))
         .h(px(FOOTER_H))
-        .child(div().flex_1().min_w_0().children(hint.map(|h| small(h, t))))
+        .child(div().flex_1().min_w_0().children(hint))
         .child(button)
 }

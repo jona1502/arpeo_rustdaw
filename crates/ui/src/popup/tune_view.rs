@@ -21,8 +21,8 @@ use crate::link::PitchFrame;
 use crate::popup::fx_layout::{card, small, surface};
 use crate::theme::{Color, Theme};
 use crate::tune::{
-    Live, NEEDLE_CENTS, NOTE_NAMES, ROWS, Stroke, TuneMap, cents_text, key_name, note_name,
-    visible_notes, x_of_age, y_of_pitch,
+    Live, NEEDLE_CENTS, NOTE_NAMES, ROWS, Stroke, TuneMap, cents_text, key_name, note_line,
+    note_name, visible_notes, x_of_age, y_of_pitch,
 };
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::segmented::segmented_sized;
@@ -32,6 +32,9 @@ const NAMES_W: f32 = 36.0;
 /// Innere Breite und Höhe der Klaviatur.
 const KEYS_W: f32 = span_w(2) - 2.0 * CARD_PAD - 2.0;
 const KEYS_H: f32 = TUNE_KEY_H - TITLE_H - 2.0 * CARD_PAD - 2.0;
+/// Breite der Liste mit dem Grundton, in der einfachen Ansicht mit Platz für den Hinweis auf Auto.
+const ROOT_W: f32 = 76.0;
+const ROOT_SIMPLE_W: f32 = 156.0;
 /// Weiße Tasten einer Oktave, als Noten ab C.
 const WHITE: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
 /// Schwarze Tasten und nach der wievielten weißen sie sitzen.
@@ -66,6 +69,8 @@ pub struct TuneView {
     live: Live,
     /// Tonart des Projekts an der Abspielstelle.
     project_key: Option<(u8, KeyMode)>,
+    /// Nur die Listen, für die einfache Ansicht.
+    simple: bool,
     root: Option<Entity<Dropdown>>,
     scale: Option<Entity<Dropdown>>,
     _subscriptions: Vec<Subscription>,
@@ -79,9 +84,8 @@ impl TuneView {
         let mut list = |index: Option<usize>, width: f32| {
             let index = index?;
             let items = map.labels(index).iter().map(|l| (*l).to_owned()).collect();
-            let at = map.chosen(index, values);
             let list = cx.new(|_| {
-                Dropdown::new(items, Some(at), theme)
+                Dropdown::new(items, None, theme)
                     .on_layer(layer::EFFECT_WINDOW)
                     .with_width(width)
             });
@@ -91,16 +95,43 @@ impl TuneView {
             }));
             Some(list)
         };
-        let (root, scale) = (list(map.root, 76.0), list(map.scale, 180.0));
-        Self {
+        let (root, scale) = (list(map.root, ROOT_W), list(map.scale, 180.0));
+        let view = Self {
             theme,
             values: values.to_vec(),
             live: Live::default(),
             project_key: None,
+            simple: false,
             root,
             scale,
             map,
             _subscriptions: subscriptions,
+        };
+        view.show_key(cx);
+        view
+    }
+
+    /// Wechselt zwischen allen Anzeigen und nur den beiden Listen.
+    pub fn set_simple(&mut self, simple: bool, cx: &mut Context<Self>) {
+        self.simple = simple;
+        if let Some(root) = &self.root {
+            let width = if simple { ROOT_SIMPLE_W } else { ROOT_W };
+            root.update(cx, |l, cx| l.set_width(width, cx));
+        }
+        self.show_key(cx);
+        cx.notify();
+    }
+
+    /// Die Listen zeigen, was die Regler sagen.
+    fn show_key(&self, cx: &mut Context<Self>) {
+        for (index, list) in [(self.map.root, &self.root), (self.map.scale, &self.scale)] {
+            if let (Some(index), Some(list)) = (index, list) {
+                let shown = self.map.shown(index, self.simple, &self.values);
+                list.update(cx, |l, cx| match shown {
+                    Ok(at) => l.set_selected(Some(at), cx),
+                    Err(text) => l.show(text, cx),
+                });
+            }
         }
     }
 
@@ -132,13 +163,8 @@ impl TuneView {
             return;
         }
         *slot = value;
-        for (at, list) in [(self.map.root, &self.root), (self.map.scale, &self.scale)] {
-            if at == Some(index)
-                && let Some(list) = list
-            {
-                let chosen = self.map.chosen(index, &self.values);
-                list.update(cx, |l, cx| l.set_selected(Some(chosen), cx));
-            }
+        if [self.map.key_mode, self.map.root, self.map.scale].contains(&Some(index)) {
+            self.show_key(cx);
         }
         cx.notify();
     }
@@ -618,8 +644,50 @@ fn paint_scope(
     line(2.5, accent, |p| p.2);
 }
 
+/// Gesungene Note und Zielnote als kleine Zeile am Rand der einfachen Ansicht. Eine eigene Ansicht,
+/// damit nur sie neu zeichnet, und nur bei einer anderen Note.
+pub struct NoteLine {
+    tune: Entity<TuneView>,
+    text: String,
+    _subscription: Subscription,
+}
+
+impl NoteLine {
+    /// Die Zeile zu `tune`.
+    pub fn new(tune: &Entity<TuneView>, cx: &mut Context<Self>) -> Self {
+        Self {
+            tune: tune.clone(),
+            text: String::new(),
+            _subscription: cx.observe(tune, |line, tune, cx| {
+                let text = note_line(tune.read(cx).live.voice());
+                if line.text != text {
+                    line.text = text;
+                    cx.notify();
+                }
+            }),
+        }
+    }
+}
+
+impl Render for NoteLine {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        small(self.text.clone(), &self.tune.read(cx).theme)
+    }
+}
+
 impl Render for TuneView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.simple {
+            let list = |id: &'static str, list: &Option<Entity<Dropdown>>| {
+                let list = list.clone()?;
+                Some(div().debug_selector(move || id.into()).child(list))
+            };
+            return div()
+                .flex()
+                .gap(px(GAP))
+                .children(list("tune-root", &self.root))
+                .children(list("tune-scale", &self.scale));
+        }
         let live = div()
             .flex()
             .gap(px(GAP))

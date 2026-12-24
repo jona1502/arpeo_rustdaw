@@ -46,6 +46,11 @@ impl Edit for TuneEdit {
 }
 
 impl Shell {
+    /// Wechselt die Ansicht aller Effektfenster. Noch ohne Wirkung.
+    pub(crate) fn set_advanced_effects(&mut self, on: bool, cx: &mut Context<Self>) {
+        let _ = (on, cx);
+    }
+
     /// Gibt den offenen Tune Fenstern ihre Messwerte. Ohne offenes Fenster wird nichts gelesen.
     pub(super) fn sync_tune(&mut self, now: Instant, dt: f32, cx: &mut Context<Self>) {
         if !self.effects.tune_open() {

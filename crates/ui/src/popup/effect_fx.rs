@@ -18,7 +18,7 @@ use gpui::{
 use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
 use crate::fx_look::{
-    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, Shape, shown_spec,
+    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, Shape, SimplePlan, shown_spec,
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
@@ -26,10 +26,10 @@ use crate::layer;
 use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::popup::fx_layout::{
-    IDLE_OPACITY, control_card, display, field, main_choice, row, switch,
+    IDLE_OPACITY, control_card, display, field, main_choice, row, simple_view, switch,
 };
 use crate::popup::gr_meter::GrMeter;
-use crate::popup::tune_view::{TuneEvent, TuneView};
+use crate::popup::tune_view::{NoteLine, TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
 use crate::theme::Theme;
@@ -37,7 +37,9 @@ use crate::tune::is_tune;
 use crate::widgets::checkbox::checkbox;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::field_bg;
-use crate::widgets::knob::{Knob, KnobEvent};
+use crate::widgets::knob::{
+    KNOB_H, KNOB_LARGE, KNOB_SIZE, KNOB_STAR, KNOB_STAR_H, Knob, KnobEvent,
+};
 use crate::widgets::segmented::segmented_sized;
 
 /// Höhe der Kennlinien in Pixeln, innerhalb ihrer Fläche.
@@ -50,13 +52,15 @@ const SAT_H: f32 = DISPLAY_H;
 const SAT_RANGE: f32 = 1.5;
 /// Stützpunkte der Kompressor und Sättigungskurve.
 const SHAPE_POINTS: usize = 121;
+/// Breite je Eintrag der Hauptwahl in der einfachen Ansicht.
+const SIMPLE_CHOICE_W: f32 = 88.0;
 /// Die Regler eines Effektfensters samt ihren Abonnements.
 pub struct KnobSet {
     pub(crate) kind: FxKind,
     /// Der Aufbau des Fensters, der EQ hat seinen eigenen.
     plan: Plan,
-    /// Breite und Höhe des Fensters.
-    pub(crate) size: (f32, f32),
+    /// Alle Regler statt der einfachen Ansicht.
+    advanced: bool,
     theme: Theme,
     /// Je Engine Index ein Regler, bei Schaltern `None`.
     knobs: Vec<Option<Entity<Knob>>>,
@@ -68,6 +72,8 @@ pub struct KnobSet {
     pub(crate) meter: Option<Entity<GrMeter>>,
     /// Beim Tune Fenster Live Anzeige, Tonart und Klaviatur (ADR 0070).
     pub(crate) tune: Option<Entity<TuneView>>,
+    /// Die Noten am Rand der einfachen Ansicht.
+    pub(crate) note: Option<Entity<NoteLine>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -79,6 +85,7 @@ impl KnobSet {
         kind: FxKind,
         values: &[f32],
         theme: &Theme,
+        advanced: bool,
         cx: &mut Context<Shell>,
     ) -> Self {
         let plan = Plan::of(kind);
@@ -94,15 +101,7 @@ impl KnobSet {
                 continue;
             };
             let start = values.get(index).copied().unwrap_or(spec.default);
-            let item = plan.item(index).copied();
-            let knob = cx.new(|_| {
-                let knob = Knob::new(shown_spec(param.name, spec), param.name, *theme);
-                match item {
-                    Some(item) if item.shape == Shape::Main => knob.large(),
-                    Some(item) => knob.with_height(item.size.1),
-                    None => knob,
-                }
-            });
+            let knob = cx.new(|_| Knob::new(shown_spec(param.name, spec), param.name, *theme));
             knob.update(cx, |k, cx| k.set_value(start, cx));
             subscriptions.push(cx.subscribe(
                 &knob,
@@ -184,21 +183,78 @@ impl KnobSet {
         let meter = kind
             .reduction_range()
             .map(|range| cx.new(|_| GrMeter::new(range, *theme)));
-        let size = match kind {
-            FxKind::Eq => (EQ_WINDOW_W, EQ_WINDOW_H),
-            _ => plan.size(),
-        };
-        Self {
+        let note = tune
+            .as_ref()
+            .map(|tune| cx.new(|cx| NoteLine::new(tune, cx)));
+        let mut set = Self {
             kind,
             plan,
-            size,
+            advanced,
             theme: *theme,
             knobs,
             lists,
             plot,
             meter,
             tune,
+            note,
             _subscriptions: subscriptions,
+        };
+        set.set_advanced(advanced, cx);
+        set
+    }
+
+    /// Wechselt zwischen allen Reglern und der einfachen Ansicht, wenn der Effekt eine hat.
+    pub fn set_advanced(&mut self, advanced: bool, cx: &mut Context<Shell>) {
+        self.advanced = advanced;
+        let simple = self.simple();
+        for (index, knob) in self.knobs.iter().enumerate() {
+            let (Some(knob), Some(param)) = (knob, self.kind.param(index)) else {
+                continue;
+            };
+            let star = simple.and_then(|s| s.knobs.iter().find(|(i, _)| *i == index));
+            let (face, height, label) = match (star, self.plan.item(index)) {
+                (Some((_, label)), _) => (KNOB_STAR, KNOB_STAR_H, *label),
+                (None, Some(item)) if item.shape == Shape::Main => {
+                    (KNOB_LARGE, item.size.1, param.name)
+                }
+                (None, Some(item)) => (KNOB_SIZE, item.size.1, param.name),
+                (None, None) => (KNOB_SIZE, KNOB_H, param.name),
+            };
+            knob.update(cx, |k, cx| k.dress(face, height, label, cx));
+        }
+        if let Some(tune) = &self.tune {
+            let simple = simple.is_some();
+            tune.update(cx, |t, cx| t.set_simple(simple, cx));
+        }
+    }
+
+    /// Der Aufbau der einfachen Ansicht, solange sie gilt.
+    pub fn simple(&self) -> Option<&SimplePlan> {
+        self.plan.simple.as_ref().filter(|_| !self.advanced)
+    }
+
+    /// Ob es für den Effekt eine einfache Ansicht gibt.
+    pub fn has_simple(&self) -> bool {
+        self.plan.simple.is_some()
+    }
+
+    /// Hörbare Regler außerhalb der einfachen Ansicht, die nicht auf ihrer Vorgabe stehen.
+    pub fn noted(&self, values: &[f32], cx: &App) -> Vec<&'static str> {
+        let simple = self.simple();
+        let mut noted = simple.map_or_else(Vec::new, |s| s.noted(values));
+        let own = self.tune.as_ref();
+        if simple.is_some() && own.is_some_and(|t| t.read(cx).map().own_notes(values)) {
+            noted.push("Eigene Noten");
+        }
+        noted
+    }
+
+    /// Breite und Höhe des Fensters.
+    pub fn size(&self) -> (f32, f32) {
+        match (self.kind, self.simple()) {
+            (FxKind::Eq, _) => (EQ_WINDOW_W, EQ_WINDOW_H),
+            (_, Some(simple)) => simple.size(),
+            (_, None) => self.plan.size(),
         }
     }
 
@@ -352,15 +408,26 @@ pub fn fx_body(
     };
     let plan = &set.plan;
     let mode = plan.choice.and_then(|index| Some(choice(index)?.3));
-    let cell = |item: &Item| {
-        let idle = mode.is_some_and(|mode| plan.is_idle(item.index, mode));
-        let cell = cell(item)?;
-        Some(if idle {
+    let fade = |index: usize, cell: AnyElement| {
+        if mode.is_some_and(|mode| plan.is_idle(index, mode)) {
             div().opacity(IDLE_OPACITY).child(cell).into_any_element()
         } else {
             cell
-        })
+        }
     };
+    if let Some(simple) = set.simple() {
+        let main = plan.choice.and_then(|index| {
+            let (name, labels, options, active) = choice(index)?;
+            let set = pick(index, options);
+            let width = SIMPLE_CHOICE_W * labels.len() as f32;
+            Some(segmented_sized(name, labels, active, width, theme, set).into_any_element())
+        });
+        let tune = set.tune.as_ref().map(|t| t.clone().into_any_element());
+        let knobs = simple.knobs.iter();
+        let knobs = knobs.filter_map(|&(index, _)| Some(fade(index, knob(index)?)));
+        return simple_view(main.into_iter().chain(tune), knobs);
+    }
+    let cell = |item: &Item| Some(fade(item.index, cell(item)?));
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;
         let height = plan.choice_height();

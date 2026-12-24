@@ -37,7 +37,7 @@ use crate::popup::effect_logic::{
     EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
-use crate::popup::fx_layout::footer;
+use crate::popup::fx_layout::{footer, small, view_switch};
 use crate::popup::preset_panel::PresetPanel;
 use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
@@ -73,6 +73,8 @@ pub struct EffectLayer {
     values: FxValues,
     /// Die Regler der Fenster mit eingebautem Effekt.
     knobs: HashMap<Key, KnobSet>,
+    /// Alle Regler statt der einfachen Ansicht, für alle Fenster (ADR 0070).
+    advanced: bool,
     /// Die offene Liste "Presets", höchstens eine (ADR 0068).
     preset_panel: Option<(Key, Entity<PresetPanel>, Subscription)>,
 }
@@ -105,12 +107,22 @@ impl EffectLayer {
                 Some(set) if set.kind == kind => set.set_theme(theme, cx),
                 _ => {
                     let values = self.values.values(*key, kind);
-                    let set = KnobSet::build(*key, kind, &values, theme, cx);
-                    self.windows.set_size(*key, set.size);
+                    let set = KnobSet::build(*key, kind, &values, theme, true, cx);
+                    self.windows.set_size(*key, set.size());
                     self.knobs.insert(*key, set);
                 }
             }
         }
+    }
+
+    /// Wechselt in allen Fenstern zwischen allen Reglern und der einfachen Ansicht.
+    pub fn set_advanced(&mut self, advanced: bool, cx: &mut Context<Shell>) {
+        self.advanced = advanced;
+        for (key, set) in &mut self.knobs {
+            set.set_advanced(advanced, cx);
+            self.windows.set_size(*key, set.size());
+        }
+        cx.notify();
     }
 
     /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
@@ -508,12 +520,21 @@ fn effect_window(
     };
     // Bypass und Zurücksetzen in der Titelleiste. Der Klick darauf soll das Fenster nicht
     // ziehen, deshalb hält die Hülle ihn zurück.
+    let shell = cx.entity();
+    let view = fx.filter(|(set, _)| set.has_simple()).map(|(set, values)| {
+        let noted = set.noted(&values.values(key, set.kind), cx);
+        let switch = move |on: bool, _: &mut Window, cx: &mut App| {
+            shell.update(cx, |shell, cx| shell.set_advanced_effects(on, cx));
+        };
+        view_switch(set.simple().is_none(), &noted, &t, switch)
+    });
     let mut header_actions = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(view)
         .child(checkbox(
             "effect-bypass",
             "Bypass",
@@ -626,7 +647,13 @@ fn effect_window(
         .child("Entfernen");
     let (content, hint) = match fx {
         // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
-        Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
+        Some((set, values)) => {
+            let note = set.note.clone().filter(|_| set.simple().is_some());
+            (
+                fx_body(key, set, values, &t, cx),
+                note.map(IntoElement::into_any_element),
+            )
+        }
         None if let Some(instance) = info.instance => (
             plugin_body(key, instance, &info.title, plugin, presets_open, &t, cx),
             None,
@@ -661,7 +688,13 @@ fn effect_window(
                     },
                 )
                 .into_any_element(),
-            Some("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
+            Some(
+                small(
+                    "Regler folgen, sobald die Engine den Effekt liefert (Spur A).",
+                    &t,
+                )
+                .into_any_element(),
+            ),
         ),
     };
     let body = div()
@@ -671,7 +704,7 @@ fn effect_window(
         .gap(px(fx_look::GAP))
         .p(px(BODY_PAD))
         .child(content)
-        .child(footer(hint, remove, &t));
+        .child(footer(hint, remove));
     // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
     let presets = panel.map(|panel| {
         div()

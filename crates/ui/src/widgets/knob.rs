@@ -297,9 +297,9 @@ impl KnobState {
 }
 
 /// Durchmesser des Reglers in Pixeln.
-const KNOB_SIZE: f32 = 38.0;
-/// Durchmesser eines Hauptreglers in Pixeln, siehe [`Knob::large`].
-const KNOB_LARGE: f32 = 54.0;
+pub const KNOB_SIZE: f32 = 38.0;
+/// Durchmesser eines Hauptreglers in Pixeln, siehe [`Knob::dress`].
+pub const KNOB_LARGE: f32 = 54.0;
 /// Durchmesser der wenigen Regler einer einfachen Ansicht in Pixeln.
 pub const KNOB_STAR: f32 = 88.0;
 /// Zeilenhöhe von Wert und Name und der Abstand darüber.
@@ -358,18 +358,19 @@ impl Knob {
         }
     }
 
-    /// Derselbe Regler größer, für das Wichtigste eines Effekts.
-    pub fn large(mut self) -> Self {
-        self.face = KNOB_LARGE;
-        self.height = KNOB_LARGE_H;
-        self
-    }
-
-    /// Dehnt den Platz für die Scheibe, bis der Regler `height` hoch ist. So stehen neben einem
-    /// Hauptregler alle Scheiben auf einer Mittellinie und alle Namen auf einer Linie.
-    pub fn with_height(mut self, height: f32) -> Self {
-        self.height = height.max(self.face + KNOB_TEXT_H);
-        self
+    /// Ändert Größe und Beschriftung. Ist `height` größer als nötig, steht die Scheibe in der Mitte
+    /// ihres Platzes. So liegen neben einem Hauptregler alle Scheiben und alle Namen auf einer Linie.
+    pub fn dress(
+        &mut self,
+        face: f32,
+        height: f32,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.face = face;
+        self.height = height.max(face + KNOB_TEXT_H);
+        self.label = label.into();
+        cx.notify();
     }
 
     /// Der aktuelle Wert.
