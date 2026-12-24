@@ -2,9 +2,9 @@ use super::*;
 
 use rustdaw_model::{
     AssetEntry, AssetId, AutoLane, AutoMode, AutoPoint, AutoTarget, ChordEvent, ChordSym, Clip,
-    ClipContent, ClipId, FadeCurve, Fades, InsertValues, KeyChange, KeyMode, Note, ParamId,
-    PointCurve, Project, Rgb, Section, Send, Slot, TempoCurve, TempoMap, Tick, TimeSig, Track,
-    TrackId, TrackKind, Warp, WarpQuality,
+    ClipContent, ClipId, FadeCurve, Fades, InsertValues, Instrument, InstrumentKind, KeyChange,
+    KeyMode, Note, ParamId, PointCurve, Project, Rgb, Section, Send, Slot, TempoCurve, TempoMap,
+    Tick, TimeSig, Track, TrackId, TrackKind, Warp, WarpQuality,
 };
 
 const FIXTURE_V1: &str = include_str!("../../tests/fixtures/project_v1.rustdaw");
@@ -179,6 +179,12 @@ fn random_document(seed: u64) -> ProjectDocument {
         t.rec_arm = r.flag();
         t.volume_db = r.db();
         t.pan = r.float(-1.0, 1.0);
+        if kind == TrackKind::Midi && r.flag() {
+            t.instrument = Some(Instrument {
+                kind: InstrumentKind::Synth,
+                values: (0..r.below(40)).map(|_| r.float(-1e4, 1e4)).collect(),
+            });
+        }
         t.inserts = std::array::from_fn(|_| random_slot(r));
         if !bus_ids.is_empty() {
             if r.flag() {
@@ -463,6 +469,15 @@ fn dangling_references_are_repaired_and_reported() {
     assert_eq!(loaded.repairs.len(), 2);
     assert_eq!(loaded.document.project.tracks[0].output, None);
     assert_eq!(loaded.document.project.tracks[0].sends[0], Send::default());
+}
+
+#[test]
+fn an_instrument_of_a_newer_version_plays_the_default_and_is_reported() {
+    let loaded =
+        in_project(r#""project":{"tracks":[{"id":1,"kind":"midi","instrument":{"kind":"x"}}]}"#)
+            .expect("loads");
+    assert_eq!(loaded.repairs, [Repair::Instrument(TrackId(1))]);
+    assert_eq!(loaded.document.project.tracks[0].instrument, None);
 }
 
 #[test]

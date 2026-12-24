@@ -649,6 +649,36 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_of_the_track_is_in_the_rendered_file() {
+        use rustdaw_model::{Instrument, InstrumentKind, TrackKind};
+        let mut p = project(120.0);
+        p.tracks[0].kind = TrackKind::Midi;
+        add_midi_clip(&mut p, 0, (0, 1_920, 0), &[(0, 960, 40, 100)]);
+        let render = |p: &Project| {
+            let ins = (&[][..], None);
+            render_track(p, TrackId(0), SR, &[], ins, |_| None, &|_| {}).unwrap()
+        };
+        let plain = render(&p);
+        p.tracks[0].instrument = Some(Instrument::default());
+        assert_eq!(render(&p).left, plain.left, "lauter Vorgaben");
+        // Sinus statt Dreieck, langer Ausklang.
+        let mut values = vec![0.0; 1];
+        values.extend(
+            rustdaw_dsp::synth_table::PARAMS[1..]
+                .iter()
+                .map(|p| p.default),
+        );
+        values[18] = 2_000.0;
+        p.tracks[0].instrument = Some(Instrument {
+            kind: InstrumentKind::Synth,
+            values,
+        });
+        let own = render(&p);
+        assert_ne!(own.left[..4_800], plain.left[..4_800]);
+        assert!(own.left.len() > plain.left.len() + SR as usize, "Ausklang");
+    }
+
+    #[test]
     fn progress_climbs_to_one_and_a_track_without_content_fails() {
         let p = song();
         let seen = std::cell::RefCell::new(Vec::new());
