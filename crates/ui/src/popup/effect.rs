@@ -133,6 +133,16 @@ impl EffectLayer {
             .find(|k| self.knobs.get(k).is_some_and(|set| set.plot.is_some()))
     }
 
+    /// Gibt den offenen Fenstern mit Anzeige der Absenkung den Wert, den `read` für ihren Platz
+    /// liefert (ADR 0067).
+    pub fn tick_reduction(&mut self, read: impl Fn(Key) -> f32, dt: f32, cx: &mut Context<Shell>) {
+        for &key in self.windows.keys() {
+            if let Some(meter) = self.knobs.get(&key).and_then(|set| set.meter.as_ref()) {
+                meter.update(cx, |m, cx| m.tick(read(key), dt, cx));
+            }
+        }
+    }
+
     /// Gibt der Kurve des Fensters `key` das neue Spektrum, oder keines, wenn nichts kam.
     pub fn tick_spectrum(
         &mut self,

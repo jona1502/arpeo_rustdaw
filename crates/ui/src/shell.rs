@@ -622,6 +622,11 @@ impl ShellState {
         self.link.poll_spectrum()
     }
 
+    /// Die Absenkung des Effekts im Platz in dB, siehe [`EngineLink::insert_reduction`].
+    pub fn insert_reduction(&self, key: Key) -> f32 {
+        self.link.insert_reduction(key)
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -1143,6 +1148,9 @@ impl Shell {
         self.sync_midi(cx);
         self.sync_live_take(cx);
         self.sync_spectrum(dt, cx);
+        let state = &self.state;
+        self.effects
+            .tick_reduction(|key| state.insert_reduction(key), dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);
