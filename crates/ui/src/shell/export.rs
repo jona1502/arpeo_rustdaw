@@ -62,6 +62,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Vorgeschlagener Ordner für Dateien aus dem Song: der des Exports, wenn es ihn schon gibt,
+    /// sonst der Projekt Ordner, ohne beide das Home des Nutzers.
+    pub(super) fn export_folder(&self) -> PathBuf {
+        let bounced = self.export.port.default_dir().filter(|d| d.is_dir());
+        bounced
+            .or_else(|| Some(self.project_file()?.parent()?.to_owned()))
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(|| "/".into())
+    }
+
     /// Der Auftrag mit dem Song, wie die Engine ihn gerade hat.
     fn export_request(&self, settings: ExportSettings, cx: &App) -> ExportRequest {
         let snapshot = self.song_page.read(cx).song_snapshot(

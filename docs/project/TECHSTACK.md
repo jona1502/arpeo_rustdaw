@@ -120,9 +120,9 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 
 ### MIDI
 * midir 0.11.2, Lizenz MIT, für Ein und Ausgabe unter Linux über ALSA
-* Parser für Standard MIDI Dateien noch auszuwählen
+* Standard MIDI Dateien liest und schreibt eine eigene Umsetzung in `io`, ohne Abhängigkeit (ADR 0069)
 * Eigenes Ereignis Modell mit Zeitstempeln in Samples, damit Noten sample genau ankommen
-* Status gewählt, Dateiparser offen
+* Status gewählt
 
 ### Plugins
 * CLAP über clack host 0.2.0 für das Hosting, bei eigenen Plugins clack plugin 0.2.0, beide MIT oder Apache 2.0
@@ -204,7 +204,7 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 6. Tempo Erkennung selbst bauen oder lokales Modell, und welche Modelle mit welcher Lizenz erlaubt sind
 7. Plugin Prozess Modell, beantwortet durch ADR 0023 (Vorschlag): ein Prozess pro Instanz, Scan in eigenem Prozess. Fenster zeichnet das Plugin im Host Prozess in ein eigenes X11 Fenster (ADR 0057)
 8. Encoder für MP3, FLAC und OGG
-9. Welche Bibliothek für Standard MIDI Dateien
+9. Entschieden: Standard MIDI Dateien ohne Bibliothek, eigene Umsetzung in `io` (ADR 0069)
 
 ## Entscheidungslog
 
@@ -214,3 +214,4 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 * 17.12.2026 clack extensions 0.2.0 und rustix 1.1.6 aufgenommen, vom Nutzer freigegeben, für den Plugin Scan und den Plugin Prozess (ADR 0023)
 * 18.12.2026 `engine` hängt von `model` ab (Pfad Abhängigkeit im Workspace, keine neue externe), für `PointCurve::shape`, die gemeinsame Kurvenformel von Referenz und Engine (ADR 0040 Schritt 2). `model` hat selbst keine Abhängigkeiten, die Richtung bleibt nach unten
 * 22.12.2026 `model` hängt von serde ab, `app` zusätzlich von serde_json (beide MIT oder Apache 2.0, gepflegt, schon über gpui in der Lockdatei), für die Projektdatei (ADR 0056)
+* 24.12.2026 Standard MIDI Dateien mit eigener Umsetzung in `io` statt einer Bibliothek (ADR 0069)

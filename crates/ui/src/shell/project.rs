@@ -17,6 +17,7 @@ use rustdaw_model::{BeatRow, ProjectDocument};
 
 use super::*;
 use crate::fx_values::defaults;
+use crate::midi_learn::MidiMap;
 use crate::persist::document::{asset_table, changed, effect_slots, fx_values};
 use crate::persist::recent::with_recent;
 use crate::persist::{NoStore, Opened, ProjectStore, Release, SaveRequest, Saved};
@@ -63,7 +64,11 @@ struct DirtyKey {
     master: u32,
     bpm: u32,
     loop_range: Option<(Tick, Tick)>,
+    midi: u64,
 }
+
+/// Gelesene MIDI Zuweisungen und was dabei nicht ging.
+type Controllers = (MidiMap, Option<String>);
 
 /// Was die Shell über die Projektdatei weiß.
 pub(super) struct ProjectFiles {
@@ -72,6 +77,11 @@ pub(super) struct ProjectFiles {
     file: Option<PathBuf>,
     /// Der gespeicherte (oder frisch geladene) Stand.
     saved: ProjectDocument,
+    /// Die gespeicherten MIDI Zuweisungen.
+    midi_saved: MidiMap,
+    /// Ob die Datei der Zuweisungen genau das enthält, was hier zuletzt gelesen oder
+    /// geschrieben wurde. Nur dann darf Speichern sie ersetzen oder löschen.
+    midi_own: bool,
     /// Stand der Historie beim letzten Wechsel des Projekts.
     history_base: u64,
     /// Der Schlüssel, für den `chrome.unsaved` gilt.
@@ -111,6 +121,8 @@ impl ProjectFiles {
                 plugins: Vec::new(),
                 master_volume_db: 0.0,
             },
+            midi_saved: MidiMap::default(),
+            midi_own: false,
             history_base: 0,
             checked: None,
             busy: false,
@@ -313,12 +325,16 @@ impl Shell {
             master: self.chrome.master_db.to_bits(),
             bpm: self.state.transport.bpm.to_bits(),
             loop_range: page.loop_range(cx),
+            midi: self.midi_revision(),
         }
     }
 
     /// Ob sich seit dem letzten Speichern etwas geändert hat.
     pub(super) fn is_unsaved(&self, cx: &App) -> bool {
         if self.files.restored {
+            return true;
+        }
+        if self.midi_map(cx) != self.files.midi_saved {
             return true;
         }
         let now = self.current_document(cx);
@@ -444,12 +460,16 @@ impl Shell {
         self.stop(cx);
         self.rec_tick(cx);
         self.close_project_windows(window, cx);
+        // Vor der Historie: offene Bewegungen gehören zum alten Projekt.
+        self.set_midi_map(MidiMap::default(), cx);
+        self.files.midi_saved = MidiMap::default();
+        self.files.midi_own = false;
         let assets = asset_table(document, probed);
         self.plugin_instances
             .replace(&document.project, &document.plugins);
         self.song_page
             .update(cx, |page, cx| page.replace_document(document, assets, cx));
-        self.state.history.clear();
+        self.state.clear_history();
         self.load_beat(&document.beat, cx);
         let values = fx_values(self.song_page.read(cx).project(), &document.inserts);
         self.effects.set_values(values);
@@ -495,6 +515,28 @@ impl Shell {
         // Die Engine bestätigt das Tempo erst später, gespeichert ist das verlangte.
         self.files.saved = self.document_at(bpm, cx);
         cx.notify();
+    }
+
+    /// Die MIDI Zuweisungen zum gerade geöffneten Projekt.
+    fn load_midi(&mut self, (map, problem): Controllers, cx: &mut Context<Self>) {
+        self.files.midi_own = problem.is_none() && !map.is_empty();
+        self.set_midi_map(map, cx);
+        self.files.midi_saved = self.midi_map(cx);
+        self.files.checked = None;
+        self.refresh_unsaved(cx);
+        if let Some(problem) = problem {
+            self.say(problem, cx);
+        }
+    }
+
+    /// Die Zuweisungen, die mit dem Projekt nach `file` zu schreiben sind, `None` wenn ihre
+    /// Datei schon stimmt, und ob die Datei dort die eigene ist. Eine unlesbare Datei bleibt so
+    /// liegen, bis es etwas Neues gibt.
+    fn midi_to_save(&self, file: &Path, cx: &App) -> Option<(MidiMap, bool)> {
+        let map = self.midi_map(cx);
+        let elsewhere = self.files.file.as_deref() != Some(file);
+        (elsewhere || map != self.files.midi_saved)
+            .then_some((map, !elsewhere && self.files.midi_own))
     }
 
     /// Schließt alle Fenster, die zum alten Projekt gehören.
@@ -747,9 +789,10 @@ async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWin
             .map(|a| a.path.clone())
             .collect();
         let probed = probe_files(probe.as_ref(), &paths);
-        Ok::<_, String>((opened, probed))
+        let controllers = store.load_controllers(&opened.file);
+        Ok::<_, String>((opened, probed, controllers))
     });
-    let (opened, probed) = match reading.await {
+    let (opened, probed, controllers) = match reading.await {
         Ok(read) => read,
         Err(e) => {
             alert(cx, PromptLevel::Critical, "Öffnen fehlgeschlagen", &e).await;
@@ -773,6 +816,7 @@ async fn open(this: &WeakEntity<Shell>, path: Option<PathBuf>, cx: &mut AsyncWin
         }
         shell.files.store.adopt(&file);
         shell.apply_document(&document, probed, Some(file.clone()), window, cx);
+        shell.load_midi(controllers, cx);
         shell.remember_recent(&file);
         true
     });
@@ -847,10 +891,15 @@ async fn recover(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
                 .map(|a| a.path.clone())
                 .collect();
             let probed = probe_files(probe.as_ref(), &paths);
-            Ok::<_, String>((opened, probed))
+            // Die Sicherung enthält sie nicht, es gelten die zuletzt gespeicherten.
+            let controllers = recovery
+                .file
+                .as_deref()
+                .map_or_else(Controllers::default, |file| store.load_controllers(file));
+            Ok::<_, String>((opened, probed, controllers))
         })
     };
-    let (opened, probed) = match reading.await {
+    let (opened, probed, controllers) = match reading.await {
         Ok(read) => read,
         Err(e) => {
             let message = "Wiederherstellen fehlgeschlagen";
@@ -875,6 +924,7 @@ async fn recover(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
         store.resume(&recovery);
         let file = recovery.file.clone();
         shell.apply_document(&document, probed, file.clone(), window, cx);
+        shell.load_midi(controllers, cx);
         if let Some(file) = &file {
             shell.remember_recent(file);
         }
@@ -978,20 +1028,45 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
             return None;
         }
         shell.files.saving = true;
-        Some(shell.save_request(file.clone(), cx))
+        let midi = shell.midi_to_save(&file, cx);
+        Some((shell.save_request(file.clone(), cx), midi))
     });
-    let Ok(Some(request)) = request else {
+    let Ok(Some((request, midi))) = request else {
         return false;
     };
     let writing = store.clone();
     let result = cx
-        .background_spawn(async move { writing.save(&request) })
+        .background_spawn(async move {
+            let saved = writing.save(&request)?;
+            // Erst danach: den neuen Ordner gibt es sonst noch nicht.
+            let midi = midi.map(|(map, own)| {
+                let result = writing.save_controllers(&request.file, &map, own);
+                (result, map, own)
+            });
+            Ok::<_, String>((saved, midi))
+        })
         .await;
     let done = this.update(cx, |shell, cx| {
         shell.files.saving = false;
         match result {
-            Ok(saved) => {
+            Ok((saved, midi)) => {
+                let note = match midi {
+                    Some((Ok(note), map, _)) => {
+                        shell.files.midi_own = !map.is_empty();
+                        shell.files.midi_saved = map;
+                        note
+                    }
+                    Some((Err(e), _, own)) => {
+                        shell.files.midi_own = own;
+                        shell.files.midi_saved = MidiMap::default();
+                        Some(format!("MIDI Zuweisungen nicht gespeichert: {e}"))
+                    }
+                    None => None,
+                };
                 shell.finish_save(saved, file, cx);
+                if let Some(note) = note {
+                    shell.say(note, cx);
+                }
                 Ok(())
             }
             Err(e) => Err(e),
@@ -1008,4 +1083,4 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

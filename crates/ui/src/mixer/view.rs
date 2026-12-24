@@ -27,6 +27,7 @@ use crate::design::{
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
+use crate::midi_learn::ControlTarget;
 use crate::mixer::layout::{
     FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows_of, strip_opacity, thumb_top,
 };
@@ -40,6 +41,7 @@ use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
 use crate::palette::OpenCommandPalette;
 use crate::popup::effect_logic::InsertOwner;
+use crate::shell::midi_learn::midi_click;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
@@ -102,6 +104,13 @@ pub enum MixerEvent {
         /// Wo das Menü stand.
         at: Point<Pixels>,
     },
+    /// Rechtsklick auf Fader oder Pan: das Menü "MIDI zuweisen" (ADR 0071).
+    MidiMenu {
+        /// Der Regler.
+        target: ControlTarget,
+        /// Die Stelle des Klicks im Fenster.
+        at: Point<Pixels>,
+    },
     /// "I" einer Spur wurde geklickt. Die Shell schaltet den Zustand um.
     ToggleMonitor {
         /// Die Spur.
@@ -152,6 +161,13 @@ pub enum MixerEvent {
         drag: crate::fxdrop::FxDrag,
         /// Strg beim Loslassen: Platz verschieben statt kopieren.
         ctrl: bool,
+    },
+    /// Ein Effekt wandert zu einem anderen Besitzer, samt Automation.
+    MoveEffect {
+        /// Besitzer und Platz vorher.
+        from: (crate::fxdrop::FxOwner, usize),
+        /// Besitzer und freier Platz danach.
+        to: (crate::fxdrop::FxOwner, usize),
     },
     /// Linksklick auf einen belegten Insert Platz: die Shell zeigt das Effektfenster. Kein Edit.
     OpenEffect {
@@ -330,6 +346,16 @@ pub struct MixerView {
 }
 
 impl EventEmitter<MixerEvent> for MixerView {}
+
+/// Meldet einen Rechtsklick auf Fader oder Pan, die Shell zeigt das Menü.
+fn midi_menu(
+    _: &mut MixerView,
+    target: ControlTarget,
+    at: Point<Pixels>,
+    cx: &mut Context<MixerView>,
+) {
+    cx.emit(MixerEvent::MidiMenu { target, at });
+}
 
 impl MixerView {
     /// Leerer Mixer ohne Projekt.
@@ -988,7 +1014,7 @@ impl MixerView {
                 .rounded_full()
                 .bg(Hsla::from(color))
         };
-        div()
+        let fader = div()
             .relative()
             .flex_none()
             .w(px(FADER_THUMB_W))
@@ -1038,7 +1064,8 @@ impl MixerView {
                 )
                 .absolute()
                 .size_full(),
-            )
+            );
+        midi_click(fader, ControlTarget::TrackVolume(id), cx, midi_menu)
     }
 
     fn flag_button(
@@ -1300,7 +1327,9 @@ impl MixerView {
             .child(name)
             .child(window_toggle)
             .child(slots)
-            .children(pan)
+            .children(pan.map(|pan| {
+                midi_click(div().child(pan), ControlTarget::TrackPan(id), cx, midi_menu)
+            }))
             .child(
                 div()
                     .text_size(px(FONT_SMALL))

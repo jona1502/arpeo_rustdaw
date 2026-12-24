@@ -18,11 +18,13 @@ use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
+use crate::midi_learn::ControlTarget;
 use crate::popup::effect_logic::Key;
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::popup::gr_meter::GrMeter;
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
 use crate::widgets::field_bg;
@@ -197,6 +199,11 @@ pub fn fx_body(
             set(f32::from(u8::from(on)), window, cx);
         }
     };
+    // Rechtsklick auf Regler, Schalter und Wahl: "MIDI zuweisen".
+    let mut midi = |index: usize, el: AnyElement| {
+        let target = ControlTarget::Effect { key, kind, index };
+        with_midi_menu(div().flex_none().child(el), target, cx)
+    };
     let cell = |index: usize| -> Option<AnyElement> {
         let param = kind.param(index)?;
         match param.control {
@@ -275,16 +282,13 @@ pub fn fx_body(
                         .text_color(Hsla::from(theme.text_muted))
                         .child(eq_band_name(band)),
                 );
-                col = col.child(checkbox(
-                    "fx-band-on",
-                    "an",
-                    on,
-                    theme,
-                    toggle(EQ_BANDS * 3 + band),
-                ));
+                let switch = EQ_BANDS * 3 + band;
+                let on = checkbox("fx-band-on", "an", on, theme, toggle(switch));
+                col = col.child(midi(switch, on.into_any_element()));
                 for field in 0..3 {
-                    if let Some(c) = cell(band * 3 + field) {
-                        col = col.child(c);
+                    let index = band * 3 + field;
+                    if let Some(c) = cell(index) {
+                        col = col.child(midi(index, c));
                     }
                 }
                 row.child(col)
@@ -296,15 +300,17 @@ pub fn fx_body(
         }
         return body.child(columns).into_any_element();
     }
-    let knobs = (0..kind.param_count()).filter_map(cell).fold(
-        div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_start()
-            .gap(px(4.0)),
-        |row, c| row.child(c),
-    );
+    let knobs = (0..kind.param_count())
+        .filter_map(|index| Some(midi(index, cell(index)?)))
+        .fold(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_start()
+                .gap(px(4.0)),
+            |row, c| row.child(c),
+        );
     let head = match kind {
         FxKind::Compressor => Some(compressor_head(&current, set.meter.as_ref(), theme)),
         FxKind::Saturation => Some(saturation_curve(&current, theme)),
