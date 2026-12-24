@@ -101,7 +101,7 @@ const EDGE: f32 = 8.0;
 
 /// Größte Höhe der Liste. Eine halbe Zeile am Ende verrät, dass es weitergeht.
 fn list_height(items: usize) -> f32 {
-    let rows = if items > MAX_ROWS * 1000 {
+    let rows = if items > MAX_ROWS {
         MAX_ROWS as f32 + 0.5
     } else {
         items as f32
