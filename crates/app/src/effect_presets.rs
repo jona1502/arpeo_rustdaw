@@ -1,11 +1,29 @@
 //! Eigene Presets der eingebauten Effekte als Dateien (ADR 0068).
+//!
+//! Je Effekt ein Ordner, je Preset eine Datei: `$XDG_DATA_HOME/arpeo/presets/<Kurzname>/<Name>.json`.
+//! Der Dateiname ist der Name des Presets, im Inhalt stehen der Kurzname des Effekts und die Werte
+//! nach Reglername. Geschrieben wird atomar und nur für den Nutzer lesbar. Was kein Preset dieses
+//! Effekts ist, überspringt die Liste und sagt warum. Die Aufrufe warten auf die Platte, die
+//! Oberfläche macht sie im Hintergrund.
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::io::{ErrorKind, Read as _};
+use std::path::{Path, PathBuf};
 
-use rustdaw_ui::fx_presets::{EffectPresets, Preset, PresetList, SaveError};
+use rustdaw_plugins::private_fs::write_atomic;
+use rustdaw_ui::fx_presets::{EffectPresets, Preset, PresetList, SaveError, clean_name};
 
+use crate::json::{self, Json};
+
+/// Kennung im Feld `format`.
+const FORMAT: &str = "arpeo-effekt-preset";
+/// Version des Aufbaus. Neuere Dateien liest diese Fassung nicht.
+const VERSION: f64 = 1.0;
 /// Größer ist kein Preset. Schützt vor versehentlich abgelegten großen Dateien.
-pub const MAX_BYTES: u64 = 64 * 1024;
+const MAX_BYTES: u64 = 64 * 1024;
+/// So viele Dateien liest die Liste je Effekt.
+const MAX_FILES: usize = 2000;
 
 /// Die Presets unter einem Ordner.
 #[derive(Clone, Debug)]
@@ -18,26 +36,160 @@ impl FilePresets {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
+
+    /// Die Presets im Datenordner des Nutzers, `None` ohne Datenordner.
+    pub fn for_user() -> Option<Self> {
+        crate::project_dirs::presets_root(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .map(Self::new)
+    }
+
+    fn dir(&self, effect: &str) -> Result<PathBuf, String> {
+        safe(effect).map(|name| self.root.join(name))
+    }
+
+    fn file(&self, effect: &str, name: &str) -> Result<PathBuf, String> {
+        Ok(self.dir(effect)?.join(format!("{}.json", safe(name)?)))
+    }
+}
+
+/// Nur ein schon gesäuberter Name wird Teil eines Pfads.
+fn safe(name: &str) -> Result<&str, String> {
+    if clean_name(name).as_deref() == Some(name) {
+        Ok(name)
+    } else {
+        Err(format!("\u{201e}{name}\u{201c} taugt nicht als Dateiname"))
+    }
 }
 
 impl EffectPresets for FilePresets {
-    fn list(&self, _effect: &str) -> Result<PresetList, String> {
-        Err(format!("{}: noch nicht lesbar", self.root.display()))
+    fn list(&self, effect: &str) -> Result<PresetList, String> {
+        let dir = self.dir(effect)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(PresetList::default()),
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension() == Some(OsStr::new("json")))
+            .collect();
+        paths.sort();
+        let mut list = PresetList::default();
+        if paths.len() > MAX_FILES {
+            let rest = paths.len() - MAX_FILES;
+            list.skipped.push(format!("{rest} Dateien zu viel"));
+            paths.truncate(MAX_FILES);
+        }
+        for path in paths {
+            match read(&path, effect) {
+                Ok(preset) => list.presets.push(preset),
+                Err(why) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    list.skipped.push(format!("{name}: {why}"));
+                }
+            }
+        }
+        list.presets
+            .sort_by_cached_key(|p| (p.name.to_lowercase(), p.name.clone()));
+        Ok(list)
     }
 
-    fn save(&self, _: &str, _: &Preset, _: bool) -> Result<(), SaveError> {
-        Ok(())
+    fn save(&self, effect: &str, preset: &Preset, overwrite: bool) -> Result<(), SaveError> {
+        let path = self.file(effect, &preset.name).map_err(SaveError::Failed)?;
+        // Auch ein kaputter Verweis gleichen Namens zählt als vorhanden.
+        if !overwrite && path.symlink_metadata().is_ok() {
+            return Err(SaveError::Exists);
+        }
+        write_atomic(&path, encode(effect, preset).as_bytes())
+            .map_err(|e| SaveError::Failed(e.to_string()))
     }
 
-    fn delete(&self, _effect: &str, _name: &str) -> Result<(), String> {
-        Ok(())
+    fn delete(&self, effect: &str, name: &str) -> Result<(), String> {
+        match std::fs::remove_file(self.file(effect, name)?) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
+}
+
+/// Liest eine Datei. Der Fehler sagt in wenigen Worten, warum sie kein Preset ist.
+fn read(path: &Path, effect: &str) -> Result<Preset, String> {
+    let name = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .and_then(|n| safe(n).ok())
+        .ok_or("Name nicht erlaubt")?;
+    // Erst fragen, dann öffnen: eine Pipe hielte das Öffnen für immer auf.
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("keine Datei".into());
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
+        .map_err(|e| match e.kind() {
+            ErrorKind::InvalidData => "kein Text".to_owned(),
+            _ => e.to_string(),
+        })?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err("zu groß".into());
+    }
+    decode(&text, effect).map(|values| Preset {
+        name: name.to_owned(),
+        values,
+    })
+}
+
+/// Die Werte aus dem Inhalt einer Datei.
+fn decode(text: &str, effect: &str) -> Result<Vec<(String, f32)>, String> {
+    let doc = json::parse(text).map_err(|e| format!("beschädigt ({e})"))?;
+    if doc.get("format").and_then(Json::as_str) != Some(FORMAT) {
+        return Err("kein Effekt Preset".into());
+    }
+    match doc.get("version") {
+        Some(Json::Number(v)) if *v == VERSION => {}
+        Some(Json::Number(v)) if *v > VERSION => return Err("aus einem neueren Arpeo".into()),
+        _ => return Err("Version fehlt".into()),
+    }
+    match doc.get("effekt").and_then(Json::as_str) {
+        Some(found) if found == effect => {}
+        Some(found) => return Err(format!("gehört zu {found}")),
+        None => return Err("Effekt fehlt".into()),
+    }
+    let Some(Json::Object(fields)) = doc.get("werte") else {
+        return Err("Werte fehlen".into());
+    };
+    fields
+        .iter()
+        .map(|(name, value)| match value {
+            Json::Number(v) if (*v as f32).is_finite() => Ok((name.clone(), *v as f32)),
+            _ => Err(format!("{name} ist keine Zahl")),
+        })
+        .collect()
+}
+
+/// Der Inhalt der Datei, ein Regler je Zeile.
+fn encode(effect: &str, preset: &Preset) -> String {
+    let mut out = format!(
+        "{{\n  \"format\": {},\n  \"version\": {VERSION},\n  \"effekt\": {},\n  \"werte\": {{",
+        json::quote(FORMAT),
+        json::quote(effect)
+    );
+    let mut separator = "";
+    for (name, value) in preset.values.iter().filter(|(_, v)| v.is_finite()) {
+        let _ = write!(out, "{separator}\n    {}: {value}", json::quote(name));
+        separator = ",";
+    }
+    out.push_str("\n  }\n}\n");
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Temp(PathBuf);

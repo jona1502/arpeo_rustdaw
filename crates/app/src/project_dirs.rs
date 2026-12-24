@@ -84,7 +84,7 @@ pub fn unsaved_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf
 
 /// Wurzel der eigenen Effekt Presets: `presets` neben [`unsaved_root`].
 pub fn presets_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    unsaved_root(xdg, home)
+    data_root(xdg, home).map(|d| d.join("presets"))
 }
 
 /// Der Datenordner von Arpeo, `None` ohne absoluten Pfad.

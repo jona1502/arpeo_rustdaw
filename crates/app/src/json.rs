@@ -49,7 +49,17 @@ impl Json {
 
 /// `text` als JSON Text samt Anführungszeichen.
 pub fn quote(text: &str) -> String {
-    text.to_owned()
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Tiefste erlaubte Verschachtelung. Der Leser ruft sich je Ebene selbst auf, die Grenze hält
