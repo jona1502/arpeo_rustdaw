@@ -1,4 +1,502 @@
-//! Platzhalter.
+//! Knackser entfernen.
+//!
+//! Erkennung: Die zweite Differenz des Signals hebt ploetzliche Spruenge hervor. Ein Verdacht
+//! entsteht, wo sie weit ueber ihrem Mittel davor und danach liegt und nach hoechstens der
+//! eingestellten Laenge wieder ruhig ist.
+//!
+//! Ersatz: Aus dem Signal vor und hinter der Stelle entsteht ein lineares Vorhersagemodell nach
+//! Burg. Es schreibt das Signal von links nach rechts und von rechts nach links ueber die Luecke
+//! fort, beide Fortsetzungen werden weich ueberblendet.
+//!
+//! Gegenprobe: Bei einem Knackser passen beide Fortsetzungen zueinander, nur der Inhalt der
+//! Luecke nicht. Beim Anschlag einer Trommel oder der Flanke eines Saegezahns widersprechen sie
+//! sich, dann bleibt alles, wie es war. Kurze Impulse in gleichem Abstand gelten als Ton.
+//!
+//! Grenzen: Knackser in dichtem Rauschen (Becken) bleiben stehen, sie fallen dort kaum auf.
+//! Einzelne sehr kurze Impulse, die zur Musik gehoeren (Klick eines Metronoms), sehen genau wie ein
+//! Knackser aus und verschwinden. Bei einem Ton aus schmalen Impulsen trifft das die ersten zwei.
+//!
+//! Latenz: groesste Laenge der Luecke plus Signal dahinter, etwa 13,5 ms, unabhaengig von den
+//! Reglern. Die Reparatur einer Stelle rechnet auf einmal, sonst laeuft nur die Erkennung.
+
+use super::{Param, RackEffect, Unit};
+use crate::effect::{Effect, prefaulted_line};
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef, ramp_len};
+use std::f64::consts::PI;
+
+const MAX_LENGTH_MS: f32 = 5.0;
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 3] = [
+    Param::percent("Empfindl.", 0.5),
+    Param::log("Länge", (0.1, MAX_LENGTH_MS), 1.0, Unit::Ms),
+    Param::percent("Mix", 1.0),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+const INPUT_LIMIT: f32 = 1_000.0;
+/// Ordnung des Vorhersagemodells.
+const ORDER: usize = 32;
+/// Signal vor und hinter der Luecke, aus dem das Modell entsteht: Zeit und groesste Anzahl.
+const LEFT: (f32, usize) = (12.0, 768);
+const RIGHT: (f32, usize) = (8.0, 512);
+/// So weit darf der Anfang vor der ersten auffaelligen Stelle liegen, in ms.
+const ATTACK_MS: f32 = 0.2;
+/// So lange muss es nach dem Ende ruhig sein, in ms.
+const CALM_MS: f32 = 0.15;
+/// Zeit fuer das Mittel hinter der Stelle, in ms.
+const AFTER_MS: f32 = 5.0;
+/// Verhaeltnis zum Mittel, ab dem ein Verdacht entsteht, bei Empfindlichkeit 0 und 1.
+const RATIO: (f32, f32) = (60.0, 5.0);
+/// Kleinere zweite Differenzen gelten nie als Knackser.
+const FLOOR: f32 = 1e-3;
+/// So viel mehr Energie als der Widerspruch der Fortsetzungen muss die Abweichung haben.
+const AGREEMENT: f64 = 6.0;
+/// Impulse mit gleichem Abstand unter dieser Zeit in ms gelten als Ton.
+const TONE_MS: f32 = 40.0;
+
+fn count(ms: f32, sr: f32) -> usize {
+    ((ms * 0.001 * sr).round() as usize).max(1)
+}
+
+fn context((ms, most): (f32, usize), sr: f32) -> usize {
+    count(ms, sr).clamp(ORDER * 4, most.max(ORDER * 4))
+}
+
+/// Ring mit Zweierpotenz, gelesen und geschrieben ueber die laufende Nummer eines Samples.
+struct Ring {
+    buf: Vec<f32>,
+    mask: usize,
+}
+
+impl Ring {
+    fn new(len: usize) -> Self {
+        let len = len.next_power_of_two();
+        Self {
+            buf: prefaulted_line(len),
+            mask: len - 1,
+        }
+    }
+
+    fn get(&self, at: usize) -> f32 {
+        self.buf.get(at & self.mask).copied().unwrap_or(0.0)
+    }
+
+    fn set(&mut self, at: usize, x: f32) {
+        if let Some(slot) = self.buf.get_mut(at & self.mask) {
+            *slot = x;
+        }
+    }
+
+    /// Betrag der zweiten Differenz um `at`.
+    fn detail(&self, at: usize) -> f32 {
+        let (a, b) = (self.get(at.wrapping_sub(1)), self.get(at.wrapping_add(1)));
+        (a - 2.0 * self.get(at) + b).abs()
+    }
+}
+
+/// Zustand eines Kanals.
+struct Channel {
+    raw: Ring,
+    fixed: Ring,
+    /// Mittel der zweiten Differenz vor der Pruefstelle.
+    level: f32,
+    /// Hoehe der letzten abgelehnten Stelle, klingt ab.
+    rejected: f32,
+    /// So viele Samples gehoeren noch zur letzten Reparatur.
+    skip: usize,
+    /// Nummer und Hoehe der letzten beiden Verdachtsstellen.
+    recent: [(usize, f32); 2],
+}
+
+impl Channel {
+    fn clear(&mut self) {
+        self.raw.buf.fill(0.0);
+        self.fixed.buf.fill(0.0);
+        self.level = 0.0;
+        self.rejected = 0.0;
+        self.skip = 0;
+        self.recent = [(0, 0.0); 2];
+    }
+}
+
+/// Arbeitsspeicher der Reparatur, einmal fuer beide Kanaele.
+struct Work {
+    /// Signal links und rechts der Luecke, dazu die Fehler der Vorhersage.
+    left: Vec<f64>,
+    right: Vec<f64>,
+    errors: [Vec<f64>; 4],
+    /// Signal bis zur Luecke und die Fortsetzung dahinter, je Richtung.
+    from_left: Vec<f64>,
+    from_right: Vec<f64>,
+}
+
+impl Work {
+    fn new(left: usize, right: usize, gap: usize) -> Self {
+        Self {
+            left: prefaulted_line(left),
+            right: prefaulted_line(right),
+            errors: [left, left, right, right].map(prefaulted_line),
+            from_left: prefaulted_line(ORDER + gap),
+            from_right: prefaulted_line(ORDER + gap),
+        }
+    }
+
+    /// Vorhersage Koeffizienten nach Burg aus beiden Seiten gemeinsam: der naechste Wert ist die
+    /// Summe aus Koeffizient mal vorigem Wert, der juengste zuerst.
+    fn model(&mut self) -> [f64; ORDER] {
+        let [f1, b1, f2, b2] = &mut self.errors;
+        for (copy, from) in [
+            (&mut *f1, &self.left),
+            (&mut *b1, &self.left),
+            (&mut *f2, &self.right),
+            (&mut *b2, &self.right),
+        ] {
+            copy.copy_from_slice(from);
+        }
+        let mut a = [0.0; ORDER];
+        for m in 0..ORDER {
+            // Vorwaertsfehler ab m + 1 gegen Rueckwaertsfehler, der ein Sample frueher endet.
+            let mut pairs = [(&mut *f1, &mut *b1), (&mut *f2, &mut *b2)];
+            let (mut top, mut energy) = (0.0, 1e-18);
+            for (f, b) in &pairs {
+                let f = f.get(m + 1..).unwrap_or(&[]);
+                for (x, y) in f.iter().zip(b.iter()) {
+                    top += x * y;
+                    energy += x * x + y * y;
+                }
+            }
+            let k = (2.0 * top / energy).clamp(-1.0, 1.0);
+            for (f, b) in &mut pairs {
+                let f = f.get_mut(m + 1..).unwrap_or(&mut []);
+                for (x, y) in f.iter_mut().zip(b.iter_mut()) {
+                    (*x, *y) = (*x - k * *y, *y - k * *x);
+                }
+            }
+            let before = a;
+            for (i, v) in a.iter_mut().take(m).enumerate() {
+                *v -= k * before.get(m - 1 - i).copied().unwrap_or(0.0);
+            }
+            if let Some(v) = a.get_mut(m) {
+                *v = k;
+            }
+        }
+        a
+    }
+
+    /// Schreibt `line` ab [`ORDER`] um `gap` Werte fort.
+    fn extend(line: &mut [f64], a: &[f64; ORDER], gap: usize, limit: f64) {
+        for i in ORDER..(ORDER + gap).min(line.len()) {
+            let (past, next) = line.split_at_mut(i);
+            let sum: f64 = past.iter().rev().zip(a).map(|(x, a)| x * a).sum();
+            if let Some(v) = next.first_mut() {
+                *v = sum.clamp(-limit, limit);
+            }
+        }
+    }
+
+    /// Rechnet den Ersatz fuer `start..start + gap`. Falsch, wenn die Gegenprobe scheitert.
+    fn repair(&mut self, ring: &mut Ring, start: usize, gap: usize) -> bool {
+        let end = start.wrapping_add(gap);
+        let first = start.wrapping_sub(self.left.len());
+        let mut limit = 0.0f64;
+        for (i, v) in self.left.iter_mut().enumerate() {
+            *v = f64::from(ring.get(first.wrapping_add(i)));
+            limit = limit.max(v.abs());
+        }
+        for (i, v) in self.right.iter_mut().enumerate() {
+            *v = f64::from(ring.get(end.wrapping_add(i)));
+            limit = limit.max(v.abs());
+        }
+        let a = self.model();
+        let tail = self.left.iter().rev().take(ORDER).rev();
+        self.from_left
+            .iter_mut()
+            .zip(tail)
+            .for_each(|(v, x)| *v = *x);
+        // Rueckwaerts gelesen, dieselben Koeffizienten gelten in beide Richtungen.
+        let head = self.right.iter().take(ORDER).rev();
+        self.from_right
+            .iter_mut()
+            .zip(head)
+            .for_each(|(v, x)| *v = *x);
+        Self::extend(&mut self.from_left, &a, gap, limit);
+        Self::extend(&mut self.from_right, &a, gap, limit);
+
+        let ahead = self.from_left.get(ORDER..ORDER + gap).unwrap_or(&[]);
+        let back = self.from_right.get(ORDER..ORDER + gap).unwrap_or(&[]);
+        let blend = |(i, (x, y)): (usize, (&f64, &f64))| {
+            let w = 0.5 + 0.5 * (PI * (i as f64 + 1.0) / (gap as f64 + 1.0)).cos();
+            (x * w + y * (1.0 - w), x - y)
+        };
+        let fill = || ahead.iter().zip(back.iter().rev()).enumerate().map(blend);
+        let (mut change, mut conflict) = (0.0, 0.0);
+        for (i, (new, apart)) in fill().enumerate() {
+            change += (f64::from(ring.get(start.wrapping_add(i))) - new).powi(2);
+            conflict += apart * apart;
+        }
+        if change <= AGREEMENT * conflict {
+            return false;
+        }
+        for (i, (new, _)) in fill().enumerate() {
+            ring.set(start.wrapping_add(i), sanitize(new as f32));
+        }
+        true
+    }
+}
+
+/// Feste Laengen in Samples, die nur von der Abtastrate abhaengen.
+#[derive(Clone, Copy)]
+struct Sizes {
+    attack: usize,
+    calm: usize,
+    after: usize,
+    tone: usize,
+    /// Abstand der Pruefstelle vom neuesten Sample.
+    ahead: usize,
+}
+
+/// Rand, um den eine Luecke auf jeder Seite waechst.
+const MARGIN: usize = 1;
+
+impl Sizes {
+    fn new(sr: f32) -> Self {
+        let longest = count(MAX_LENGTH_MS, sr);
+        let (calm, after) = (count(CALM_MS, sr).max(6), count(AFTER_MS, sr));
+        Self {
+            attack: count(ATTACK_MS, sr),
+            calm,
+            after,
+            tone: count(TONE_MS, sr),
+            ahead: longest + (calm + 2).max(MARGIN + context(RIGHT, sr)).max(after) + 4,
+        }
+    }
+
+    fn latency(&self) -> usize {
+        self.ahead + self.attack + MARGIN + 1
+    }
+}
+
+/// Entfernt Knackser.
+pub struct Declick {
+    values: [f32; PARAMS.len()],
+    sample_rate: f32,
+    primed: bool,
+    sizes: Sizes,
+    /// Verhaeltnis zum Mittel, ab dem ein Verdacht entsteht.
+    ratio: f32,
+    longest: usize,
+    level_k: f32,
+    forget: f32,
+    now: usize,
+    channels: [Channel; 2],
+    work: Work,
+    mix: Ramp,
+}
+
+impl Declick {
+    /// Baut den Effekt und legt alle Puffer fuer `sample_rate` an.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = if sample_rate.is_finite() {
+            sample_rate.clamp(8_000.0, 768_000.0)
+        } else {
+            48_000.0
+        };
+        let sizes = Sizes::new(sr);
+        let (left, right) = (context(LEFT, sr), context(RIGHT, sr));
+        let len = sizes.latency() + left + 8;
+        let gap = count(MAX_LENGTH_MS, sr) + sizes.attack + 2 * MARGIN + 2;
+        let mut fx = Self {
+            values: PARAMS.map(|p| p.default),
+            sample_rate: sr,
+            primed: false,
+            sizes,
+            ratio: 0.0,
+            longest: 1,
+            level_k: coef(0.004, sr),
+            forget: 1.0 - coef(0.05, sr),
+            now: 0,
+            channels: [0, 1].map(|_| Channel {
+                raw: Ring::new(len),
+                fixed: Ring::new(len),
+                level: 0.0,
+                rejected: 0.0,
+                skip: 0,
+                recent: [(0, 0.0); 2],
+            }),
+            work: Work::new(left, right, gap),
+            mix: Ramp::new(1.0, ramp_len(GLIDE_SECS, sr)),
+        };
+        fx.apply();
+        fx
+    }
+
+    fn apply(&mut self) {
+        let [sensitivity, length, mix] = self.values;
+        self.ratio = RATIO.0 * (RATIO.1 / RATIO.0).powf(sensitivity);
+        self.longest = count(length, self.sample_rate);
+        self.mix.set_target(mix);
+        if !self.primed {
+            self.mix.snap();
+        }
+    }
+
+    /// Prueft die Stelle `at` eines Kanals und repariert sie, wenn sie ein Knackser ist.
+    fn inspect(ch: &mut Channel, work: &mut Work, sizes: &Sizes, at: usize, limits: Limits) {
+        ch.rejected *= limits.forget;
+        if ch.skip > 0 {
+            ch.skip -= 1;
+            return;
+        }
+        let here = ch.fixed.detail(at);
+        if here > FLOOR + limits.ratio * ch.level && here > 2.0 * ch.rejected {
+            match Self::try_repair(ch, work, sizes, at, limits) {
+                Verdict::Skip(rest) => {
+                    ch.skip = rest;
+                    return;
+                }
+                Verdict::Keep => ch.rejected = here,
+            }
+        }
+        ch.level = flush_denormal(ch.level + (here - ch.level) * limits.level_k);
+    }
+
+    /// Beurteilt die Stelle `at` und ersetzt sie, wenn sie ein Knackser ist.
+    fn try_repair(
+        ch: &mut Channel,
+        work: &mut Work,
+        sizes: &Sizes,
+        at: usize,
+        limits: Limits,
+    ) -> Verdict {
+        let ring = &ch.fixed;
+        let calm = 0.25 * (FLOOR + limits.ratio * ch.level);
+        let before = (1..=sizes.attack)
+            .take_while(|i| ring.detail(at.wrapping_sub(*i)) > calm)
+            .count();
+        // Ende suchen: die letzte unruhige Stelle, nach der es lange genug still ist.
+        let (mut last, mut peak, mut i) = (0, ring.detail(at), 0);
+        while i - last <= sizes.calm {
+            i += 1;
+            let v = ring.detail(at.wrapping_add(i));
+            if v > calm {
+                last = i;
+                peak = peak.max(v);
+            }
+            if last + before > limits.longest {
+                return Verdict::Keep;
+            }
+        }
+        let after = at.wrapping_add(last + 2);
+        let mean = (0..sizes.after - sizes.after.min(2))
+            .map(|i| ring.detail(after.wrapping_add(i)))
+            .sum::<f32>()
+            / sizes.after as f32;
+        if peak < FLOOR + limits.ratio * mean {
+            return Verdict::Keep;
+        }
+
+        // Gleich hohe Impulse in gleichem Abstand sind ein Ton.
+        let [(first, high), (second, higher)] = ch.recent;
+        ch.recent = [(second, higher), (at, peak)];
+        let (old, new) = (second.wrapping_sub(first), at.wrapping_sub(second));
+        let alike = |v: f32| v > 0.7 * peak && v < 1.4 * peak;
+        if new < sizes.tone && old.abs_diff(new) <= 2 + new / 33 && alike(high) && alike(higher) {
+            // Den Rest des Impulses uebergehen, damit der naechste Abstand wieder stimmt.
+            return Verdict::Skip(last);
+        }
+
+        let start = at.wrapping_sub(before + MARGIN);
+        let gap = before + last + 2 * MARGIN + 1;
+        if work.repair(&mut ch.fixed, start, gap) {
+            Verdict::Skip(last + MARGIN)
+        } else {
+            Verdict::Keep
+        }
+    }
+}
+
+/// Ergebnis einer Verdachtsstelle.
+enum Verdict {
+    /// Kein Knackser, aehnlich hohe Stellen direkt danach gelten auch nicht.
+    Keep,
+    /// Erledigt, ab der Stelle so viele Samples uebergehen.
+    Skip(usize),
+}
+
+/// Einstellungen der Erkennung fuer einen Block.
+#[derive(Clone, Copy)]
+struct Limits {
+    ratio: f32,
+    longest: usize,
+    level_k: f32,
+    forget: f32,
+}
+
+impl Effect for Declick {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.mix.snap();
+        self.now = 0;
+        self.channels.iter_mut().for_each(Channel::clear);
+    }
+
+    /// Baut die Puffer neu, ausserhalb des Audio Threads aufrufen.
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 8_000.0 && sr != self.sample_rate {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let limits = Limits {
+            ratio: self.ratio,
+            longest: self.longest,
+            level_k: self.level_k,
+            forget: self.forget,
+        };
+        let latency = self.sizes.latency();
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let mix = self.mix.tick();
+            let at = self.now.wrapping_sub(self.sizes.ahead);
+            let old = self.now.wrapping_sub(latency);
+            for (ch, io) in self.channels.iter_mut().zip([l, r]) {
+                let x = sanitize(*io).clamp(-INPUT_LIMIT, INPUT_LIMIT);
+                ch.raw.set(self.now, x);
+                ch.fixed.set(self.now, x);
+                Self::inspect(ch, &mut self.work, &self.sizes, at, limits);
+                let (dry, wet) = (ch.raw.get(old), ch.fixed.get(old));
+                *io = sanitize(dry + (wet - dry) * mix);
+            }
+            self.now = self.now.wrapping_add(1);
+        }
+    }
+}
+
+impl RackEffect for Declick {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.sizes.latency()
+    }
+}
 
 #[cfg(test)]
 mod tests {
