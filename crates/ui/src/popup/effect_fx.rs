@@ -20,7 +20,7 @@ use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::POPUP_RADIUS;
 use crate::fx_look::{
     CARD_PAD, CURVE_H, Display, Field, GAP, ITEM_GAP, Item, Plan, REDUCTION_H, SIMPLE_W, Shape,
-    SimplePlan, TITLE_H, Width, shown_spec, span_w,
+    SimplePlan, TITLE_H, Width, shown_order, shown_spec, span_w,
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
@@ -194,8 +194,10 @@ impl KnobSet {
                 {
                     return None;
                 }
-                let items = labels.iter().map(|l| (*l).to_owned()).collect();
-                let at = chosen(kind, index, values.get(index).copied());
+                let order = shown_order(kind.param(index)?.name, labels.len());
+                let items = order.iter().filter_map(|i| labels.get(*i));
+                let items = items.map(|l| (*l).to_owned()).collect();
+                let at = listed(kind, index, values.get(index).copied());
                 let list = cx.new(|_| {
                     Dropdown::new(items, at, *theme)
                         .on_layer(layer::EFFECT_WINDOW)
@@ -205,7 +207,7 @@ impl KnobSet {
                     &list,
                     move |shell: &mut Shell, _, event: &DropdownEvent, cx| {
                         let DropdownEvent::Selected(at) = *event;
-                        if let Some(value) = options.get(at) {
+                        if let Some(value) = order.get(at).and_then(|i| options.get(*i)) {
                             shell.set_effect_param(key, kind, index, *value, cx);
                         }
                     },
@@ -297,6 +299,9 @@ impl KnobSet {
         if simple.is_some() && own.is_some_and(|t| t.read(cx).map().own_notes(values)) {
             noted.push("Eigene Noten");
         }
+        if simple.is_some() && own.is_some_and(|t| t.read(cx).map().exact_octave(values)) {
+            noted.push("Oktave");
+        }
         noted
     }
 
@@ -339,7 +344,7 @@ impl KnobSet {
     /// Kurve des EQ, in der Ansicht von Tune und in einer Liste.
     pub fn sync_plot(&self, index: usize, value: f32, cx: &mut Context<Shell>) {
         if let Some(Some(list)) = self.lists.get(index) {
-            let at = chosen(self.kind, index, Some(value));
+            let at = listed(self.kind, index, Some(value));
             list.update(cx, |l, cx| l.set_selected(at, cx));
         }
         if let Some(tune) = &self.tune {
@@ -387,6 +392,17 @@ fn chosen(kind: FxKind, index: usize, value: Option<f32>) -> Option<usize> {
     Some(param.control.choice_index(value))
 }
 
+/// Wie [`chosen`], aber die Zeile in der Liste.
+fn listed(kind: FxKind, index: usize, value: Option<f32>) -> Option<usize> {
+    let at = chosen(kind, index, value)?;
+    let param = kind.param(index)?;
+    let Control::Choice { labels, .. } = param.control else {
+        return None;
+    };
+    let order = shown_order(param.name, labels.len());
+    order.iter().position(|i| *i == at)
+}
+
 /// Der Rumpf eines Effektfensters mit Reglern: beim EQ Kurve und fünf Bandspalten, sonst
 /// Hauptwahl, Anzeige und Karten nach dem [`Plan`].
 pub fn fx_body(
@@ -398,6 +414,10 @@ pub fn fx_body(
 ) -> AnyElement {
     let kind = set.kind;
     let current = values.values(key, kind);
+    let follows = set
+        .tune
+        .as_ref()
+        .is_some_and(|t| t.read(cx).map().follows(&current));
     let shell = cx.entity();
     let setter = move |index: usize| {
         let shell = shell.clone();
@@ -473,8 +493,10 @@ pub fn fx_body(
     };
     let plan = &set.plan;
     let mode = plan.choice.and_then(|index| Some(choice(index)?.3));
+    // Neben einer Melodie ist kein Fehler Absicht, Flex ruht.
+    let rests = move |index: usize| follows && kind.param(index).is_some_and(|p| p.name == "Flex");
     let fade = |index: usize, cell: AnyElement| {
-        if mode.is_some_and(|mode| plan.is_idle(index, mode)) {
+        if rests(index) || mode.is_some_and(|mode| plan.is_idle(index, mode)) {
             div().opacity(IDLE_OPACITY).child(cell).into_any_element()
         } else {
             cell
@@ -497,7 +519,10 @@ pub fn fx_body(
             .live
             .clone()
             .map(|(index, live)| midi(index, tight(), live.into_any_element()));
-        let head: Vec<AnyElement> = main.into_iter().chain(live).chain(tune).collect();
+        let heads = vec![
+            main.into_iter().chain(live).collect(),
+            tune.into_iter().collect(),
+        ];
         let meter = set
             .meter
             .clone()
@@ -507,14 +532,14 @@ pub fn fx_body(
                 .flex()
                 .flex_col()
                 .gap(px(GAP))
-                .children(head)
+                .children(heads.into_iter().flatten())
                 .child(loudness)
                 .into_any_element();
         }
         let knobs = simple.knobs.iter();
         let knobs =
             knobs.filter_map(|&(index, _)| Some(midi(index, tight(), fade(index, knob(index)?))));
-        return simple_view(head, meter, knobs);
+        return simple_view(heads, meter, knobs);
     }
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;

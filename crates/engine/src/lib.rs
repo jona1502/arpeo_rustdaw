@@ -6,6 +6,7 @@ mod delay_taps;
 pub mod engine;
 pub mod external;
 pub mod graph;
+mod guide;
 pub mod insert;
 mod lane_eval;
 pub mod live;
@@ -29,6 +30,7 @@ pub use engine::{
     Track, command_queue, demo_engine,
 };
 pub use external::{ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport};
+pub use guide::{Guide, NoteStep};
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use live::{LIVE_BLOCK_EVENTS, LIVE_RING_EVENTS, LiveKind, LiveNote, LiveNoteInput};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};

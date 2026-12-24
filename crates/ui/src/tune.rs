@@ -11,6 +11,7 @@ use rustdaw_model::KeyMode;
 
 use crate::fx_params::{Control, FxKind, FxParam};
 use crate::link::{PitchFrame, ToneFrame};
+use crate::tune_melody::SOURCE;
 
 /// Namen der zwölf Noten ab C, wie die Regler des Effekts sie nennen.
 pub const NOTE_NAMES: [&str; 12] = [
@@ -21,8 +22,7 @@ const ALL_NOTES: u16 = 0xfff;
 /// Beschriftung der festen Tonart im Regler "Tonart".
 const FIXED: &str = "Fest";
 
-/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht. Neben
-/// dem Schalter "Live" ist nur Platz für das erste Wort.
+/// Steht in der einfachen Ansicht statt des Grundtons, solange der Effekt die Tonart sucht.
 const AUTO_TEXT: &str = "Auto (Erweitert)";
 
 /// Der Regler für den Betrieb ohne Verzögerung und sein Eintrag, bei dem er gilt.
@@ -46,11 +46,20 @@ pub fn is_tune(kind: FxKind) -> bool {
     FxKind::from_name("Tune") == Some(kind)
 }
 
-/// Name einer Tonart, etwa "A Moll".
+/// Regler von Tune, die keine Lane bekommen: "Live" schaltet die Latenz (ADR 0074), "Quelle" nennt
+/// eine Spur.
+pub fn stays_put(kind: FxKind, index: usize) -> bool {
+    is_tune(kind)
+        && kind
+            .param(index)
+            .is_some_and(|p| [LIVE, SOURCE].contains(&p.name))
+}
+
+/// Name einer Tonart, etwa "A Minor".
 pub fn key_name(tonic: u8, mode: KeyMode) -> String {
     let mode = match mode {
-        KeyMode::Major => "Dur",
-        KeyMode::Minor => "Moll",
+        KeyMode::Major => "Major",
+        KeyMode::Minor => "Minor",
     };
     format!("{} {mode}", NOTE_NAMES[usize::from(tonic % 12)])
 }
@@ -67,8 +76,8 @@ pub fn note_name(note: i32) -> String {
 /// Eintrag der Tonleiter, bei dem die Schalter der Noten gelten.
 const OWN: &str = "Eigene";
 
-/// Die Tonleiter zu einer Beschriftung, die Reihenfolge der Wörter ist egal ("Moll harmonisch"
-/// wie "Harmonisch Moll"). `None` bei einem unbekannten Namen.
+/// Die Tonleiter zu einer Beschriftung, die Reihenfolge der Wörter ist egal ("Minor Harmonic"
+/// wie "Harmonic Minor"). `None` bei einem unbekannten Namen.
 fn scale_kind(label: &str) -> Option<ScaleKind> {
     let words = |text: &str| {
         let mut words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
@@ -76,10 +85,8 @@ fn scale_kind(label: &str) -> Option<ScaleKind> {
         words
     };
     let label = words(label);
-    match label.as_slice() {
-        [one] if one == "moll" => return Some(ScaleKind::NaturalMinor),
-        [one] if one == "pentatonisch" => return Some(ScaleKind::MajorPentatonic),
-        _ => {}
+    if label == ["minor"] {
+        return Some(ScaleKind::NaturalMinor);
     }
     ScaleKind::ALL
         .into_iter()
@@ -114,6 +121,12 @@ pub struct TuneMap {
     pub notes: [Option<usize>; 12],
     /// Betrieb ohne Verzögerung, "Aus" und "An".
     pub live: Option<usize>,
+    /// Woher die Noten kommen: Tonart oder Melodie (ADR 0075).
+    pub goal: Option<usize>,
+    /// Oktave der Melodie.
+    pub octave: Option<usize>,
+    /// Spur der Melodie.
+    pub source: Option<usize>,
 }
 
 impl TuneMap {
@@ -142,6 +155,9 @@ impl TuneMap {
             scale: choice("Tonleiter"),
             notes: NOTE_NAMES.map(note),
             live: choice(LIVE),
+            goal: choice("Ziel"),
+            octave: choice("Oktave"),
+            source: params.iter().position(|p| p.name == SOURCE),
             params: Vec::new(),
         };
         map.params = params;
@@ -152,6 +168,7 @@ impl TuneMap {
     pub fn claims(&self, index: usize) -> bool {
         [self.key_mode, self.root, self.scale, self.live]
             .into_iter()
+            .chain([self.goal, self.octave, self.source])
             .chain(self.notes)
             .any(|i| i == Some(index))
     }
@@ -227,11 +244,7 @@ impl TuneMap {
         if !self.automatic(values) {
             Ok(at)
         } else if simple && self.root == Some(index) {
-            Err(if self.live.is_some() {
-                "Auto"
-            } else {
-                AUTO_TEXT
-            })
+            Err(AUTO_TEXT)
         } else {
             Err(self.labels(index).get(at).copied().unwrap_or_default())
         }
@@ -567,7 +580,7 @@ mod tests {
         assert!(!map.live_on(&[1.0, 0.0]) && map.live_on(&[0.0, 1.0]));
         assert_eq!(map.flip_live(&[0.0, 0.0]), Some((1, 1.0)));
         assert_eq!(map.flip_live(&[0.0, 1.0]), Some((1, 0.0)));
-        assert_eq!(map.shown(3, true, &[0.0; 4]), Err("Auto"));
+        assert_eq!(map.shown(3, true, &[0.0; 4]), Err("Auto (Erweitert)"));
         let without = TuneMap::new(vec![toggle("Mix", false)]);
         assert!(!without.live_on(&[1.0]) && without.flip_live(&[1.0]).is_none());
     }
@@ -600,7 +613,7 @@ mod tests {
             choice("Grundton", &NOTE_NAMES, &STEPS, 0),
             choice(
                 "Tonleiter",
-                &["Chromatisch", "Dur", "Moll", "Harmonisch Moll", "Eigene"],
+                &["Chromatic", "Major", "Minor", "Harmonic Minor", "Eigene"],
                 &[0.0, 1.0, 2.0, 3.0, 4.0],
                 0,
             ),
@@ -653,7 +666,7 @@ mod tests {
         v[0] = 9.0;
         assert_eq!(map.shown(0, true, &v), Err("Auto (Erweitert)"));
         assert_eq!(map.shown(0, false, &v), Err("A"));
-        assert_eq!(map.shown(1, true, &v), Err("Chromatisch"));
+        assert_eq!(map.shown(1, true, &v), Err("Chromatic"));
         v[6] = 1.0;
         assert_eq!(map.shown(0, true, &v), Ok(9));
         assert_eq!(map.shown(1, true, &v), Ok(0));
@@ -669,7 +682,7 @@ mod tests {
         v[6] = 0.0;
         assert!(!map.own_notes(&v), "Auto");
         (v[1], v[6]) = (1.0, 1.0);
-        assert!(!map.own_notes(&v), "Dur");
+        assert!(!map.own_notes(&v), "Major");
     }
 
     #[test]
@@ -684,15 +697,15 @@ mod tests {
     #[test]
     fn every_scale_of_the_effect_is_known() {
         for (label, bits) in [
-            ("Chromatisch", ALL_NOTES),
-            ("Dur", C_MAJOR),
-            ("Moll", 0b0101_1010_1101),
-            ("Harmonisch Moll", 0b1001_1010_1101),
-            ("Dur Pentatonik", 0b0010_1001_0101),
-            ("Moll Pentatonik", 0b0100_1010_1001),
+            ("Chromatic", ALL_NOTES),
+            ("Major", C_MAJOR),
+            ("Minor", 0b0101_1010_1101),
+            ("Harmonic Minor", 0b1001_1010_1101),
+            ("Major Pentatonic", 0b0010_1001_0101),
+            ("Minor Pentatonic", 0b0100_1010_1001),
             ("Blues", 0b0100_1110_1001),
-            ("Dorisch", 0b0110_1010_1101),
-            ("Mixolydisch", 0b0110_1011_0101),
+            ("Dorian", 0b0110_1010_1101),
+            ("Mixolydian", 0b0110_1011_0101),
         ] {
             let kind = scale_kind(label).unwrap_or_else(|| panic!("{label}"));
             assert_eq!(scale_bits(kind, 0), bits, "{label}");
@@ -855,7 +868,7 @@ mod tests {
         live.clear();
         let d = live.detected().unwrap();
         assert_eq!((d.tonic, d.mode, d.percent), (9, KeyMode::Minor, 82));
-        assert_eq!(key_name(d.tonic, d.mode), "A Moll");
+        assert_eq!(key_name(d.tonic, d.mode), "A Minor");
     }
 
     #[test]
@@ -897,10 +910,10 @@ mod tests {
 
     #[test]
     fn scale_names_match_in_any_order_of_words() {
-        assert_eq!(scale_kind("Harmonisch Moll"), scale_kind("Moll harmonisch"));
-        assert_eq!(scale_kind("Moll"), Some(ScaleKind::NaturalMinor));
+        assert_eq!(scale_kind("Harmonic Minor"), scale_kind("Minor Harmonic"));
+        assert_eq!(scale_kind("Minor"), Some(ScaleKind::NaturalMinor));
         assert_eq!(
-            scale_kind("Pentatonik Moll"),
+            scale_kind("Minor Pentatonic"),
             Some(ScaleKind::MinorPentatonic)
         );
         assert_eq!(scale_kind("Etwas anderes"), None);

@@ -122,8 +122,8 @@
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //!
-//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 1 ms) und die Rauschunterdrueckung (FFT
-//! Groesse, 1024 Frames) verzoegern. Jede Instanz meldet das ([`InsertFx::latency_samples`]),
+//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 0,5 ms) und die Rauschunterdrueckung (128 Frames
+//! bei 48 kHz) verzoegern. Jede Instanz meldet das ([`InsertFx::latency_samples`]),
 //! die Kette die Summe ([`InsertChain::latency`]), der Mixer gleicht die anderen Wege danach aus.
 //! Ein latenter Platz behaelt seine Verzoegerung auch im Bypass: das Trockensignal laeuft dann
 //! durch eine eigene Leitung gleicher Laenge ([`DryDelay`]), die Spur springt nicht in der Zeit.
@@ -153,6 +153,7 @@ use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::guide::GuideView;
 use crate::meter_fx::MeterFx;
 use crate::notes::NOTE_BLOCK;
 use crate::reduction::ReductionWriter;
@@ -188,7 +189,7 @@ const MOD_DELAY_MAX_MS: f32 = 30.0;
 /// vier Sekunden decken lange Echos.
 const EXTERNAL_GAP_MS: f32 = 4000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
-const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
 /// Trockensignal.
 const FADE_BLOCK: usize = 256;
@@ -243,16 +244,27 @@ impl DryDelay {
     }
 }
 
-/// Gleicht den Pegelsprung aus, der beim Entfernen eines latenten Effekts entsteht: der erste
+/// Gleicht den Pegelsprung aus, der beim Entfernen oder Ersetzen eines Effekts entsteht: der erste
 /// Frame danach beginnt beim letzten Ausgang davor, der Unterschied faellt linear auf 0.
 #[derive(Clone, Copy, Default)]
 struct Declick {
-    /// Letzter Frame des Ausgangs.
-    last: (f32, f32),
+    /// Die letzten drei Frames des Ausgangs, der neueste zuerst.
+    last: [(f32, f32); 3],
     pending: bool,
     offset: (f32, f32),
     left: u32,
     len: u32,
+}
+
+/// Wo ein glattes Signal nach `c`, `b`, `a` weiterginge. Bei Hoehen sagt die Steigung nichts, dann
+/// bleibt der letzte Wert.
+fn expect(a: f32, b: f32, c: f32) -> f32 {
+    let slope = a - b;
+    if (slope - (b - c)).abs() < 0.5 * slope.abs() {
+        a + slope
+    } else {
+        a
+    }
 }
 
 impl Declick {
@@ -265,7 +277,8 @@ impl Declick {
             && let (Some(&l), Some(&r)) = (left.first(), right.first())
         {
             self.pending = false;
-            self.offset = (self.last.0 - l, self.last.1 - r);
+            let [a, b, c] = self.last;
+            self.offset = (expect(a.0, b.0, c.0) - l, expect(a.1, b.1, c.1) - r);
             self.left = self.len;
         }
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
@@ -277,8 +290,9 @@ impl Declick {
             *r += self.offset.1 * g;
             self.left -= 1;
         }
-        if let (Some(&l), Some(&r)) = (left.last(), right.last()) {
-            self.last = (l, r);
+        let tail = left.len().saturating_sub(self.last.len());
+        for (&l, &r) in left.iter().zip(right.iter()).skip(tail) {
+            self.last = [(l, r), self.last[0], self.last[1]];
         }
     }
 
@@ -734,6 +748,12 @@ struct Mix {
     intro_wait: usize,
     /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
     intro_from: usize,
+    /// Anteil des Eingangs, den ein latenter Effekt nach dem Start bekommt.
+    feed: Ramp,
+    /// Derselbe Anteil am Ausgang des verzoegerten Wegs, den Rest fuellt das Trockensignal.
+    fed: Ramp,
+    /// Frames, bis `fed` steigt.
+    fed_wait: usize,
     /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
     duck: Ramp,
 }
@@ -750,8 +770,24 @@ impl Mix {
             intro: Ramp::new(1.0, fade),
             intro_wait: 0,
             intro_from: 0,
+            feed: Ramp::new(1.0, fade),
+            fed: Ramp::new(1.0, fade),
+            fed_wait: 0,
             duck: Ramp::new(1.0, fade),
         }
+    }
+
+    /// Fuehrt den Eingang eines latenten Effekts weich ein. Ein harter Anfang kaeme aus seinen
+    /// Leitungen erst wieder heraus, wenn er schon zu hoeren ist. Ist er nicht `alone`, fuellt ein
+    /// Vorgaenger die Luecke.
+    fn feed_in(&mut self, latency: usize, alone: bool) {
+        for ramp in [&mut self.feed, &mut self.fed] {
+            ramp.set_target(0.0);
+            ramp.snap();
+        }
+        self.feed.set_target(1.0);
+        self.fed_wait = latency;
+        self.alone = alone;
     }
 
     /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
@@ -767,7 +803,8 @@ impl Mix {
 
     /// Ob das Signal an seiner Stelle angekommen ist.
     fn arrived(&self) -> bool {
-        self.intro_wait == 0 && self.intro.is_settled()
+        let fed = self.fed_wait == 0 && self.fed.is_settled();
+        self.intro_wait == 0 && self.intro.is_settled() && fed
     }
 
     /// Ob das Signal auch ohne Latenz den Weg durch die Leitung braucht.
@@ -786,6 +823,7 @@ impl Mix {
         for (wait, ramp) in [
             (&mut self.wet_wait, &mut self.wet),
             (&mut self.intro_wait, &mut self.intro),
+            (&mut self.fed_wait, &mut self.fed),
         ] {
             if *wait > 0 {
                 *wait -= 1;
@@ -1132,6 +1170,9 @@ impl InsertChain {
         let fade = self.declick.len as usize;
         let working = s.leaving.as_mut().filter(|old| old.left == fade);
         if latency > 0 {
+            if self.primed {
+                s.mix.feed_in(latency, working.is_none());
+            }
             if let Some(old) = working {
                 old.wait = latency;
             } else if self.primed {
@@ -1241,6 +1282,7 @@ impl InsertChain {
                 if primed && latency > 0 {
                     // Erst so lange mitrechnen, wie der Effekt verzoegert, dann ueberblenden.
                     s.mix.wet_wait = latency;
+                    s.mix.feed_in(latency, true);
                 } else {
                     s.mix.wet.set_target(1.0);
                 }
@@ -1416,7 +1458,23 @@ impl InsertChain {
         key_l: &[Vec<f32>],
         key_r: &[Vec<f32>],
     ) {
-        self.process_wired(left, right, &mut TrackKeys { key_l, key_r });
+        self.process_guided(left, right, (key_l, key_r), None);
+    }
+
+    /// Wie `process_keyed`, dazu die Leitmelodien.
+    pub(crate) fn process_guided(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        (key_l, key_r): (&[Vec<f32>], &[Vec<f32>]),
+        guides: Option<GuideView>,
+    ) {
+        let mut keys = TrackKeys {
+            key_l,
+            key_r,
+            guides,
+        };
+        self.process_wired(left, right, &mut keys);
     }
 
     /// Wie `process`, Schluessel und weitere Ausgaenge der Plaetze laufen ueber `cables`.
@@ -1433,6 +1491,8 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        // Latenz der Plaetze davor.
+        let mut before = 0;
         let ms_per_sample = 1000.0 / self.sample_rate.max(1.0);
         let Self {
             slots,
@@ -1447,6 +1507,8 @@ impl InsertChain {
         let fade = declick.len as usize;
         for (index, s) in slots.iter_mut().enumerate() {
             s.aim_duck();
+            let late = before;
+            before += s.latency();
             // Der Vorgaenger rechnet auf dem Eingang des Platzes, solange er ausblendet.
             let fading = s.leaving.as_ref().map_or(0, |old| old.rest().min(n));
             let (ol, _) = old_l.split_at_mut(fading.min(NOTE_BLOCK));
@@ -1459,7 +1521,7 @@ impl InsertChain {
                 {
                     (*ol, *or) = (l, r);
                 }
-                let place = (index, old.sidechain);
+                let place = (index, old.sidechain, late);
                 run_mixed(&mut old.fx, &mut old.mix, place, [ol, or], scratch, cables);
             }
             let Some(fx) = s.fx.as_deref_mut() else {
@@ -1472,7 +1534,7 @@ impl InsertChain {
             if let Some(p) = probed.as_deref_mut() {
                 p.capture_pre(left, right);
             }
-            let place = (index, s.sidechain);
+            let place = (index, s.sidechain, late);
             run_mixed(
                 fx,
                 &mut s.mix,
@@ -1513,6 +1575,10 @@ pub(crate) trait Cables {
         sidechain: Option<usize>,
         range: Range<usize>,
     ) -> Option<(&[f32], &[f32])>;
+    /// Leitmelodien fuer die Kette (ADR 0075), `None` ohne.
+    fn guides(&self) -> Option<GuideView<'_>> {
+        None
+    }
     /// Nimmt die weiteren Ausgaenge der Instanz im Platz ab, direkt nach ihrem Stueck.
     fn take_taps(&mut self, _slot: usize, _range: Range<usize>, _fx: &mut ExternalInsert) {}
     /// Blendet sie danach mit `gains` wie den Haupt Ausgang des Platzes, ein Wert je Frame.
@@ -1523,9 +1589,14 @@ pub(crate) trait Cables {
 struct TrackKeys<'a> {
     key_l: &'a [Vec<f32>],
     key_r: &'a [Vec<f32>],
+    guides: Option<GuideView<'a>>,
 }
 
 impl Cables for TrackKeys<'_> {
+    fn guides(&self) -> Option<GuideView<'_>> {
+        self.guides
+    }
+
     fn key(
         &self,
         _slot: usize,
@@ -1543,9 +1614,10 @@ impl Cables for TrackKeys<'_> {
 /// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
 /// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
 /// hoert er auf sich selbst. Ein Plugin bekommt den Schluessel an seinen Sidechain Eingang.
+/// `late` ist die Latenz der Plaetze davor, um sie kommen die Noten einer Leitmelodie spaeter.
 fn run_fx(
     fx: &mut InsertFx,
-    (slot, sidechain): (usize, Option<usize>),
+    (slot, sidechain, late): (usize, Option<usize>, usize),
     left: &mut [f32],
     right: &mut [f32],
     cables: &mut impl Cables,
@@ -1560,6 +1632,16 @@ fn run_fx(
             x.process(left, right, key);
             cables.take_taps(slot, range, x);
         }
+        (InsertFx::Rack(_, x, _), _) => {
+            let guides = x.cue_source().zip(cables.guides());
+            match guides {
+                Some((source, guides)) => {
+                    let cue = guides.late(late).cue(source, offset);
+                    x.process_cued(left, right, &cue);
+                }
+                None => x.process(left, right),
+            }
+        }
         _ => fx.process(left, right),
     }
 }
@@ -1568,7 +1650,7 @@ fn run_fx(
 fn run_mixed(
     fx: &mut InsertFx,
     mix: &mut Mix,
-    place: (usize, Option<usize>),
+    place: (usize, Option<usize>, usize),
     [left, right]: [&mut [f32]; 2],
     scratch: &mut Scratch,
     cables: &mut impl Cables,
@@ -1608,6 +1690,13 @@ fn run_mixed(
         if let Some(dry) = fx.dry_mut() {
             dry.process([dl, dr], mix.intro_from, [wl, wr], latency);
         }
+        if !mix.feed.is_settled() {
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                let feed = ease(mix.feed.tick());
+                *l *= feed;
+                *r *= feed;
+            }
+        }
         // Fertig im Bypass steht der Effekt still.
         if !mix.is_off() {
             run_fx(fx, place, l, r, cables, done);
@@ -1623,6 +1712,11 @@ fn run_mixed(
             let g = mix.wet.tick() * ease(mix.duck.tick());
             let h = ease(mix.intro.tick());
             *gain = g * h;
+            let missing = 1.0 - ease(mix.fed.tick());
+            if missing > 0.0 && mix.alone {
+                *l += wl * missing;
+                *r += wr * missing;
+            }
             *l = crossfade(dl, crossfade(wl, *l, g), h);
             *r = crossfade(dr, crossfade(wr, *r, g), h);
             mix.count();
@@ -1655,6 +1749,15 @@ fn run_mixed(
             for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
                 *l *= g;
                 *r *= g;
+            }
+        } else {
+            // Eine Leitung im Effekt gaebe einen harten Anfang des Eingangs erst nach ihrer Zeit
+            // wieder, wenn die Blende laengst vorbei ist. Der Eingang eilt der Blende voraus, damit
+            // der Pegel dabei kaum sinkt.
+            for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
+                let feed = g * (2.0 - g);
+                *l *= feed;
+                *r *= feed;
             }
         }
         run_fx(fx, place, l, r, cables, done);

@@ -125,7 +125,7 @@ mod tests {
             }),
         };
         let report = report_from(&analysis);
-        assert_eq!(report.key.as_deref(), Some("F Dur"));
+        assert_eq!(report.key.as_deref(), Some("F Major"));
         assert_eq!(report.spans[0].label.as_deref(), Some("Bb"));
         assert_eq!(report.spans[1].label, None);
         assert_eq!(

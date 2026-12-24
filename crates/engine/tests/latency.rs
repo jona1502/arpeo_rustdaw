@@ -1,8 +1,10 @@
 //! Latenzausgleich der Inserts (ADR 0055).
 //!
 //! Als latente Effekte dienen die Rauschunterdrueckung mit Staerke 0 (gibt den Eingang genau um
-//! 1024 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 1 ms). So
+//! 128 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
 //! laesst sich die Lage jedes Signals sample genau vergleichen.
+
+mod switched;
 
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
@@ -12,9 +14,13 @@ use rustdaw_engine::{
 use rustdaw_model::PointCurve;
 use std::sync::Arc;
 
+use switched::delay;
+
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
-const DENOISE: usize = 1024;
+/// Latenz eines Effekts, der laenger wartet als die Blende dauert.
+const WAIT: usize = 1024;
+const DENOISE: usize = 128;
 const LONG: usize = 200_000;
 /// Position des Impulses im Song, hinter der Einblendung.
 const AT: u64 = 1_000;
@@ -136,7 +142,7 @@ fn assert_aligned(e: &mut Engine, extra: usize, block: usize, what: &str) {
 #[test]
 fn a_latent_and_a_plain_track_arrive_on_the_same_sample() {
     for block in BLOCKS {
-        for (kind, extra) in [(InsertKind::Denoise, DENOISE), (InsertKind::Limiter, 48)] {
+        for (kind, extra) in [(InsertKind::Denoise, DENOISE), (InsertKind::Limiter, 24)] {
             let p = plan_of(
                 1,
                 vec![track(-1.0, 0), track(1.0, 1)],
@@ -377,7 +383,8 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     tx.send(Command::SetMaster(1.0)).unwrap();
     for slot in 0..9 {
-        insert(&mut tx, InsertTarget::Plan(1), slot, InsertKind::Denoise);
+        tx.install(InsertTarget::Plan(1), slot, delay(WAIT))
+            .unwrap();
     }
     tx.set_plan(p).unwrap();
     tx.send(Command::Play).unwrap();
@@ -385,7 +392,7 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     assert!(!reader.saturated());
     e.prepare();
     assert!(reader.saturated());
-    let total = 9 * DENOISE;
+    let total = 9 * WAIT;
     assert_eq!(e.latency_samples(), base_latency() + total);
     let out = render(&mut e, AT as usize + total + 3_000, 256);
     // Die schlichte Spur wartet so lange wie moeglich, die latente kommt spaeter.
@@ -562,9 +569,17 @@ fn a_latent_insert_on_a_shorter_path_does_not_move_its_track() {
             vec![region(0, 0, sine(LONG)), region(1, 0, sine(LONG))],
         )
     };
+    // Mit einem Effekt, dessen Latenz laenger ist als die Blende: sonst ueberlappen sich die Blenden
+    // im Effekt und im Ausgleich, und 10 ms lang klingen zwei Zeitpunkte zugleich.
+    let long = |tx: &mut CommandSender, chain: usize, count: usize| {
+        for slot in 0..count {
+            tx.install(InsertTarget::Plan(chain), slot, delay(WAIT))
+                .unwrap();
+        }
+    };
     for block in BLOCKS {
-        let ((mut e, mut tx), (mut r, _keep), _) = twins(plan, |tx| delays(tx, 1, 2));
-        delays(&mut tx, 0, 1);
+        let ((mut e, mut tx), (mut r, _keep), _) = twins(plan, |tx| long(tx, 1, 2));
+        long(&mut tx, 0, 1);
         let out = render(&mut e, 12_000, block);
         let want = render(&mut r, 12_000, block);
         assert_eq!(differs(&out, &want, 0, 0, 12_000), None, "Block {block}");
@@ -759,7 +774,7 @@ fn deleting_a_muted_track_with_a_lane_stays_silent() {
 #[test]
 fn a_second_change_during_the_crossfade_keeps_its_wait() {
     // Spur 0 (links) wartet auf Spur 1. Der dritte Effekt kommt, waehrend ihr Abgriff vom
-    // ersten auf den zweiten ueberblendet: auch er ist erst 1024 Frames spaeter zu hoeren.
+    // ersten auf den zweiten ueberblendet: auch er ist erst DENOISE Frames spaeter zu hoeren.
     let plan = || {
         plan_of(
             1,

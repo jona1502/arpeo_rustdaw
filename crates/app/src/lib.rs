@@ -17,6 +17,8 @@ pub mod chain_presets;
 #[cfg(feature = "gui")]
 pub mod chord_decode;
 pub mod clip_loader;
+#[cfg(all(test, feature = "gui"))]
+mod clip_place_tests;
 #[cfg(feature = "gui")]
 pub mod clip_status;
 pub mod clip_sync;
@@ -43,6 +45,8 @@ pub mod loudness_trace;
 #[cfg(feature = "gui")]
 pub mod master_model;
 pub mod master_sync;
+#[cfg(test)]
+mod melody_tests;
 pub mod metronome;
 #[cfg(feature = "gui")]
 pub mod midi_files;
@@ -50,6 +54,8 @@ pub mod midi_input;
 pub mod midi_surface;
 pub mod migrate;
 pub mod offline;
+#[cfg(all(test, feature = "gui"))]
+mod old_tune_tests;
 pub mod pad_plan;
 #[cfg(feature = "gui")]
 pub mod peak_detail;

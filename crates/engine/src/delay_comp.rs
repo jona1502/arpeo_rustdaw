@@ -161,6 +161,11 @@ impl Compensation {
         }
     }
 
+    /// So alt ist das Signal am Eingang der Kette von Spur `i`.
+    pub(crate) fn arrival(&self, i: usize) -> usize {
+        self.arrival.get(i).copied().unwrap_or(0)
+    }
+
     /// Laengster Weg durch die Plan Spuren in Frames.
     pub(crate) fn longest(&self) -> usize {
         self.longest

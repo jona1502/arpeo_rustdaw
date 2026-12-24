@@ -15,6 +15,7 @@ use crate::fx_values::FxValues;
 use crate::persist::Moved;
 use crate::persist::document::{Parts, build};
 use crate::song::freeze::FrozenTracks;
+use crate::tune_melody::Leads;
 
 impl SongPage {
     /// Zählt die Projektwechsel. Ein Auftrag im Hintergrund merkt sich den Wert beim Start,
@@ -141,8 +142,11 @@ impl SongPage {
         self.chord_choice = None;
         self.pad_panel = pads::PadPanel::default();
         *self.assets.borrow_mut() = assets;
+        self.retimer = Retimer::default();
         self.project = loaded(document.project.clone());
         self.frozen = FrozenTracks::take_from(&mut self.project);
+        let values = crate::persist::document::fx_values(&self.project, &document.inserts);
+        self.frozen.set_leads(Leads::read(&self.project, &values));
         // Eingefroren gilt nur beim Tempo der Datei, das alte Projekt hatte ein anderes.
         self.tempo_bpm = self.project.tempo_map.tempo_at(Tick::ZERO) as f32;
         let range = self.project.loop_range;
@@ -160,7 +164,7 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui::TestAppContext;
-    use rustdaw_model::{ProjectDocument, TrackKind};
+    use rustdaw_model::{ClipContent, ProjectDocument, TrackKind};
 
     use super::*;
     use crate::song::demo::{demo_project, empty_project};
@@ -197,6 +201,26 @@ mod tests {
         });
     }
 
+    /// Ein Clip, den ein früherer Tempo Wechsel gekürzt hat, sieht aus wie einer, den der Nutzer
+    /// gekürzt hat. Beim Öffnen bleibt er, wie er gespeichert ist.
+    #[gpui::test]
+    fn opening_never_changes_the_length_of_a_clip(cx: &mut TestAppContext) {
+        let mut document = empty_document();
+        document.project = demo_project();
+        document.project.tempo_map.set_tempo(Tick::ZERO, 150.25);
+        let tracks = document.project.tracks.clone();
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(empty_project(), Theme::dark(), cx));
+        page.update(cx, |page, cx| {
+            let assets = AssetTable::seeded_from(&document.project);
+            page.replace_document(&document, assets, cx);
+            page.set_tempo(150.25, cx);
+            for (new, old) in page.project().tracks.iter().zip(&tracks) {
+                assert_eq!(new.clips, old.clips);
+            }
+        });
+    }
+
     /// Eingefroren gespeichert, eingefroren geöffnet: das Modell der Seite bleibt sauber, der
     /// Stand lebt in ihrer Tabelle.
     #[gpui::test]
@@ -208,7 +232,10 @@ mod tests {
             let ids: Vec<TrackId> = page.project().tracks.iter().map(|t| t.id).collect();
             let (kept, stale) = (ids[0], ids[1]);
             for (id, hash) in [
-                (kept, track_hash(page.project(), kept).unwrap()),
+                (
+                    kept,
+                    track_hash(page.project(), kept, &Leads::default()).unwrap(),
+                ),
                 (stale, 7),
             ] {
                 page.frozen.insert(
@@ -247,6 +274,43 @@ mod tests {
             assert_eq!(save(page, cx), document);
             page.unfreeze(kept, cx);
             assert!(!page.is_frozen(kept));
+        });
+    }
+
+    /// Länge und Offset folgen dem Tempo und stehen im Hash der eingefrorenen Datei: weg und
+    /// zurück, Speichern und Öffnen treffen jeden Tick wieder.
+    #[gpui::test]
+    fn retimed_clips_keep_their_track_frozen(cx: &mut TestAppContext) {
+        let mut project = demo_project();
+        project.tempo_map.set_tempo(Tick::ZERO, 121.300_000_1);
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(project, Theme::dark(), cx));
+        page.update(cx, |page, cx| {
+            let track = page.project().tracks[0].id;
+            let audio = page.project().tracks[0].clips[0].clone();
+            assert!(matches!(audio.content, ClipContent::Audio { .. }));
+            let bpm = 133.7;
+            page.set_tempo(bpm, cx);
+            assert_ne!(page.project().tracks[0].clips[0].length, audio.length);
+            let frozen = FrozenTrack {
+                path: "/x/render.wav".into(),
+                hash: track_hash(page.project(), track, &Leads::default()).unwrap(),
+                bpm,
+                frames: 48_000,
+                sample_rate: 48_000,
+            };
+            page.frozen.insert(track, frozen);
+            page.refresh_frozen(cx);
+            for away in [90.1, 133.8, 249.9] {
+                page.set_tempo(away, cx);
+                assert!(!page.is_frozen(track));
+                page.set_tempo(bpm, cx);
+                assert!(page.is_frozen(track), "zurück von {away}");
+            }
+            let document = page.project_document(&FxValues::default(), Vec::new(), 0.0, bpm, cx);
+            page.replace_document(&document, AssetTable::new(), cx);
+            page.set_tempo(bpm, cx);
+            assert!(page.is_frozen(track), "nach dem Öffnen");
         });
     }
 

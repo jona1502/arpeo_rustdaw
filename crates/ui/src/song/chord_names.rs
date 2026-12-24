@@ -53,12 +53,12 @@ pub fn key_flats(tonic: u8, mode: KeyMode) -> bool {
     Scale::new(PitchClass::new(tonic), kind).prefers_flats()
 }
 
-/// Name der Tonart wie "F Dur" oder "A Moll".
+/// Name der Tonart wie "F Major" oder "A Minor".
 pub fn key_name(tonic: u8, mode: KeyMode) -> String {
     let root = PitchClass::new(tonic).name(key_flats(tonic, mode));
     let mode = match mode {
-        KeyMode::Major => "Dur",
-        KeyMode::Minor => "Moll",
+        KeyMode::Major => "Major",
+        KeyMode::Minor => "Minor",
     };
     format!("{root} {mode}")
 }
@@ -108,9 +108,9 @@ mod tests {
 
     #[test]
     fn keys_choose_their_spelling() {
-        assert_eq!(key_name(5, KeyMode::Major), "F Dur");
-        assert_eq!(key_name(10, KeyMode::Major), "Bb Dur");
-        assert_eq!(key_name(6, KeyMode::Minor), "F# Moll");
+        assert_eq!(key_name(5, KeyMode::Major), "F Major");
+        assert_eq!(key_name(10, KeyMode::Major), "Bb Major");
+        assert_eq!(key_name(6, KeyMode::Minor), "F# Minor");
         let mut p = Project::new("t");
         assert!(!flats_at(&p, Tick(0)));
         p.set_key(KeyChange {
