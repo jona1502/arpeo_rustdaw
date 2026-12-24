@@ -79,16 +79,17 @@ const RANGES: [(f32, f32); 5] = [
     (190.0, 1_100.0),
 ];
 
-/// Regler des Effekts. Die letzten zwoelf sind die Noten der Tonleiter "Eigene".
-pub const PARAMS: [Param; 28] = [
+/// Regler des Effekts. Ab 16 stehen die zwoelf Noten der Tonleiter "Eigene", danach zwei Regler
+/// fuer den Ausdruck.
+pub const PARAMS: [Param; 30] = [
     Param::choice("Modus", &["Natürlich", "Hart"], 0),
     Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::choice("Grundton", NOTES, 0),
     Param::choice("Tonleiter", SCALES, 0),
     Param::linear("Tempo", (0.0, 400.0), 25.0, Unit::Ms),
     Param::linear("Übergang", (0.0, 400.0), 60.0, Unit::Ms),
-    Param::linear("Toleranz", (0.0, 50.0), 8.0, Unit::None),
-    Param::percent("Natürlich", 0.5),
+    Param::linear("Toleranz", (0.0, 50.0), 0.0, Unit::None),
+    Param::percent("Natürlich", 0.3),
     Param::linear("Vib. Tiefe", (0.0, 100.0), 0.0, Unit::None),
     Param::linear("Vib. Rate", (3.0, 9.0), 5.5, Unit::Hz),
     Param::linear("Vib. Start", (0.0, 1_000.0), 300.0, Unit::Ms),
@@ -109,6 +110,8 @@ pub const PARAMS: [Param; 28] = [
     Param::toggle("A", true),
     Param::toggle("A#", true),
     Param::toggle("H", true),
+    Param::percent("Flex", 0.0),
+    Param::linear("Vibrato", (-12.0, 12.0), 0.0, Unit::None),
 ];
 const MODE: usize = 0;
 const KEY: usize = 1;
@@ -127,6 +130,9 @@ const PITCH: usize = 13;
 const RANGE: usize = 14;
 const MIX: usize = 15;
 const OWN: usize = 16;
+const FLEX: usize = 28;
+/// Gesungenes Vibrato, das erzeugte steht bei `DEPTH`.
+const SUNG: usize = 29;
 
 const LATENCY_SECS: f32 = 0.02;
 /// Abtastrate, fuer die alle Puffer mindestens reichen.
@@ -145,8 +151,15 @@ const HARD_PATIENCE: Patience = Patience {
     sway: 0.1,
     most: 0.12,
 };
-/// Laengste Zeit, ueber die sich die Mitte eines Tons bildet.
-const CENTRE_SECS: f32 = 0.2;
+/// Die Mitte eines Tons bildet sich zweimal hintereinander ueber diese Zeit.
+const CENTRE_SECS: f32 = 0.1;
+/// So viel langsamer wird ein gehaltener Ton bei "Natuerlich" 100 % hoechstens korrigiert.
+const HOLD: f32 = 9.0;
+/// Der Wechsel dauert hoechstens so viele Male "Tempo". Tempo 0 springt also auch dort.
+const CHANGE_LIMIT: f32 = 4.0;
+/// Fangbereich von "Flex" in Halbtoenen fast bei 0 und bei 100 %, und wie schnell er folgt.
+const CATCH: (f32, f32) = (1.6, 0.16);
+const FLEX_SECS: f32 = 0.03;
 /// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
 const RELAX: (f32, f32) = (0.1, 0.4);
 /// Einschwingen des eigenen Vibratos.
@@ -253,8 +266,12 @@ pub struct Tuner {
     notes: u16,
     /// Die letzten Tonhoehen, der mittlere Wert zaehlt.
     heard: [f32; 3],
-    /// Mitte des laufenden Tons und die Zahl der Werte darin.
+    /// Mitte des korrigierten Tons nach der ersten und zweiten Glaettung.
     centre: (f32, f32),
+    /// Geglaetteter Abstand zur Note fuer "Flex".
+    apart: f32,
+    /// Zusatz fuer das gesungene Vibrato.
+    sung: f32,
     turn: f32,
     shift: f32,
     /// Groesste Korrektur der letzten Zeit in Halbtoenen.
@@ -311,6 +328,8 @@ impl Tuner {
             notes: SCALE_BITS[0],
             heard: [0.0; 3],
             centre: (0.0, 0.0),
+            apart: 0.0,
+            sung: 0.0,
             turn: 0.0,
             shift: 0.0,
             effort: 0.0,
@@ -401,11 +420,12 @@ impl Tuner {
         };
         let fresh = (self.melody).follow(pitch - lean, self.notes, patience, hop);
         if fresh {
-            self.centre = (0.0, 0.0);
-            if new {
-                self.turn = 0.0;
-            }
+            self.centre = (pitch + self.shift, pitch + self.shift);
         }
+        if new {
+            (self.turn, self.apart) = (0.0, 0.0);
+        }
+        self.sung = 0.0;
         let Some(note) = self.melody.note() else {
             // Ohne erlaubte Note bleibt die Stimme, wie sie ist.
             self.shift = 0.0;
@@ -421,7 +441,7 @@ impl Tuner {
         let delay = self.values[DELAY] / 1_000.0;
         let swell = ease((self.melody.age() - delay) / SWELL_SECS);
         let sway = depth * swell * (std::f32::consts::TAU * self.turn).sin();
-        self.finish(pitch, Some(note), sway, tuning, hop);
+        self.finish(pitch, Some(note), sway + self.sung, tuning, hop);
     }
 
     /// Fuehrt `shift` im Modus "Natuerlich" nach.
@@ -430,27 +450,40 @@ impl Tuner {
         if self.melody.wavers() {
             return;
         }
-        let (centre, count) = &mut self.centre;
-        *count = (*count + 1.0).min(CENTRE_SECS / hop);
-        *centre += (pitch - *centre) / *count;
         let age = self.melody.age();
-        let relaxed = self.values[NATURAL] * ease((age - RELAX.0) / (RELAX.1 - RELAX.0));
-        let miss = note - (pitch + (*centre - pitch) * relaxed);
+        let held = ease((age - RELAX.0) / (RELAX.1 - RELAX.0));
+        let miss = note - pitch;
         let tolerance = self.values[TOLERANCE] / 100.0;
-        let part = if tolerance > 0.0 {
+        let mut part = if tolerance > 0.0 {
             ease((miss.abs() - tolerance) / tolerance)
         } else {
             1.0
         };
-        let (tempo, change) = (self.values[TEMPO], self.values[CHANGE]);
+        self.apart += (miss.abs() - self.apart) * coef(FLEX_SECS, 1.0 / hop);
+        let flex = self.values[FLEX];
+        if flex > 0.0 {
+            // Bis zum Rand voll, bis zum Anderthalbfachen weich auslaufend.
+            let catch = CATCH.0 * (CATCH.1 / CATCH.0).powf(flex);
+            let far = ease((self.apart - catch) / (0.5 * catch));
+            part *= 1.0 - far * (20.0 * flex).min(1.0);
+        }
+        let tempo = self.values[TEMPO];
+        let change = self.values[CHANGE].min(CHANGE_LIMIT * tempo);
         let settled = ease(1_000.0 * age / (2.0 * change).max(1.0));
-        let glide = (change + (tempo - change) * settled) * (1.0 + 2.0 * relaxed) / 1_000.0;
+        let slower = 1.0 + HOLD * self.values[NATURAL] * held;
+        let glide = (change + (tempo - change) * settled) * slower / 1_000.0;
         let k = if glide < hop {
             1.0
         } else {
             coef(glide, 1.0 / hop)
         };
         self.shift += (miss * part - self.shift) * k;
+        // Ausschlag um die Mitte des korrigierten Tons.
+        let sounding = pitch + self.shift;
+        let k = coef(CENTRE_SECS, 1.0 / hop);
+        self.centre.0 += (sounding - self.centre.0) * k;
+        self.centre.1 += (self.centre.0 - self.centre.1) * k;
+        self.sung = self.values[SUNG] / 12.0 * held * (sounding - self.centre.1);
     }
 
     /// Ziel in Hz und Anzeige aus der Korrektur.
@@ -1060,12 +1093,19 @@ mod tests {
         fine_depth(&l[48_000..], 440.0)
     }
 
-    /// Wie `vibrato_depth`, mit genauer Messung.
-    fn fine_depth(x: &[f32], f0: f64) -> f64 {
+    /// Mitte und groesster Ausschlag der Tonhoehe in Cent um `f0`.
+    fn swing(x: &[f32], f0: f64) -> (f64, f64) {
         let cents = |w: &[f32]| cents_off(w, SR, f0);
         let all: Vec<f64> = x.windows(2_400).step_by(960).map(cents).collect();
         let mean = all.iter().sum::<f64>() / all.len() as f64;
-        all.iter().map(|c| (c - mean).abs()).fold(0.0, f64::max)
+        (
+            mean,
+            all.iter().map(|c| (c - mean).abs()).fold(0.0, f64::max),
+        )
+    }
+
+    fn fine_depth(x: &[f32], f0: f64) -> f64 {
+        swing(x, f0).1
     }
 
     #[test]
@@ -1133,13 +1173,13 @@ mod tests {
         let sung = |amount: f32, wave: f64| {
             let x = voice(SR, 2.5, |t| note_hz(69.0 + wave * (TAU * 5.5 * t).sin()));
             let (l, _) = run(&mut build(&[(TEMPO, 200.0), (SUNG, amount)]), &x);
-            let tail = &l[48_000..];
-            (fine_depth(tail, 440.0), cents_off(tail, SR, 440.0))
+            let (middle, depth) = swing(&l[48_000..], 440.0);
+            (depth, middle)
         };
         let [gone, same, double] = [-12.0, 0.0, 12.0].map(|v| sung(v, 0.35));
         println!("Vibrato -12, 0, +12: {gone:.1?} {same:.1?} {double:.1?}");
         assert!(gone.0 < 6.0 && double.0 > 1.7 * same.0 && double.0 < 2.3 * same.0);
-        assert!([gone, same, double].iter().all(|v| v.1.abs() < 6.0));
+        assert!([gone, same, double].iter().all(|v| v.1.abs() < 4.0));
         let still = sung(12.0, 0.0);
         assert!(still.0 < 1.0 && still.1.abs() < 1.0, "{still:?}");
         assert!(leftover(&[HARD, (SUNG, 12.0)]) < 3.0);
