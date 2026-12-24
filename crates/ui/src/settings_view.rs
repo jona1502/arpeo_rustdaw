@@ -207,6 +207,7 @@ fn labeled(label: &str, chips: Vec<gpui::Stateful<gpui::Div>>, t: &Theme) -> gpu
                 .child(
                     div()
                         .debug_selector(|| format!("settings-text-{label}"))
+                        .min_w_0()
                         .child(label.to_owned()),
                 ),
         )
