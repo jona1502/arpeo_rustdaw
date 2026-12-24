@@ -110,6 +110,13 @@ impl Setup<'_> {
         })
     }
 
+    fn panel_entity(&mut self) -> Entity<PresetPanel> {
+        let key = self.key;
+        self.shell.read_with(self.cx, |s, _| {
+            s.effects.preset_panel(key).expect("Liste offen").clone()
+        })
+    }
+
     fn is_open(&mut self) -> bool {
         let key = self.key;
         self.shell
@@ -408,4 +415,68 @@ fn the_reduction_of_the_engine_arrives_in_every_open_window(cx: &mut TestAppCont
             .read_with(t.cx, |s, cx| s.effects.shown_reduction(key, cx));
         assert_eq!(shown, Some(db), "{key:?}");
     }
+}
+
+#[gpui::test(iterations = 30)]
+fn quick_jobs_run_in_the_order_they_were_given(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    t.click("effect-presets");
+    let panel = t.panel_entity();
+    let save = |t: &mut Setup, name: &str, threshold: f32| {
+        let key = t.key;
+        let name = name.to_owned();
+        t.shell.update(t.cx, |s, cx| {
+            s.set_effect_param(key, COMP, 0, threshold, cx)
+        });
+        panel.update(t.cx, |_, cx| {
+            cx.emit(PresetPanelEvent::Save {
+                name,
+                overwrite: true,
+            });
+        });
+    };
+    save(&mut t, "X", -10.0);
+    save(&mut t, "X", -20.0);
+    save(&mut t, "Y", -30.0);
+    t.cx.run_until_parked();
+    let stored = t.port.list("Comp").unwrap();
+    assert_eq!(stored.presets[0].values[0].1, -20.0, "das letzte gewinnt");
+    assert_eq!(t.panel(|p| p.own().cloned()), Some(stored));
+}
+
+#[gpui::test]
+fn a_failed_save_is_reported_after_the_list_was_closed(cx: &mut TestAppContext) {
+    let mut t = setup(cx);
+    *t.port.fail.lock().unwrap() = Some("Platte voll".into());
+    t.click("effect-presets");
+    let panel = t.panel_entity();
+    let key = t.key;
+    // Speichern und die Liste schließen, bevor der Hintergrund fertig ist.
+    t.cx.update(|window, cx| {
+        panel.update(cx, |_, cx| {
+            cx.emit(PresetPanelEvent::Save {
+                name: "A".into(),
+                overwrite: false,
+            });
+        });
+        cx.defer({
+            let shell = t.shell.clone();
+            let handle = window.window_handle();
+            move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    shell.update(cx, |s, cx| s.effects.close_presets(window, cx));
+                });
+            }
+        });
+    });
+    drop(panel);
+    t.cx.run_until_parked();
+    assert!(
+        t.shell
+            .read_with(t.cx, |s, _| s.effects.preset_panel(key).is_none())
+    );
+    let status = t.shell.read_with(t.cx, |s, _| {
+        s.status.as_ref().map(|(text, _)| text.to_string())
+    });
+    assert_eq!(status.as_deref(), Some("Nicht gespeichert: Platte voll"));
 }
