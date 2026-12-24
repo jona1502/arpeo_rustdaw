@@ -6,6 +6,18 @@
 //! Gedacht fuer einen Messthread neben der Wiedergabe, nicht fuer den Audio Thread: das
 //! Aufnehmen allokiert (Puffer fuer bereinigte Samples, Histogramm von ebur128 beim Anlegen).
 
+/// Schritte je Sekunde, in denen die groessten Werte gesucht werden: 10 ms. Ein Anschlag, der so
+/// lang ist wie das Fenster, liest damit hoechstens 0,06 dB zu leise.
+const STEPS_PER_SECOND: u32 = 100;
+/// Schritte zwischen zwei Blicken auf die Kurzzeit Lautheit, ihr Fenster ist lang.
+const SHORT_TERM_STEPS: u32 = 5;
+/// Schritte zwischen zwei Eintraegen der Verteilung.
+const DISTRIBUTION_STEPS: u32 = 10;
+/// Schritte im Fenster der Kurzzeit Lautheit (3 s), so weit schaut die Spitze fuer PSR zurueck.
+const WINDOW_STEPS: usize = 300;
+/// Faecher der Verteilung, eines je LU von -60 bis 0 LUFS.
+pub const DISTRIBUTION_BINS: usize = 60;
+
 /// Messwerte eines laufenden Stroms. Werte ohne Messung sind `f64::NEG_INFINITY`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LiveReading {
@@ -15,9 +27,21 @@ pub struct LiveReading {
     pub short_term_lufs: f64,
     /// Momentan Lautheit (Fenster 400 ms) in LUFS.
     pub momentary_lufs: f64,
+    /// Groesste Kurzzeit Lautheit seit dem letzten Zuruecksetzen.
+    pub max_short_term_lufs: f64,
+    /// Groesste Momentan Lautheit seit dem letzten Zuruecksetzen.
+    pub max_momentary_lufs: f64,
+    /// Lautheitsspanne (LRA) in LU, 0 ohne Messung.
+    pub range_lu: f64,
     /// Groesster True Peak (4fach ueberabgetastet) beider Kanaele in dBTP seit dem letzten
     /// Zuruecksetzen.
     pub true_peak_dbtp: f64,
+    /// Dasselbe je Kanal, links und rechts.
+    pub true_peaks_dbtp: [f64; 2],
+    /// Groesster Abtastwert je Kanal in dBFS seit dem letzten Zuruecksetzen.
+    pub sample_peaks_dbfs: [f64; 2],
+    /// Groesster True Peak der letzten 3 s in dBTP.
+    pub recent_true_peak_dbtp: f64,
 }
 
 impl LiveReading {
@@ -26,16 +50,64 @@ impl LiveReading {
         integrated_lufs: f64::NEG_INFINITY,
         short_term_lufs: f64::NEG_INFINITY,
         momentary_lufs: f64::NEG_INFINITY,
+        max_short_term_lufs: f64::NEG_INFINITY,
+        max_momentary_lufs: f64::NEG_INFINITY,
+        range_lu: 0.0,
         true_peak_dbtp: f64::NEG_INFINITY,
+        true_peaks_dbtp: [f64::NEG_INFINITY; 2],
+        sample_peaks_dbfs: [f64::NEG_INFINITY; 2],
+        recent_true_peak_dbtp: f64::NEG_INFINITY,
     };
+
+    /// Abstand der groessten Spitze zur integrierten Lautheit in LU (PLR).
+    pub fn plr(&self) -> Option<f64> {
+        let plr = self.true_peak_dbtp - self.integrated_lufs;
+        plr.is_finite().then_some(plr)
+    }
+
+    /// Abstand der Spitze der letzten 3 s zur Kurzzeit Lautheit in LU (PSR).
+    pub fn psr(&self) -> Option<f64> {
+        let psr = self.recent_true_peak_dbtp - self.short_term_lufs;
+        psr.is_finite().then_some(psr)
+    }
+}
+
+/// Ein Schritt von 10 ms, siehe [`LiveLoudness::add_each`]. Werte ohne Messung sind
+/// `f64::NEG_INFINITY`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveStep {
+    /// Frame hinter dem Schritt, gezaehlt ab dem Anfang des uebergebenen Stuecks.
+    pub end: usize,
+    /// Momentan Lautheit am Ende des Schritts.
+    pub momentary_lufs: f64,
+    /// Kurzzeit Lautheit, hoechstens 40 ms alt.
+    pub short_term_lufs: f64,
+    /// Groesster True Peak im Schritt in dBTP.
+    pub true_peak_dbtp: f64,
 }
 
 /// Laufende Messung eines verschachtelten Stereo Stroms (links, rechts, links, rechts ...).
 pub struct LiveLoudness {
     meter: ebur128::EbuR128,
+    /// Nur fuer den True Peak. ebur128 tastet ab 96 kHz weniger als 4fach ueber, deshalb nennt
+    /// diese Messung immer 48 kHz: ihr Filter rechnet in Samples und kennt die Rate sonst nicht.
+    peaks: ebur128::EbuR128,
     sample_rate: u32,
     /// Bereinigte Kopie der Eingabe, waechst mit dem groessten Stueck.
     clean: Vec<f32>,
+    /// Frames je Schritt und Frames, die dem laufenden noch fehlen.
+    step: usize,
+    left: usize,
+    /// Fertige Schritte.
+    steps: u32,
+    /// Groesste Spitze im laufenden Schritt, linear.
+    step_peak: f64,
+    /// Spitzen der letzten Schritte, linear, im Kreis.
+    recent: Box<[f64; WINDOW_STEPS]>,
+    short: f64,
+    max_short: f64,
+    max_momentary: f64,
+    distribution: [u32; DISTRIBUTION_BINS],
 }
 
 impl std::fmt::Debug for LiveLoudness {
@@ -43,6 +115,23 @@ impl std::fmt::Debug for LiveLoudness {
         f.debug_struct("LiveLoudness")
             .field("sample_rate", &self.sample_rate)
             .finish_non_exhaustive()
+    }
+}
+
+/// Ein Ergebnis von ebur128 in LUFS, ohne Messung `-inf`.
+fn lufs(value: Result<f64, ebur128::Error>) -> f64 {
+    value
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+/// Linearer Spitzenwert in dB, 0 wird `-inf`.
+fn peak_db(peak: f64) -> f64 {
+    if peak > 0.0 && peak.is_finite() {
+        20.0 * peak.log10()
+    } else {
+        f64::NEG_INFINITY
     }
 }
 
@@ -55,12 +144,24 @@ impl LiveLoudness {
         }
         // Das Histogramm haelt Speicher und Rechenzeit der integrierten Lautheit fest, egal wie
         // lange gemessen wird, und rundet dafuer auf 0,1 LU.
-        let mode = Mode::I | Mode::S | Mode::M | Mode::TRUE_PEAK | Mode::HISTOGRAM;
+        let mode = Mode::I | Mode::S | Mode::M | Mode::LRA | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
         let meter = EbuR128::new(2, sample_rate, mode).ok()?;
+        let peaks = EbuR128::new(2, 48_000, Mode::TRUE_PEAK).ok()?;
+        let step = (sample_rate / STEPS_PER_SECOND).max(1) as usize;
         Some(Self {
             meter,
+            peaks,
             sample_rate,
             clean: Vec::new(),
+            step,
+            left: step,
+            steps: 0,
+            step_peak: 0.0,
+            recent: Box::new([0.0; WINDOW_STEPS]),
+            short: f64::NEG_INFINITY,
+            max_short: f64::NEG_INFINITY,
+            max_momentary: f64::NEG_INFINITY,
+            distribution: [0; DISTRIBUTION_BINS],
         })
     }
 
@@ -72,42 +173,106 @@ impl LiveLoudness {
     /// Nimmt verschachtelte Stereo Frames auf. Ein ungerades letztes Sample wird ignoriert,
     /// `NaN` und unendliche Werte zaehlen als 0.
     pub fn add_interleaved(&mut self, frames: &[f32]) {
+        self.add_each(frames, |_| {});
+    }
+
+    /// Wie [`Self::add_interleaved`], meldet dabei jeden fertigen Schritt von 10 ms.
+    pub fn add_each(&mut self, frames: &[f32], mut each: impl FnMut(LiveStep)) {
         let (pairs, _) = frames.as_chunks::<2>();
-        let samples = pairs.as_flattened();
-        if samples.is_empty() {
-            return;
+        let mut clean = std::mem::take(&mut self.clean);
+        clean.clear();
+        let samples = pairs.as_flattened().iter();
+        clean.extend(samples.map(|&x| if x.is_finite() { x } else { 0.0 }));
+        let mut rest = &clean[..];
+        let mut end = 0;
+        while !rest.is_empty() {
+            let n = self.left.min(rest.len() / 2);
+            let (now, later) = rest.split_at(2 * n);
+            // Fehler gibt es nur bei falscher Kanalzahl oder Laenge, beides ist hier
+            // ausgeschlossen.
+            let _ = self.meter.add_frames_f32(now);
+            let _ = self.peaks.add_frames_f32(now);
+            self.step_peak = (0..2)
+                .filter_map(|c| self.peaks.prev_true_peak(c).ok())
+                .fold(self.step_peak, f64::max);
+            rest = later;
+            end += n;
+            self.left -= n;
+            if self.left == 0 {
+                each(self.finish_step(end));
+            }
         }
-        self.clean.clear();
-        self.clean
-            .extend(samples.iter().map(|&x| if x.is_finite() { x } else { 0.0 }));
-        // Fehler gibt es nur bei falscher Kanalzahl oder Laenge, beides ist hier ausgeschlossen.
-        let _ = self.meter.add_frames_f32(&self.clean);
+        self.clean = clean;
+    }
+
+    /// Schliesst einen Schritt ab und merkt sich die groessten Werte.
+    fn finish_step(&mut self, end: usize) -> LiveStep {
+        self.left = self.step;
+        let at = self.steps as usize % WINDOW_STEPS;
+        self.steps = self.steps.wrapping_add(1);
+        let peak = std::mem::take(&mut self.step_peak);
+        self.recent[at] = peak;
+        let momentary = lufs(self.meter.loudness_momentary());
+        self.max_momentary = self.max_momentary.max(momentary);
+        if self.steps.is_multiple_of(SHORT_TERM_STEPS) {
+            self.short = lufs(self.meter.loudness_shortterm());
+            self.max_short = self.max_short.max(self.short);
+        }
+        if self.steps.is_multiple_of(DISTRIBUTION_STEPS) {
+            // `as` rundet nach unten und saettigt, `-inf` liegt vor dem ersten Fach.
+            let bin = (self.short + DISTRIBUTION_BINS as f64).floor();
+            if bin >= 0.0 {
+                let bin = (bin as usize).min(DISTRIBUTION_BINS - 1);
+                self.distribution[bin] = self.distribution[bin].saturating_add(1);
+            }
+        }
+        LiveStep {
+            end,
+            momentary_lufs: momentary,
+            short_term_lufs: self.short,
+            true_peak_dbtp: peak_db(peak),
+        }
     }
 
     /// Verwirft alles Gemessene, die naechste Messung beginnt bei null.
     pub fn reset(&mut self) {
         self.meter.reset();
+        self.peaks.reset();
+        self.left = self.step;
+        self.steps = 0;
+        self.step_peak = 0.0;
+        self.recent.fill(0.0);
+        self.short = f64::NEG_INFINITY;
+        self.max_short = f64::NEG_INFINITY;
+        self.max_momentary = f64::NEG_INFINITY;
+        self.distribution.fill(0);
+    }
+
+    /// Wie oft die Kurzzeit Lautheit in jedem LU lag, das erste Fach ist -60 bis -59 LUFS.
+    /// Gezaehlt wird zehnmal je Sekunde, leiser als -60 LUFS nicht.
+    pub fn distribution(&self) -> &[u32; DISTRIBUTION_BINS] {
+        &self.distribution
     }
 
     /// Die aktuellen Werte.
     pub fn reading(&self) -> LiveReading {
-        let lufs = |r: Result<f64, ebur128::Error>| match r {
-            Ok(v) if v.is_finite() => v,
-            _ => f64::NEG_INFINITY,
-        };
-        let peak = (0..2)
-            .filter_map(|c| self.meter.true_peak(c).ok())
-            .filter(|p| p.is_finite())
-            .fold(0.0, f64::max);
+        let peaks = [0, 1].map(|c| self.peaks.true_peak(c).unwrap_or(0.0));
+        let samples = [0, 1].map(|c| self.meter.sample_peak(c).unwrap_or(0.0));
+        let recent = self.recent.iter().copied().fold(self.step_peak, f64::max);
+        let range = self.meter.loudness_range().ok();
+        let short = lufs(self.meter.loudness_shortterm());
+        let momentary = lufs(self.meter.loudness_momentary());
         LiveReading {
             integrated_lufs: lufs(self.meter.loudness_global()),
-            short_term_lufs: lufs(self.meter.loudness_shortterm()),
-            momentary_lufs: lufs(self.meter.loudness_momentary()),
-            true_peak_dbtp: if peak > 0.0 {
-                20.0 * peak.log10()
-            } else {
-                f64::NEG_INFINITY
-            },
+            short_term_lufs: short,
+            momentary_lufs: momentary,
+            max_short_term_lufs: self.max_short,
+            max_momentary_lufs: self.max_momentary,
+            range_lu: range.filter(|r| r.is_finite()).unwrap_or(0.0),
+            true_peak_dbtp: peak_db(peaks[0].max(peaks[1])),
+            true_peaks_dbtp: peaks.map(peak_db),
+            sample_peaks_dbfs: samples.map(peak_db),
+            recent_true_peak_dbtp: peak_db(recent),
         }
     }
 }

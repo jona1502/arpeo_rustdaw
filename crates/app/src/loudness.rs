@@ -586,6 +586,7 @@ mod tests {
                 short_term_lufs: v,
                 momentary_lufs: v,
                 true_peak_dbtp: v,
+                ..LiveReading::NONE
             };
             core.publish(reading_of(live, 0));
         }
