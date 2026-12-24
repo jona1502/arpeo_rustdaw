@@ -262,8 +262,6 @@ fn a_chain_never_sets_the_key() {
 
 #[test]
 fn factory_chains_use_real_effects_and_knobs_within_their_range() {
-    // Regler, die der Umbau von Tune mitbringt. Bis dahin zählen sie nicht.
-    let coming = ["Modus", "Flex", "Vibrato"];
     let mut seen = std::collections::BTreeSet::new();
     for f in factory() {
         assert_eq!(clean_name(f.name).as_deref(), Some(f.name));
@@ -276,17 +274,33 @@ fn factory_chains_use_real_effects_and_knobs_within_their_range() {
                 assert!(names.insert(label), "{} {effect}: {label}", f.name);
                 let index = (0..kind.param_count())
                     .find(|i| kind.param_label(*i).as_deref() == Some(label));
-                let Some(index) = index else {
-                    let known = *effect == "Tune" && coming.contains(label);
-                    assert!(known, "{} {effect}: {label}", f.name);
-                    continue;
-                };
+                let index = index.unwrap_or_else(|| panic!("{} {effect}: {label}", f.name));
                 let param = kind.param(index).unwrap();
                 assert_eq!(normalize(&param, *value), *value, "{} {label}", f.name);
             }
         }
     }
     assert_eq!(seen.len(), 9);
+}
+
+/// Nur "Gesang hart" rastet die Noten ein.
+#[test]
+fn the_hard_vocal_chain_switches_tune_to_hard() {
+    let tune = FxKind::from_name("Tune").unwrap();
+    let mode = |name: &str| {
+        let chain = factory().iter().find(|f| f.name == name).unwrap().chain();
+        let edit = plan(&project(&[]), &FxValues::default(), &chain);
+        let states = edit.states();
+        let state = states.iter().find(|s| s.kind == tune).unwrap();
+        let param = tune.param(0).unwrap();
+        assert_eq!(param.name, "Modus");
+        let crate::fx_params::Control::Choice { labels, .. } = param.control else {
+            panic!("keine Wahl");
+        };
+        labels[param.control.choice_index(state.values[0])]
+    };
+    assert_eq!(mode("Gesang hart"), "Hart");
+    assert_eq!(mode("Gesang Pop"), "Natürlich");
 }
 
 #[test]
