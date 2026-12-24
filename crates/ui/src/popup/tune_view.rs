@@ -312,7 +312,7 @@ impl TuneView {
                     .child(cents.map_or_else(|| "–".to_owned(), cents_text)),
             )
         };
-        surface(1, TUNE_LIVE_H, t)
+        surface(span_w(1), TUNE_LIVE_H, t)
             .justify_between()
             .p(px(CARD_PAD))
             .child(
@@ -377,7 +377,7 @@ impl TuneView {
             },
         )
         .size_full();
-        surface(3, TUNE_LIVE_H, &t)
+        surface(span_w(3), TUNE_LIVE_H, &t)
             .relative()
             .child(drawing)
             .children(names)

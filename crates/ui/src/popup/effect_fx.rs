@@ -18,7 +18,8 @@ use gpui::{
 use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
 use crate::fx_look::{
-    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, Shape, SimplePlan, shown_spec,
+    CARD_PAD, CURVE_H, Display, Field, GAP, Item, Plan, REDUCTION_H, SIMPLE_W, Shape, SimplePlan,
+    shown_spec, span_w,
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
@@ -215,9 +216,9 @@ impl KnobSet {
             let (face, height, label) = match (star, self.plan.item(index)) {
                 (Some((_, label)), _) => (KNOB_STAR, KNOB_STAR_H, *label),
                 (None, Some(item)) if item.shape == Shape::Main => {
-                    (KNOB_LARGE, item.size.1, param.name)
+                    (KNOB_LARGE, item.size.1, item.label)
                 }
-                (None, Some(item)) => (KNOB_SIZE, item.size.1, param.name),
+                (None, Some(item)) => (KNOB_SIZE, item.size.1, item.label),
                 (None, None) => (KNOB_SIZE, KNOB_H, param.name),
             };
             knob.update(cx, |k, cx| k.dress(face, height, label, cx));
@@ -397,12 +398,11 @@ pub fn fx_body(
                     )
                     .into_any_element(),
                 };
-                Some(field(name, control, item.size.1, theme))
+                Some(field(item.label, control, item.size.1, theme))
             }
             Shape::Switch => {
                 let on = current.get(index).copied().unwrap_or(0.0) >= 0.5;
-                let name = kind.param(index)?.name;
-                Some(switch(index, name, on, theme, toggle(index)))
+                Some(switch(index, item.label, on, theme, toggle(index)))
             }
         }
     };
@@ -423,9 +423,14 @@ pub fn fx_body(
             Some(segmented_sized(name, labels, active, width, theme, set).into_any_element())
         });
         let tune = set.tune.as_ref().map(|t| t.clone().into_any_element());
+        let head: Vec<AnyElement> = main.into_iter().chain(tune).collect();
+        let meter = set
+            .meter
+            .clone()
+            .map(|meter| display(SIMPLE_W, REDUCTION_H, meter.into_any_element(), theme));
         let knobs = simple.knobs.iter();
         let knobs = knobs.filter_map(|&(index, _)| Some(fade(index, knob(index)?)));
-        return simple_view(main.into_iter().chain(tune), knobs);
+        return simple_view(head, meter, knobs);
     }
     let cell = |item: &Item| Some(fade(item.index, cell(item)?));
     let main = plan.choice.and_then(|index| {
@@ -434,20 +439,20 @@ pub fn fx_body(
         let set = pick(index, options);
         Some(main_choice(labels, plan.hints, active, height, theme, set))
     });
-    let columns = plan.width.columns();
+    let width = span_w(plan.width.columns());
     let display = match plan.display {
         Display::Tune => set.tune.as_ref().map(|t| t.clone().into_any_element()),
         Display::Compressor => {
             let head = compressor_head(&current, set.meter.as_ref(), theme);
-            Some(display(columns, CURVE_H, head, theme))
+            Some(display(width, CURVE_H, head, theme))
         }
         Display::Saturation => {
             let curve = saturation_curve(&current, theme);
-            Some(display(columns, CURVE_H, curve, theme))
+            Some(display(width, CURVE_H, curve, theme))
         }
         Display::Auto => set.meter.as_ref().map(|meter| {
             let meter = meter.clone().into_any_element();
-            display(columns, REDUCTION_H, meter, theme)
+            display(width, REDUCTION_H, meter, theme)
         }),
     };
     let rows = plan.rows.iter().map(|(height, cards)| {

@@ -40,13 +40,13 @@ pub fn small(text: impl Into<SharedString>, t: &Theme) -> Div {
         .child(text.into())
 }
 
-/// Fläche über `span` Spalten mit fester Höhe, für Karten und Anzeigen.
-pub fn surface(span: usize, height: f32, t: &Theme) -> Div {
+/// Fläche mit fester Größe, für Karten und Anzeigen.
+pub fn surface(width: f32, height: f32, t: &Theme) -> Div {
     div()
         .flex()
         .flex_none()
         .flex_col()
-        .w(px(span_w(span)))
+        .w(px(width))
         .h(px(height))
         .rounded(px(CARD_RADIUS))
         .border_1()
@@ -56,8 +56,8 @@ pub fn surface(span: usize, height: f32, t: &Theme) -> Div {
 }
 
 /// Anzeigefläche oben im Fenster, der Inhalt steht in der Mitte.
-pub fn display(span: usize, height: f32, content: AnyElement, t: &Theme) -> AnyElement {
-    surface(span, height, t)
+pub fn display(width: f32, height: f32, content: AnyElement, t: &Theme) -> AnyElement {
+    surface(width, height, t)
         .justify_center()
         .p(px(CARD_PAD))
         .child(content)
@@ -66,7 +66,7 @@ pub fn display(span: usize, height: f32, content: AnyElement, t: &Theme) -> AnyE
 
 /// Karte mit Überschrift.
 pub fn card(title: &'static str, span: usize, height: f32, t: &Theme) -> Div {
-    surface(span, height, t).p(px(CARD_PAD)).child(
+    surface(span_w(span), height, t).p(px(CARD_PAD)).child(
         small(title, t)
             .flex_none()
             .h(px(TITLE_H))
@@ -234,9 +234,11 @@ pub fn main_choice(
     row(buttons).w_full().into_any_element()
 }
 
-/// Die einfache Ansicht: `head` in einer flachen Zeile, darunter die Regler gleich groß nebeneinander.
+/// Die einfache Ansicht: `head` in einer flachen Zeile, darunter die Anzeige und die Regler gleich
+/// groß nebeneinander. Was fehlt, nimmt keinen Platz ein.
 pub fn simple_view(
-    head: impl IntoIterator<Item = AnyElement>,
+    head: Vec<AnyElement>,
+    display: Option<AnyElement>,
     knobs: impl IntoIterator<Item = AnyElement>,
 ) -> AnyElement {
     let knobs = knobs
@@ -246,14 +248,17 @@ pub fn simple_view(
         .flex()
         .flex_col()
         .gap(px(GAP))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(SIMPLE_ROW_H))
-                .children(head),
-        )
+        .when(!head.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(SIMPLE_ROW_H))
+                    .children(head),
+            )
+        })
+        .children(display)
         .child(div().flex().py(px(STAR_PAD)).children(knobs))
         .into_any_element()
 }

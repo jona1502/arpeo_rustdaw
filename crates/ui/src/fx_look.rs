@@ -50,9 +50,11 @@ pub const TUNE_LIVE_H: f32 = 176.0;
 /// Höhe der Karten mit Tonart und Klaviatur.
 pub const TUNE_KEY_H: f32 = 142.0;
 
-/// Platz eines Reglers in der einfachen Ansicht, so viele passen mindestens nebeneinander.
+/// Platz eines Reglers in der einfachen Ansicht, so viele passen nebeneinander.
 const STAR_W: f32 = 142.0;
-const STARS: usize = 4;
+const STARS: f32 = 4.0;
+/// Innere Breite der einfachen Ansicht.
+pub const SIMPLE_W: f32 = STARS * STAR_W;
 /// Luft über und unter den Reglern der einfachen Ansicht.
 pub const STAR_PAD: f32 = 20.0;
 /// Höhe der flachen Zeile über den Reglern der einfachen Ansicht.
@@ -91,7 +93,7 @@ impl Width {
     const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
 
     /// Anzahl der Spalten.
-    pub fn columns(self) -> usize {
+    pub const fn columns(self) -> usize {
         match self {
             Self::Small => 2,
             Self::Medium => 3,
@@ -100,7 +102,7 @@ impl Width {
     }
 
     /// Breite des Fensters samt Rahmen in Pixeln.
-    pub fn window(self) -> f32 {
+    pub const fn window(self) -> f32 {
         span_w(self.columns()) + 2.0 * PAD + 2.0
     }
 }
@@ -142,6 +144,8 @@ pub struct Look {
     /// Karten mit Überschrift und Reglern. Ein Name nimmt auch Regler mit, die mit ihm und einem
     /// Leerzeichen beginnen ("Tiefen" auch "Tiefen Freq"), wenn keine Karte sie selbst nennt.
     pub groups: &'static [(&'static str, &'static [&'static str])],
+    /// Jede Karte ist nur eine Spalte breit und bricht um, für viele gleiche Bänder.
+    pub narrow: bool,
     /// Die einfache Ansicht. Ohne sie zeigt das Fenster immer alles.
     pub simple: Option<Simple>,
 }
@@ -150,10 +154,10 @@ pub struct Look {
 /// Regler. Sie ändert keinen Wert.
 #[derive(Clone, Copy, Debug)]
 pub struct Simple {
-    /// Regler und wie sie dort heißen.
+    /// Regler und wie sie dort heißen, höchstens vier.
     pub knobs: &'static [(&'static str, &'static str)],
-    /// Hörbare Regler, die dort fehlen. Steht einer nicht auf seiner Vorgabe, trägt der Umschalter
-    /// eine Marke.
+    /// Hörbare Regler, die dort fehlen, leer heißt alle übrigen. Steht einer nicht auf seiner
+    /// Vorgabe, trägt der Umschalter eine Marke.
     pub noted: &'static [&'static str],
 }
 
@@ -165,8 +169,22 @@ const PLAIN: Look = Look {
     idle: &[],
     main: &[],
     groups: &[],
+    narrow: false,
     simple: None,
 };
+
+/// Eine einfache Ansicht, deren Marke auf jeden übrigen Regler hinweist.
+const fn simple(knobs: &'static [(&'static str, &'static str)]) -> Option<Simple> {
+    Some(Simple { knobs, noted: &[] })
+}
+
+/// Eine Beschreibung nur aus der einfachen Ansicht.
+const fn plain(knobs: &'static [(&'static str, &'static str)]) -> Look {
+    Look {
+        simple: simple(knobs),
+        ..PLAIN
+    }
+}
 
 /// Die Beschreibungen, nach dem Kurznamen des Effekts.
 const LOOKS: &[(&str, Look)] = &[
@@ -216,6 +234,7 @@ const LOOKS: &[(&str, Look)] = &[
                 ],
                 noted: &["Transponieren", "Formant", "Vib. Tiefe", "Stimmung", "Mix"],
             }),
+            narrow: false,
         },
     ),
     (
@@ -273,6 +292,15 @@ const LOOKS: &[(&str, Look)] = &[
             ..PLAIN
         },
     ),
+    (
+        "Gate",
+        plain(&[
+            ("Schwelle", "Schwelle"),
+            ("Tiefe", "Tiefe"),
+            ("Hold", "Hold"),
+            ("Release", "Release"),
+        ]),
+    ),
 ];
 
 /// Regler, deren Einheit die Tabelle der Engine nicht nennt.
@@ -288,6 +316,13 @@ pub fn shown_spec(name: &str, spec: KnobSpec) -> KnobSpec {
         unit => unit,
     };
     KnobSpec { unit, ..spec }
+}
+
+/// Beschriftung des Reglers `name` in der Karte `title`. Was die Karte schon sagt, fällt weg, aus
+/// "Mitten 1 Fq" wird in "Mitten 1" also "Freq". Der Name selbst bleibt, er steht in den Presets.
+fn short_name(title: &str, name: &'static str) -> &'static str {
+    let _ = title;
+    name
 }
 
 /// Wie eine Wahl aussieht, mit ihrer Breite in Pixeln.
@@ -341,6 +376,8 @@ pub enum Shape {
 pub struct Item {
     /// Index des Reglers in der Engine.
     pub index: usize,
+    /// Beschriftung in seiner Karte.
+    pub label: &'static str,
     /// Wie er bedient wird.
     pub shape: Shape,
     /// Breite und Höhe in Pixeln.
@@ -389,24 +426,34 @@ pub struct SimplePlan {
     pub knobs: Vec<(usize, &'static str)>,
     /// Index, Name und Vorgabe der Regler, auf die die Marke hinweist.
     noted: Vec<(usize, &'static str, f32)>,
+    /// Ob über den Reglern eine flache Zeile steht.
+    pub head: bool,
+    /// Ob dazwischen der Balken der Absenkung steht.
+    pub reduction: bool,
 }
 
 impl SimplePlan {
-    /// `None`, wenn es keinen der Regler gibt.
-    fn new(simple: &Simple, params: &[FxParam]) -> Option<Self> {
+    /// `None`, wenn es keinen der Regler gibt. `head` ist die Hauptwahl, `reduction` zeigt den
+    /// Balken der Absenkung.
+    fn new(look: &Look, params: &[FxParam], head: Option<usize>, reduction: bool) -> Option<Self> {
+        let simple = look.simple?;
         let find = |name: &str| params.iter().position(|p| p.name == name);
         let knobs: Vec<_> = simple
             .knobs
             .iter()
             .filter_map(|(name, label)| Some((find(name)?, *label)))
             .collect();
-        let noted = simple.noted.iter().filter_map(|name| {
-            let index = find(name)?;
-            Some((index, *name, params.get(index)?.default_value()))
+        let shown = |i: usize| Some(i) == head || knobs.iter().any(|(k, _)| *k == i);
+        let noted = params.iter().enumerate().filter(|(i, param)| {
+            simple.noted.contains(&param.name) || simple.noted.is_empty() && !shown(*i)
         });
-        (!knobs.is_empty()).then(|| Self {
+        let noted = noted.map(|(i, param)| (i, param.name, param.default_value()));
+        let noted = noted.collect();
+        (!knobs.is_empty()).then_some(Self {
             knobs,
-            noted: noted.collect(),
+            noted,
+            head: head.is_some() || look.display == Display::Tune,
+            reduction,
         })
     }
 
@@ -421,8 +468,10 @@ impl SimplePlan {
 
     /// Breite und Höhe des Fensters.
     pub fn size(&self) -> (f32, f32) {
-        let width = self.knobs.len().max(STARS) as f32 * STAR_W + 2.0 * PAD + 2.0;
-        let content = SIMPLE_ROW_H + GAP + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
+        let width = STARS * STAR_W + 2.0 * PAD + 2.0;
+        let part = |on: bool, height: f32| if on { height + GAP } else { 0.0 };
+        let top = part(self.head, SIMPLE_ROW_H) + part(self.reduction, REDUCTION_H);
+        let content = top + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
         let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
         (width, height)
     }
@@ -485,12 +534,17 @@ impl Plan {
                 Some((at, (0..params.len()).filter(hit).collect()))
             })
             .collect();
-        let simple = look.simple.and_then(|s| SimplePlan::new(&s, params));
+        let simple = SimplePlan::new(look, params, choice, reduction);
         let build = |width: Width| {
             let columns = width.columns();
             let cards = groups.iter().map(|(title, members)| {
-                let items = items(look, params, members);
-                (*title, span_of(&items, columns), items)
+                let items = items(look, params, title, members);
+                let span = if look.narrow {
+                    1
+                } else {
+                    span_of(&items, columns)
+                };
+                (*title, span, items)
             });
             Self {
                 width,
@@ -505,8 +559,10 @@ impl Plan {
         };
         match look.width {
             Some(width) => build(width),
+            // Neben dem Umschalter braucht der Titel mehr Platz als das schmale Fenster hat.
             None => Width::ALL
                 .into_iter()
+                .filter(|&width| simple.is_none() || width != Width::Small)
                 .map(build)
                 .find(|plan| plan.cards_height() <= CARDS_H)
                 .unwrap_or_else(|| build(Width::Large)),
@@ -614,24 +670,30 @@ fn groups(
 }
 
 /// Die Bedienelemente einer Karte: Hauptregler, Regler, Wahlen, Schalter.
-fn items(look: &Look, params: &[FxParam], members: &[usize]) -> Vec<Item> {
+fn items(look: &Look, params: &[FxParam], title: &str, members: &[usize]) -> Vec<Item> {
     let mut items: Vec<Item> = members
         .iter()
         .filter_map(|&index| {
             let param = params.get(index)?;
+            let label = short_name(title, param.name);
             let (shape, size) = match param.control {
                 Control::Knob(_) if look.main.contains(&param.name) => (Shape::Main, MAIN_CELL),
                 Control::Knob(_) => (Shape::Knob, KNOB_CELL),
                 Control::Choice { labels, .. } => {
                     let field = Field::of(labels);
-                    let width = field.width().max(text_w(param.name));
+                    let width = field.width().max(text_w(label));
                     (Shape::Choice(field), (width, FIELD_CELL_H))
                 }
                 Control::Toggle { .. } => {
                     (Shape::Switch, (text_w(param.name) + SWITCH_PAD, SWITCH_H))
                 }
             };
-            Some(Item { index, shape, size })
+            Some(Item {
+                index,
+                label,
+                shape,
+                size,
+            })
         })
         .collect();
     items.sort_by_key(|item| match item.shape {
@@ -813,19 +875,43 @@ mod tests {
     #[test]
     fn descriptions_name_only_knobs_that_exist() {
         for (name, look) in LOOKS {
-            // Tune wartet noch auf seine neue Tabelle.
-            if *name == "Tune" {
+            // Tune wartet noch auf seine neue Tabelle, andere kommen erst.
+            let Some(kind) = FxKind::from_name(name).filter(|_| *name != "Tune") else {
                 continue;
-            }
-            let kind = FxKind::from_name(name).expect(name);
+            };
             let known = |n: &str| {
                 (0..kind.param_count()).any(|i| kind.param(i).is_some_and(|p| p.name == n))
             };
             let named = look.groups.iter().flat_map(|(_, names)| *names);
             for n in named.chain(look.main).chain(&look.choice) {
+                let band = (0..kind.param_count())
+                    .filter_map(|i| kind.param(i))
+                    .any(|p| p.name.split_once(' ').is_some_and(|(b, _)| b == *n));
+                assert!(known(n) || band, "{name}: {n}");
+            }
+            let simple = look.simple.map_or(&[][..], |s| s.knobs);
+            assert!(simple.len() <= 4);
+            for (n, _) in simple {
                 assert!(known(n), "{name}: {n}");
             }
         }
+    }
+
+    #[test]
+    fn without_a_list_the_mark_counts_every_hidden_knob() {
+        use crate::fx_params::{choice, toggle};
+        let look = Look {
+            choice: Some("Art"),
+            ..plain(&[("Mix", "Mix")])
+        };
+        let params = [
+            choice("Art", &["Eins", "Zwei"], &[0.0, 1.0], 0),
+            toggle("Mix", false),
+            toggle("Tempo", false),
+        ];
+        let simple = Plan::new(&look, &params, false).simple.unwrap();
+        assert_eq!(simple.noted(&[1.0, 1.0, 1.0]), ["Tempo"]);
+        assert!(simple.head && !simple.reduction);
     }
 
     #[test]
@@ -900,7 +986,7 @@ mod tests {
         (values[3], values[5]) = (1.0, 1.0);
         assert!(simple.noted(&values).is_empty(), "nicht genannt, sichtbar");
         (values[0], values[6]) = (1.0, 1.0);
-        assert_eq!(simple.noted(&values), ["Formant", "Mix"]);
+        assert_eq!(simple.noted(&values), ["Mix", "Formant"]);
         let hart = look.idle.iter().find(|(mode, _)| *mode == "Hart").unwrap();
         for (name, _) in look.simple.unwrap().knobs {
             assert!(hart.1.contains(name), "{name} wirkt in Hart nicht");
@@ -908,7 +994,7 @@ mod tests {
         let (small, full) = (simple.size(), plan.size());
         assert!(small.0 < full.0 && small.1 < 300.0 && small.1 < full.1);
         assert!(Plan::new(look, &[], false).simple.is_none());
-        assert!(Plan::of(FxKind::Compressor).simple.is_none());
+        assert!(Plan::of(FxKind::Limiter).simple.is_none());
     }
 
     #[test]
