@@ -48,6 +48,9 @@ impl NoteDivision {
 
 /// Zeitkonstante der Zeitglaettung in Sekunden.
 const SMOOTH_SECONDS: f32 = 0.03;
+/// Zeitkonstante, mit der die Lesestelle beschleunigt und bremst, in Sekunden. Hoechstens ein
+/// Viertel von [`SMOOTH_SECONDS`], sonst schwingt sie ueber das Ziel.
+const INERTIA_SECONDS: f32 = 0.006;
 /// Zeitkonstante der Glaettung von Mischung, Rueckkopplung und Daempfung in Sekunden.
 const PARAM_SMOOTH_SECONDS: f32 = 0.005;
 /// Ab dieser Aenderung der Zeit blendet die Lesestelle ueber, statt zu gleiten, in Sekunden.
@@ -75,8 +78,11 @@ pub struct Delay {
     current: f32,
     /// Ziel der Glaettung in Samples.
     target: f32,
-    /// Vorige Lesestelle, aus der `fade` gerade ausblendet.
+    /// Bewegung der Lesestelle in Samples je Sample.
+    speed: f32,
+    /// Vorige Lesestelle, aus der `fade` gerade ausblendet, und ihre Bewegung.
     leaving: f32,
+    leaving_speed: f32,
     /// Anteil der neuen Lesestelle.
     fade: Ramp,
     /// Vor dem ersten Block springen Zeitaenderungen direkt.
@@ -88,6 +94,7 @@ pub struct Delay {
     damping_hz: f32,
     damp_coef: Smoothed,
     smooth_coef: f32,
+    inertia: f32,
     param_coef: f32,
     lp_l: f32,
     lp_r: f32,
@@ -109,7 +116,9 @@ impl Delay {
             time_ms: 250.0f32.min(max_time_ms),
             current: 1.0,
             target: 1.0,
+            speed: 0.0,
             leaving: 1.0,
+            leaving_speed: 0.0,
             fade: Ramp::new(1.0, 1),
             primed: false,
             feedback: Smoothed::new(0.35),
@@ -118,6 +127,7 @@ impl Delay {
             damping_hz: 8_000.0,
             damp_coef: Smoothed::new(1.0),
             smooth_coef: 0.0,
+            inertia: 1.0,
             param_coef: 1.0,
             lp_l: 0.0,
             lp_r: 0.0,
@@ -174,10 +184,12 @@ impl Delay {
         let damp = 1.0 - (-TAU * hz / self.sample_rate).exp();
         self.damp_coef.set(damp, 0.0, 1.0, !self.primed);
         self.smooth_coef = 1.0 - (-1.0 / (SMOOTH_SECONDS * self.sample_rate)).exp();
+        self.inertia = coef(INERTIA_SECONDS, self.sample_rate);
         self.param_coef = coef(PARAM_SMOOTH_SECONDS, self.sample_rate);
     }
 
     fn settle_fade(&mut self) {
+        self.speed = 0.0;
         self.fade = Ramp::new(1.0, ramp_len(FADE_SECONDS, self.sample_rate));
     }
 
@@ -226,27 +238,37 @@ impl Effect for Delay {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
         let len = self.buf_l.len();
+        let most = (len - 3) as f32;
         let glide = GLIDE_SECONDS * self.sample_rate;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
             let in_r = sanitize(*r);
 
             let diff = self.target - self.current;
-            if diff.abs() < 0.01 {
+            if diff.abs() < 0.01 && self.speed.abs() < 1e-3 {
                 self.current = self.target;
-            } else if diff.abs() < glide {
-                self.current += diff * self.smooth_coef;
-            } else if self.fade.is_settled() {
+                self.speed = 0.0;
+            } else if diff.abs() >= glide && self.fade.is_settled() {
                 self.leaving = self.current;
+                self.leaving_speed = self.speed;
                 self.current = self.target;
+                self.speed = 0.0;
                 self.fade.set_target(0.0);
                 self.fade.snap();
                 self.fade.set_target(1.0);
+            } else {
+                // Weiter weg wartet sie auf das Ende der Blende.
+                let near = diff.abs() < glide;
+                let wanted = if near { diff * self.smooth_coef } else { 0.0 };
+                self.speed += (wanted - self.speed) * self.inertia;
+                self.current = (self.current + self.speed).clamp(1.0, most);
             }
 
             let mut wet_l = Self::read(&self.buf_l, self.write, self.current);
             let mut wet_r = Self::read(&self.buf_r, self.write, self.current);
             if !self.fade.is_settled() {
+                self.leaving_speed -= self.leaving_speed * self.inertia;
+                self.leaving = (self.leaving + self.leaving_speed).clamp(1.0, most);
                 let g = self.fade.tick();
                 let g = g * g * (3.0 - 2.0 * g);
                 let old_l = Self::read(&self.buf_l, self.write, self.leaving);
