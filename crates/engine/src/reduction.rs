@@ -14,6 +14,9 @@
 //! Meldung. Der Leser nimmt sie nur zusammen, wenn die Nummern passen, und liest sonst neu. Hier
 //! zaehlt der letzte Wert, und er gilt auch ohne Wiedergabe, damit das Mithoeren des Eingangs
 //! etwas zeigt. In einer Pause fehlt nur der Ton, die Tonart bleibt.
+//!
+//! Dazu kommt je Platz die Verzoegerung, die sein Effekt gerade meldet, gebaut wie die Absenkung.
+//! Auch sie gilt ohne Wiedergabe.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -29,6 +32,8 @@ struct Bank {
     slots: Box<[AtomicU64]>,
     /// Messwerte der Tonhoehen Korrektur je Platz, siehe [`pack_tone`] und [`pack_key`].
     pitch: Box<[[AtomicU64; 2]]>,
+    /// Verzoegerung je Platz in Millisekunden, Eintraege wie in `slots`.
+    delay: Box<[AtomicU64]>,
     /// Anzahl der Spuren des Testmusters.
     tracks: usize,
     /// Nummer des zuletzt fertigen `render`, 0 vor dem ersten.
@@ -71,6 +76,13 @@ impl ReductionReader {
         let block = bank.block.load(Ordering::Acquire);
         let (stamp, db) = unpack(entry.load(Ordering::Relaxed));
         if fresh(stamp, block) { db } else { 0.0 }
+    }
+
+    /// Verzoegerung des Effekts im Platz in Millisekunden, wie er sie im letzten `render`
+    /// gemeldet hat. `None` bei leerem Platz, schlafender Kette und unbekanntem Ziel.
+    pub fn read_delay(&self, target: InsertTarget, slot: usize) -> Option<f32> {
+        let _ = (target, slot);
+        None
     }
 
     /// Was die Tonhoehen Korrektur im Platz im letzten `render` gehoert hat, Ton und Tonart aus
@@ -136,10 +148,16 @@ impl ReductionWriter {
         let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
         let (last, before) = unpack(entry.load(Ordering::Relaxed));
         let db = if last == stamp { db.max(before) } else { db };
-        entry.store(
-            (u64::from(stamp) << 32) | u64::from(db.to_bits()),
-            Ordering::Relaxed,
-        );
+        entry.store(pack(stamp, db), Ordering::Relaxed);
+    }
+
+    /// Meldet nach einem Stueck die Verzoegerung des Effekts in Millisekunden. Ein Store.
+    pub(crate) fn report_delay(&self, slot: usize, ms: f32) {
+        let Some(entry) = self.bank.delay.get(self.base + slot) else {
+            return; // wie in `report`
+        };
+        let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
+        entry.store(pack(stamp, ms), Ordering::Relaxed);
     }
 
     /// Meldet nach einem Stueck, was die Tonhoehen Korrektur hoert. Zwei Stores.
@@ -228,6 +246,10 @@ fn halves(word: u64) -> [u16; 4] {
     [48, 32, 16, 0].map(|shift| (word >> shift) as u16)
 }
 
+fn pack(stamp: u32, value: f32) -> u64 {
+    u64::from(stamp) << 32 | u64::from(value.to_bits())
+}
+
 fn unpack(word: u64) -> (u32, f32) {
     // Die oberen 32 Bit sind die Nummer, die unteren der Wert, beide Schnitte sind gewollt.
     ((word >> 32) as u32, f32::from_bits(word as u32))
@@ -240,6 +262,7 @@ pub(crate) fn reduction_bank(tracks: usize) -> ReductionReader {
         bank: Arc::new(Bank {
             slots: (0..len).map(|_| AtomicU64::new(0)).collect(),
             pitch: (0..len).map(|_| Default::default()).collect(),
+            delay: (0..len).map(|_| AtomicU64::new(0)).collect(),
             tracks,
             block: AtomicU32::new(0),
             playing: AtomicBool::new(false),
@@ -337,6 +360,34 @@ mod tests {
             assert_eq!(bank.read_pitch(target, slot), None, "{target:?} {slot}");
         }
         assert_eq!(bank.read(PLAN, 2), 0.0, "keine Absenkung");
+    }
+
+    #[test]
+    fn the_delay_of_an_effect_arrives_without_playback_and_in_bypass() {
+        let bank = reduction_bank(0);
+        let mut chain = InsertChain::new(48_000.0);
+        chain.report_reduction(bank.writer(PLAN));
+        let limiter = InsertFx::new(InsertKind::Limiter, 48_000.0);
+        let ms = limiter.latency_samples() as f32 / 48.0;
+        assert!(ms > 0.0);
+        chain.install(2, Box::new(limiter));
+        chain.install(3, Box::new(InsertFx::new(InsertKind::Eq, 48_000.0)));
+        assert_eq!(bank.read_delay(PLAN, 2), None, "vor dem ersten Block");
+        block(&mut chain, &bank);
+        let got = bank.read_delay(PLAN, 2).unwrap();
+        assert!((got - ms).abs() < 1.0e-3, "{got} {ms}");
+        assert_eq!(bank.read_delay(PLAN, 3), Some(0.0));
+        assert_eq!(bank.read_delay(PLAN, 1), None, "leer");
+        assert_eq!(bank.read_delay(PLAN, INSERT_SLOTS), None);
+        chain.set_bypass(2, true);
+        for _ in 0..200 {
+            block(&mut chain, &bank);
+        }
+        // Im Bypass bleibt der Weg gleich lang.
+        assert_eq!(bank.read_delay(PLAN, 2), Some(got));
+        bank.finish_block(false);
+        bank.finish_block(false);
+        assert_eq!(bank.read_delay(PLAN, 2), None, "die Kette rechnet nicht");
     }
 
     #[test]

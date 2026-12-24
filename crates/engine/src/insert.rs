@@ -1068,6 +1068,7 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        let ms_per_sample = 1000.0 / self.sample_rate.max(1.0);
         let Self {
             slots,
             dry_l,
@@ -1181,6 +1182,9 @@ impl InsertChain {
             }
             if let Some(p) = probed {
                 p.write_post(left, right);
+            }
+            if let Some(writer) = reduction {
+                writer.report_delay(index, fx.latency_samples() as f32 * ms_per_sample);
             }
             if !s.bypass
                 && let Some(writer) = reduction
