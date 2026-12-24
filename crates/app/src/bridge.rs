@@ -1093,7 +1093,8 @@ impl BridgeCore {
     /// Setzt den Zugang zu den MIDI Ports (der Start mit Audio nimmt `midir`).
     pub fn set_midi_backend(&mut self, backend: Box<dyn MidiBackend>) {
         let input = self.midi.input().map(str::to_owned);
-        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot));
+        let surface = Arc::clone(self.midi.surface());
+        self.midi = MidiHub::new(backend, Arc::clone(&self.live_slot)).with_surface(surface);
         self.midi.set_input(input);
     }
 
@@ -1125,6 +1126,11 @@ impl BridgeCore {
     /// Noten, die der MIDI Eingang gespielt hat (Tonhöhe, Anschlag, 0 beim Loslassen).
     pub fn take_midi_played(&mut self) -> Vec<(u8, u8)> {
         self.midi.take_played()
+    }
+
+    /// Die Plätze der Regler, die der Oberfläche gehören (ADR 0071).
+    pub fn control_surface(&self) -> &crate::midi_surface::ControlSurface {
+        self.midi.surface()
     }
 
     /// Schickt ein Live Ereignis an die aktuelle Engine, `false` wenn es verloren ging.
@@ -2039,6 +2045,30 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
 
     fn take_played_notes(&mut self) -> Vec<(u8, u8)> {
         self.core.borrow_mut().take_midi_played()
+    }
+
+    fn take_controls(&mut self) -> Vec<rustdaw_ui::midi_learn::ControlMove> {
+        use rustdaw_ui::midi_learn::{ControlMove, MidiControl};
+        let moves = self.core.borrow().control_surface().take();
+        moves
+            .into_iter()
+            .filter_map(|((channel, number), value)| {
+                let control = MidiControl::new(channel, number)?;
+                Some(ControlMove { control, value })
+            })
+            .collect()
+    }
+
+    fn controls_epoch(&self) -> u64 {
+        self.core.borrow().control_surface().epoch()
+    }
+
+    fn claim_controls(&mut self, controls: &[rustdaw_ui::midi_learn::MidiControl], learning: bool) {
+        let claimed: Vec<_> = controls.iter().map(|c| (c.channel(), c.number())).collect();
+        self.core
+            .borrow()
+            .control_surface()
+            .claim(&claimed, learning);
     }
 
     fn set_audio_log(&mut self, minutes: u32) {

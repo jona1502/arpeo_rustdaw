@@ -124,6 +124,14 @@ impl FxKind {
         }
     }
 
+    /// Der Effektname im Modell, die Umkehrung von [`FxKind::from_name`].
+    pub fn name(self) -> Option<&'static str> {
+        crate::song::inserts::EFFECTS
+            .iter()
+            .map(|e| e.short)
+            .find(|name| Self::from_name(name) == Some(self))
+    }
+
     /// Anzahl der Parameter, wie `InsertKind::param_count` der Engine.
     pub fn param_count(self) -> usize {
         match self {

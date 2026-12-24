@@ -13,22 +13,12 @@
 
 use super::*;
 use crate::fx_values::FxValues;
-use crate::mixer::{clamp_db, clamp_pan};
 use crate::timeline::autorec::{Frame, Step};
 use crate::timeline::plugin_params::ParamRange;
-use crate::widgets::slider::Scale;
 use rustdaw_model::{AutoTarget, ParamId};
 
-/// Normalisierter Wert (0 bis 1) einer Spur Lautstärke oder eines Send Pegels in dB, dieselbe
-/// Kennlinie wie die Fader und die Lane Zeile.
-pub(super) fn level_frac(db: f32) -> f32 {
-    Scale::Level.to_frac(clamp_db(db))
-}
-
-/// Normalisierter Wert des Panoramas.
-pub(super) fn pan_frac(pan: f32) -> f32 {
-    Scale::Pan.to_frac(clamp_pan(pan))
-}
+/// Normalisierter Wert (0 bis 1) von Pegel und Panorama, dieselbe Kennlinie wie die Fader.
+pub(super) use crate::midi_learn::{level_frac, pan_frac};
 
 /// Das Ziel einer Lane für den Regler `index` des Effekts am Platz `key`, `None`, wenn der
 /// Parameter nicht automatisierbar ist.
@@ -317,6 +307,7 @@ mod tests {
     use crate::timeline::autolane_edit::add_lane_edit;
     use crate::timeline::autorec::Recorder;
     use crate::timeline::lane_target::LaneOwner;
+    use crate::widgets::slider::Scale;
     use rustdaw_model::{AutoMode, Rgb, Track, TrackId};
 
     const T: TrackId = TrackId(2);

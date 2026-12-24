@@ -30,6 +30,7 @@ use crate::design::{
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
 use crate::master_loudness::{LoudnessView, true_peak_over};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::full::filter::{
     LoudnessSlot, MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label,
     filter_options, loudness_slot, resolve_bus, resolve_filter, sections, visible_strips,
@@ -54,6 +55,7 @@ use crate::mixer::view::NameTip;
 use crate::mixer::{
     FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan, slot_menu_of,
 };
+use crate::shell::midi_learn::midi_click;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
@@ -269,6 +271,16 @@ pub struct FullMixerView {
 }
 
 impl EventEmitter<FullMixerEvent> for FullMixerView {}
+
+/// Meldet einen Rechtsklick auf Fader oder Pan, die Shell zeigt das Menü.
+fn midi_menu(
+    this: &mut FullMixerView,
+    target: ControlTarget,
+    at: Point<Pixels>,
+    cx: &mut Context<FullMixerView>,
+) {
+    this.emit_mixer(MixerEvent::MidiMenu { target, at }, cx);
+}
 
 impl FullMixerView {
     /// Leerer Mixer ohne Projekt.
@@ -855,7 +867,7 @@ impl FullMixerView {
         let entity = cx.entity();
         let top = thumb_top(frac, h, FADER_THUMB_H);
         let bar_x = (FADER_THUMB_W - FADER_TRACK_W) / 2.0;
-        div()
+        let fader = div()
             .relative()
             .flex_none()
             .w(px(FADER_THUMB_W))
@@ -920,7 +932,12 @@ impl FullMixerView {
                 )
                 .absolute()
                 .size_full(),
-            )
+            );
+        let target = match key {
+            FaderKey::Track(id) => ControlTarget::TrackVolume(id),
+            FaderKey::Master => ControlTarget::MasterVolume,
+        };
+        midi_click(fader, target, cx, midi_menu)
     }
 
     /// Die dB Skala links neben dem Fader.
@@ -1079,7 +1096,7 @@ impl FullMixerView {
                 .absolute()
                 .size_full(),
             );
-        div()
+        let pan = div()
             .id(("full-mixer-pan", id.0 as usize))
             .flex()
             .flex_col()
@@ -1104,7 +1121,8 @@ impl FullMixerView {
                     .text_size(px(FONT_SMALL))
                     .text_color(Hsla::from(t.text_muted))
                     .child(pan_label(track.pan)),
-            )
+            );
+        midi_click(pan, ControlTarget::TrackPan(id), cx, midi_menu)
     }
 
     // ---- Teile eines Kanalzugs ----
