@@ -72,6 +72,8 @@ const MAX_PORT_CHANNELS: u32 = 64;
 const EVENTS_PER_BLOCK: usize = 64;
 /// So lange schläft der Audio Thread höchstens am Stück, bevor er nach dem Ende fragt.
 const IDLE_WAIT_NS: i64 = 50_000_000;
+/// So lange wartet das Sichern höchstens, bis gesetzte Parameter beim Plugin sind.
+const SETTLE: Duration = Duration::from_millis(500);
 /// So viel Rechenzeit am Stück darf ein Thread mit Echtzeit Priorität verbrauchen, bevor der
 /// Kernel den Prozess beendet. rtkit verlangt diese Grenze, 200 ms ist seine eigene.
 const RT_LIMIT_US: u64 = 200_000;
@@ -376,12 +378,15 @@ fn answer(
             };
             send(&Reply::Status(status))
         }
-        Request::SaveState => match plugin.save_state() {
-            Ok(data) => {
-                send(&Reply::State(data.len())) && reader.get_mut().write_all(&data).is_ok()
+        Request::SaveState => {
+            settle_params(plugin, mailbox);
+            match plugin.save_state() {
+                Ok(data) => {
+                    send(&Reply::State(data.len())) && reader.get_mut().write_all(&data).is_ok()
+                }
+                Err(e) => send(&Reply::Error(e)),
             }
-            Err(e) => send(&Reply::Error(e)),
-        },
+        }
         Request::LoadState(len) => {
             let mut data = vec![0u8; len];
             let _ = reader.get_ref().set_read_timeout(Some(STATE_READ_TIMEOUT));
@@ -980,6 +985,19 @@ fn transport(shm: &SharedBlock) -> TransportEvent {
     }
 }
 
+/// Wartet, bis der Audio Thread alle gesetzten Parameter übergeben hat, sonst fehlten sie im
+/// gesicherten Zustand. Begrenzt, falls er hängt.
+fn settle_params(plugin: &Loaded, mailbox: &Mailbox) {
+    let end = Instant::now() + SETTLE;
+    loop {
+        let empty = mailbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+        if (empty && !plugin.signals.applying.load(Ordering::Acquire)) || Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Alles, was der Audio Thread braucht.
 struct AudioLoop {
     shm: Arc<SharedBlock>,
@@ -1081,6 +1099,7 @@ impl AudioLoop {
                     Some(steady),
                     Some(&transport(&self.shm)),
                 );
+                self.signals.applying.store(false, Ordering::Release);
                 steady = steady.wrapping_add(frames as u64);
                 self.note_changes(&reported);
                 if status.is_ok() {
@@ -1142,6 +1161,8 @@ impl AudioLoop {
     fn take_params(&self, events: &mut EventBuffer) {
         if let Ok(mut queue) = self.mailbox.try_lock() {
             let n = queue.len().min(EVENTS_PER_BLOCK);
+            // Noch unter der Sperre, sonst sähe das Sichern eine leere Schlange zu früh.
+            self.signals.applying.store(n > 0, Ordering::Release);
             for (id, value) in queue.drain(..n) {
                 events.push(&ParamValueEvent::new(
                     0,
@@ -1214,6 +1235,7 @@ impl AudioLoop {
             &events.as_input(),
             &mut reported.as_output(),
         );
+        self.signals.applying.store(false, Ordering::Release);
         self.note_changes(reported);
     }
 }

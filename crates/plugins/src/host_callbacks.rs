@@ -57,6 +57,8 @@ pub struct Signals {
     pub restart: AtomicBool,
     /// `request_flush`: Parameter ohne Audio abholen.
     pub flush: AtomicBool,
+    /// Der Audio Thread hat Parameter geholt und übergibt sie gerade.
+    pub applying: AtomicBool,
     /// Der Zustand hat sich geändert.
     pub changed: AtomicBool,
     /// Das Plugin hat sein Fenster selbst geschlossen.
@@ -76,6 +78,7 @@ impl Signals {
             callback: AtomicBool::new(false),
             restart: AtomicBool::new(false),
             flush: AtomicBool::new(false),
+            applying: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             gui_closed: AtomicBool::new(false),
             gui_size: AtomicU64::new(0),
