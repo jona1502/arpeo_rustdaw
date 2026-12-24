@@ -1,12 +1,14 @@
 //! Test Plugins für den Host Prozess, gebaut als echte CLAP Bibliothek (`cdylib`).
 //!
 //! Die Tests in `tests/host_proc.rs` laden diese Datei über `rustdaw-plugin-host`, so laufen sie
-//! ohne installierte Plugins. Zwei Plugins in einer Fabrik:
+//! ohne installierte Plugins. Drei Plugins in einer Fabrik:
 //!
 //! * `org.rustdaw.test.gain`: Stereo Effekt, Ausgang = Gain mal Eingang. Parameter 1 `Gain`
 //!   (0 bis 4, Standard 1) und 2 `Sleep` (0 bis 1000 ms, Standard 0), der jeden Block so lange
 //!   schlafen lässt, für Tests mit verpasster Frist. Meldet eine Latenz von [`LATENCY`] Frames.
-//! * `org.rustdaw.test.mono`: dasselbe mit Mono Ports, für die Meldung "nicht unterstützt".
+//! * `org.rustdaw.test.mono`: dasselbe mit Mono Anschlüssen.
+//! * `org.rustdaw.test.synth`: Instrument ohne Eingang, siehe [`Synth`]. Mit Noten, Zustand,
+//!   Fenster, Zeitgeber und einer Latenz, die sich zur Laufzeit ändert.
 //!
 //! Kein Teil der DAW, nur ein Beispiel Ziel von Cargo, damit `cargo test` es mitbaut.
 
@@ -18,14 +20,26 @@ use clack_extensions::audio_ports::{
     AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts,
     PluginAudioPortsImpl,
 };
+use clack_extensions::gui::{
+    GuiApiType, GuiConfiguration, GuiSize, HostGui, PluginGui, PluginGuiImpl, Window,
+};
 use clack_extensions::latency::{PluginLatency, PluginLatencyImpl};
+use clack_extensions::note_ports::{
+    NoteDialect, NoteDialects, NotePortInfo, NotePortInfoWriter, PluginNotePorts,
+    PluginNotePortsImpl,
+};
 use clack_extensions::params::{
     ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams,
     PluginMainThreadParams, PluginParams,
 };
+use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
+use clack_extensions::timer::{HostTimer, PluginTimer, PluginTimerImpl, TimerId};
 use clack_plugin::entry::prelude::*;
-use clack_plugin::events::event_types::ParamValueEvent;
+use clack_plugin::events::event_types::{
+    NoteChokeEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportFlags,
+};
 use clack_plugin::prelude::*;
+use clack_plugin::stream::{InputStream, OutputStream};
 use clack_plugin::utils::Cookie;
 
 /// Gemeldete Latenz in Frames.
@@ -231,6 +245,350 @@ impl PluginLatencyImpl for GainMainThread<'_> {
     }
 }
 
+/// Tonhöhen und Pegel des Synthesizers.
+const LEVEL: u32 = 1;
+const TICKS: u32 = 2;
+const DELAY: u32 = 3;
+
+/// Ein Instrument, dessen Ausgang man nachrechnen kann.
+///
+/// Links liegt ab dem Frame der Note die Summe der Anschläge aller klingenden Noten mal `Level`,
+/// rechts die Songposition in Schlägen, solange der Transport läuft. Parameter: 1 `Level` (0 bis
+/// 1), 2 `Ticks`, nur zum Lesen, so oft kam der Zeitgeber, den das Fenster anmeldet, und 3
+/// `Delay`, dessen Wert nach einem Neustart als Latenz gilt. Der Zustand ist `Level` als 8 Bytes.
+pub struct Synth;
+
+pub struct SynthShared<'a> {
+    host: HostSharedHandle<'a>,
+    level: AtomicU64,
+    ticks: AtomicU64,
+    delay: AtomicU64,
+    active_delay: AtomicU64,
+}
+
+impl<'a> PluginShared<'a> for SynthShared<'a> {}
+
+impl SynthShared<'_> {
+    fn cell(&self, id: u32) -> Option<&AtomicU64> {
+        match id {
+            LEVEL => Some(&self.level),
+            TICKS => Some(&self.ticks),
+            DELAY => Some(&self.delay),
+            _ => None,
+        }
+    }
+
+    fn apply(&self, event: &ParamValueEvent) {
+        let Some(id) = event.param_id().map(ClapId::get) else {
+            return;
+        };
+        if let Some(cell) = self.cell(id) {
+            cell.store(event.value().to_bits(), Ordering::Relaxed);
+        }
+        if id == DELAY {
+            self.host.request_restart();
+        }
+    }
+}
+
+pub struct SynthMain<'a> {
+    host: HostMainThreadHandle<'a>,
+    shared: &'a SynthShared<'a>,
+    timer: std::cell::Cell<Option<TimerId>>,
+}
+
+impl<'a> PluginMainThread<'a, SynthShared<'a>> for SynthMain<'a> {}
+
+pub struct SynthProcessor<'a> {
+    shared: &'a SynthShared<'a>,
+    held: [f32; 128],
+}
+
+impl Plugin for Synth {
+    type AudioProcessor<'a> = SynthProcessor<'a>;
+    type Shared<'a> = SynthShared<'a>;
+    type MainThread<'a> = SynthMain<'a>;
+
+    fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&SynthShared>) {
+        builder
+            .register::<PluginAudioPorts>()
+            .register::<PluginNotePorts>()
+            .register::<PluginParams>()
+            .register::<PluginState>()
+            .register::<PluginGui>()
+            .register::<PluginTimer>()
+            .register::<PluginLatency>();
+    }
+}
+
+impl<'a> PluginAudioProcessor<'a, SynthShared<'a>, SynthMain<'a>> for SynthProcessor<'a> {
+    fn activate(
+        _host: HostAudioProcessorHandle<'a>,
+        _main_thread: &SynthMain<'a>,
+        shared: &'a SynthShared<'a>,
+        _audio_config: PluginAudioConfiguration,
+    ) -> Result<Self, PluginError> {
+        let delay = shared.delay.load(Ordering::Relaxed);
+        shared.active_delay.store(delay, Ordering::Relaxed);
+        Ok(Self {
+            shared,
+            held: [0.0; 128],
+        })
+    }
+
+    fn process(
+        &mut self,
+        process: Process,
+        mut audio: Audio,
+        events: Events,
+    ) -> Result<ProcessStatus, PluginError> {
+        let beats = process
+            .transport
+            .filter(|t| t.flags.contains(TransportFlags::IS_PLAYING))
+            .map_or(0.0, |t| t.song_pos_beats.to_float());
+        let mut port = audio
+            .output_port(0)
+            .ok_or(PluginError::Message("kein Ausgang"))?;
+        let mut channels = port
+            .channels()?
+            .into_f32()
+            .ok_or(PluginError::Message("kein f32"))?;
+        for batch in events.input.batch() {
+            for event in batch.events() {
+                if let Some(on) = event.as_event::<NoteOnEvent>() {
+                    self.set(on.pckn(), on.velocity() as f32);
+                } else if let Some(off) = event.as_event::<NoteOffEvent>() {
+                    self.set(off.pckn(), 0.0);
+                } else if let Some(choke) = event.as_event::<NoteChokeEvent>() {
+                    self.set(choke.pckn(), 0.0);
+                } else if let Some(change) = event.as_event::<ParamValueEvent>() {
+                    self.shared.apply(change);
+                }
+            }
+            let level = f64::from_bits(self.shared.level.load(Ordering::Relaxed)) as f32;
+            let sum: f32 = self.held.iter().sum();
+            if let Some(left) = channels.channel_mut(0) {
+                left[batch.sample_bounds()].fill(sum * level);
+            }
+        }
+        if let Some(right) = channels.channel_mut(1) {
+            right.fill(beats as f32);
+        }
+        Ok(ProcessStatus::Continue)
+    }
+}
+
+impl SynthProcessor<'_> {
+    fn set(&mut self, pckn: Pckn, value: f32) {
+        for (key, held) in self.held.iter_mut().enumerate() {
+            if pckn.matches(&Pckn::new(0u16, 0u16, key as u16, 0u32)) {
+                *held = value;
+            }
+        }
+    }
+}
+
+impl PluginAudioPortsImpl for SynthMain<'_> {
+    fn count(&self, is_input: bool) -> u32 {
+        if is_input { 0 } else { 2 }
+    }
+
+    fn get(&self, index: u32, is_input: bool, writer: &mut AudioPortInfoWriter) {
+        if is_input || index > 1 {
+            return;
+        }
+        writer.set(&AudioPortInfo {
+            id: ClapId::new(index),
+            name: b"out",
+            channel_count: 2,
+            flags: if index == 0 {
+                AudioPortFlags::IS_MAIN
+            } else {
+                AudioPortFlags::empty()
+            },
+            port_type: Some(AudioPortType::STEREO),
+            in_place_pair: None,
+        });
+    }
+}
+
+impl PluginNotePortsImpl for SynthMain<'_> {
+    fn count(&self, is_input: bool) -> u32 {
+        u32::from(is_input)
+    }
+
+    fn get(&self, _index: u32, _is_input: bool, writer: &mut NotePortInfoWriter) {
+        writer.set(&NotePortInfo {
+            id: ClapId::new(0),
+            name: b"notes",
+            supported_dialects: NoteDialects::CLAP,
+            preferred_dialect: Some(NoteDialect::Clap),
+        });
+    }
+}
+
+impl PluginMainThreadParams for SynthMain<'_> {
+    fn count(&self) -> u32 {
+        3
+    }
+
+    fn get_info(&self, param_index: u32, info: &mut ParamInfoWriter) {
+        let (id, name, max_value, flags): (u32, &[u8], f64, _) = match param_index {
+            0 => (LEVEL, b"Level", 1.0, ParamInfoFlags::IS_AUTOMATABLE),
+            1 => (TICKS, b"Ticks", 1e9, ParamInfoFlags::IS_READONLY),
+            2 => (DELAY, b"Delay", 1024.0, ParamInfoFlags::IS_STEPPED),
+            _ => return,
+        };
+        info.set(&ParamInfo {
+            id: ClapId::new(id),
+            flags,
+            cookie: Cookie::empty(),
+            name,
+            module: b"",
+            min_value: 0.0,
+            max_value,
+            default_value: if id == LEVEL { 1.0 } else { 0.0 },
+        });
+    }
+
+    fn get_value(&self, param_id: ClapId) -> Option<f64> {
+        let cell = self.shared.cell(param_id.get())?;
+        Some(f64::from_bits(cell.load(Ordering::Relaxed)))
+    }
+
+    fn value_to_text(
+        &self,
+        param_id: ClapId,
+        value: f64,
+        writer: &mut ParamDisplayWriter,
+    ) -> std::fmt::Result {
+        match param_id.get() {
+            LEVEL => write!(writer, "{:.0} %", value * 100.0),
+            _ => write!(writer, "{value}"),
+        }
+    }
+
+    fn text_to_value(&self, _param_id: ClapId, text: &CStr) -> Option<f64> {
+        text.to_str().ok()?.parse().ok()
+    }
+
+    fn flush(&self, input: &InputEvents, _output: &mut OutputEvents) {
+        input
+            .iter()
+            .filter_map(|e| e.as_event::<ParamValueEvent>())
+            .for_each(|e| self.shared.apply(e));
+    }
+}
+
+impl PluginAudioProcessorParams for SynthProcessor<'_> {
+    fn flush(&mut self, input: &InputEvents, _output: &mut OutputEvents) {
+        input
+            .iter()
+            .filter_map(|e| e.as_event::<ParamValueEvent>())
+            .for_each(|e| self.shared.apply(e));
+    }
+}
+
+impl PluginStateImpl for SynthMain<'_> {
+    fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
+        use std::io::Write as _;
+        output.write_all(&self.shared.level.load(Ordering::Relaxed).to_le_bytes())?;
+        Ok(())
+    }
+
+    fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
+        use std::io::Read as _;
+        let mut bytes = [0u8; 8];
+        input.read_exact(&mut bytes)?;
+        self.shared
+            .level
+            .store(u64::from_le_bytes(bytes), Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl PluginLatencyImpl for SynthMain<'_> {
+    fn get(&self) -> u32 {
+        f64::from_bits(self.shared.active_delay.load(Ordering::Relaxed)) as u32
+    }
+}
+
+impl PluginTimerImpl for SynthMain<'_> {
+    fn on_timer(&self, _timer_id: TimerId) {
+        let ticks = f64::from_bits(self.shared.ticks.load(Ordering::Relaxed)) + 1.0;
+        self.shared.ticks.store(ticks.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl PluginGuiImpl for SynthMain<'_> {
+    fn is_api_supported(&self, configuration: GuiConfiguration) -> bool {
+        configuration.api_type == GuiApiType::X11 && !configuration.is_floating
+    }
+
+    fn get_preferred_api(&self) -> Option<GuiConfiguration<'_>> {
+        Some(GuiConfiguration {
+            api_type: GuiApiType::X11,
+            is_floating: false,
+        })
+    }
+
+    fn create(&self, _configuration: GuiConfiguration) -> Result<(), PluginError> {
+        if let Some(timers) = self.host.get_extension::<HostTimer>() {
+            self.timer.set(Some(timers.register_timer(&self.host, 10)?));
+        }
+        if let Some(state) = self.host.get_extension::<HostState>() {
+            state.mark_dirty(&self.host);
+        }
+        Ok(())
+    }
+
+    fn destroy(&self) {
+        if let (Some(timers), Some(id)) =
+            (self.host.get_extension::<HostTimer>(), self.timer.take())
+        {
+            let _ = timers.unregister_timer(&self.host, id);
+        }
+    }
+
+    fn set_scale(&self, _scale: f64) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn get_size(&self) -> Option<GuiSize> {
+        Some(GuiSize {
+            width: 320,
+            height: 200,
+        })
+    }
+
+    fn set_size(&self, _size: GuiSize) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn set_parent(&self, window: Window) -> Result<(), PluginError> {
+        window
+            .as_x11_handle()
+            .filter(|&id| id != 0)
+            .ok_or(PluginError::Message("kein Fenster"))?;
+        if let Some(gui) = self.shared.host.get_extension::<HostGui>() {
+            gui.request_resize(&self.shared.host, 333, 222)?;
+        }
+        Ok(())
+    }
+
+    fn set_transient(&self, _window: Window) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn show(&self) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn hide(&self) -> Result<(), PluginError> {
+        Ok(())
+    }
+}
+
 pub struct TestEntry {
     factory: PluginFactoryWrapper<TestFactory>,
 }
@@ -241,6 +599,8 @@ impl Entry for TestEntry {
             factory: PluginFactoryWrapper::new(TestFactory {
                 gain: descriptor("org.rustdaw.test.gain", "Test Gain"),
                 mono: descriptor("org.rustdaw.test.mono", "Test Mono"),
+                synth: descriptor("org.rustdaw.test.synth", "Test Synth")
+                    .with_features([clack_plugin::plugin::features::INSTRUMENT]),
             }),
         })
     }
@@ -261,17 +621,19 @@ fn descriptor(id: &str, name: &str) -> PluginDescriptor {
 pub struct TestFactory {
     gain: PluginDescriptor,
     mono: PluginDescriptor,
+    synth: PluginDescriptor,
 }
 
 impl PluginFactoryImpl for TestFactory {
     fn plugin_count(&self) -> u32 {
-        2
+        3
     }
 
     fn plugin_descriptor(&self, index: u32) -> Option<&PluginDescriptor> {
         match index {
             0 => Some(&self.gain),
             1 => Some(&self.mono),
+            2 => Some(&self.synth),
             _ => None,
         }
     }
@@ -281,6 +643,28 @@ impl PluginFactoryImpl for TestFactory {
         host_info: HostInfo<'a>,
         plugin_id: &CStr,
     ) -> Option<PluginInstance<'a>> {
+        if Some(plugin_id) == self.synth.id() {
+            return Some(PluginInstance::new::<Synth>(
+                host_info,
+                &self.synth,
+                |host| {
+                    Ok(SynthShared {
+                        host,
+                        level: AtomicU64::new(1.0f64.to_bits()),
+                        ticks: AtomicU64::new(0),
+                        delay: AtomicU64::new(0),
+                        active_delay: AtomicU64::new(0),
+                    })
+                },
+                |host, shared| {
+                    Ok(SynthMain {
+                        host,
+                        shared,
+                        timer: std::cell::Cell::new(None),
+                    })
+                },
+            ));
+        }
         let (descriptor, mono) = if Some(plugin_id) == self.gain.id() {
             (&self.gain, false)
         } else if Some(plugin_id) == self.mono.id() {

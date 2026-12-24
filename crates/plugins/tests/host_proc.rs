@@ -98,15 +98,13 @@ fn latency_is_reported_at_start_and_on_request() {
 }
 
 #[test]
-fn a_mono_plugin_is_reported_as_unsupported() {
-    let got = spawn(
-        &host(),
-        &HostConfig::new(test_plugins(), MONO_ID, 48_000.0, 64),
-    );
-    match got {
-        Err(HostError::Unsupported(text)) => assert!(text.contains("Stereo"), "{text}"),
-        other => panic!("{:?}", other.err()),
-    }
+fn a_mono_plugin_gets_the_middle_and_plays_on_both_sides() {
+    let (_control, mut audio) = start(MONO_ID, 64);
+    let (left, right) = (vec![0.5; 64], vec![0.25; 64]);
+    let (got, l, r) = process(&mut audio, &(left, right), SLACK);
+    assert_eq!(got, Processed::Wet);
+    assert_eq!(l, vec![0.375; 64]);
+    assert_eq!(l, r);
 }
 
 #[test]
