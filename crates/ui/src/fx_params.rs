@@ -37,6 +37,8 @@ pub enum FxKind {
     DeEsser,
     /// Rauschunterdrückung.
     Denoise,
+    /// Ein Studio Effekt, Index in [`crate::rack_fx::RACK`].
+    Rack(u8),
 }
 
 /// Wie ein Parameter bedient wird.
@@ -102,7 +104,7 @@ impl FxParam {
 
 impl FxKind {
     /// Die Art zum Effektnamen im Modell ("EQ", "Comp", "Sat", "Delay", "Reverb", "Limiter",
-    /// "Chorus", "Flanger", "Phaser", "Bitcrusher", "Gate", "DeEss", "Denoise"), `None` für alle anderen Namen.
+    /// "Chorus", "Flanger", "Phaser", "Bitcrusher", "Gate", "DeEss", "Denoise" und die Studio Effekte), `None` für alle anderen Namen.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "Denoise" => Some(Self::Denoise),
@@ -118,7 +120,7 @@ impl FxKind {
             "Bitcrusher" => Some(Self::Bitcrusher),
             "Gate" => Some(Self::Gate),
             "DeEss" => Some(Self::DeEsser),
-            _ => None,
+            _ => crate::rack_fx::index(name).map(Self::Rack),
         }
     }
 
@@ -137,6 +139,7 @@ impl FxKind {
             Self::Gate => GATE.len(),
             Self::DeEsser => DEESSER.len(),
             Self::Denoise => DENOISE.len(),
+            Self::Rack(i) => crate::rack_fx::params(i).len(),
         }
     }
 
@@ -156,6 +159,7 @@ impl FxKind {
             Self::Gate => GATE.get(index).copied(),
             Self::DeEsser => DEESSER.get(index).copied(),
             Self::Denoise => DENOISE.get(index).copied(),
+            Self::Rack(i) => crate::rack_fx::params(i).get(index).copied(),
         }
     }
 }
@@ -286,7 +290,7 @@ pub fn eq_band_name(band: usize) -> &'static str {
 const EQ_FREQS: [f32; EQ_BANDS] = [100.0, 300.0, 1500.0, 5000.0, 8000.0];
 
 /// Ein Regler als Tabelleneintrag.
-const fn knob(name: &'static str, spec: KnobSpec) -> FxParam {
+pub(crate) const fn knob(name: &'static str, spec: KnobSpec) -> FxParam {
     FxParam {
         name,
         control: Control::Knob(spec),
@@ -325,7 +329,7 @@ fn eq_param(index: usize) -> Option<FxParam> {
     })
 }
 
-const fn percent(default: f32, max: f32) -> KnobSpec {
+pub(crate) const fn percent(default: f32, max: f32) -> KnobSpec {
     KnobSpec::new(0.0, max, default, Mapping::Linear, Unit::Percent)
 }
 
@@ -372,7 +376,7 @@ const LIMITER: [FxParam; 2] = [
 ];
 
 /// Ein Schalter als Tabelleneintrag.
-const fn toggle(name: &'static str, default: bool) -> FxParam {
+pub(crate) const fn toggle(name: &'static str, default: bool) -> FxParam {
     FxParam {
         name,
         control: Control::Toggle { default },
@@ -380,7 +384,7 @@ const fn toggle(name: &'static str, default: bool) -> FxParam {
 }
 
 /// Eine Wahl als Tabelleneintrag.
-const fn choice(
+pub(crate) const fn choice(
     name: &'static str,
     labels: &'static [&'static str],
     values: &'static [f32],

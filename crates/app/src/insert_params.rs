@@ -21,6 +21,7 @@
 
 use std::sync::Arc;
 
+use rustdaw_dsp::rack::{self, Param, RackKind};
 use rustdaw_engine::{InsertKind, ParamScale};
 use rustdaw_model::{Curve, ParamDescriptor, ParamId};
 
@@ -97,8 +98,22 @@ pub fn kind_from_name(name: &str) -> Option<InsertKind> {
         "Bitcrusher" => InsertKind::Bitcrusher,
         "Gate" => InsertKind::Gate,
         "DeEss" => InsertKind::DeEsser,
-        _ => return None,
+        _ => InsertKind::Rack(RackKind::from_name(name)?),
     })
+}
+
+/// Bereich und Kennlinie eines Reglers der Studio Effekte.
+fn rack_spec(param: &Param) -> Spec {
+    let map = match param.map {
+        rack::Map::Linear => Map::Linear,
+        rack::Map::Log => Map::Log,
+        rack::Map::Toggle => Map::Steps(2),
+        rack::Map::Choice(labels) => Map::Steps(labels.len() as u32),
+    };
+    Spec {
+        map,
+        ..lin(param.min, param.max)
+    }
 }
 
 /// Bereich und Kennlinie des Parameters `param` der Art, `None` jenseits der Tabelle.
@@ -197,6 +212,7 @@ fn spec(kind: InsertKind, param: u8) -> Option<Spec> {
             fixed(toggle()),
         ],
         InsertKind::Denoise => &[UNIT, UNIT],
+        InsertKind::Rack(kind) => return kind.params().get(i).map(rack_spec),
         // Plugins haben eigene Regler, die nicht über die Engine gehen.
         InsertKind::External(_) => &[],
     };

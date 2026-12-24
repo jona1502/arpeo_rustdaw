@@ -6,6 +6,7 @@
 //! Ein Plugin des Systems wird zu `InsertKind::External` mit der Kennung seiner Instanz, der
 //! Abgleich holt sie aus dem [`crate::plugin_rack`]. Ein unbekannter Name bleibt ein leerer Platz.
 
+use rustdaw_dsp::rack::RackKind;
 use rustdaw_engine::{INSERT_SLOTS, InsertKind};
 use rustdaw_model::{Project, Slot};
 use rustdaw_ui::fx_params::FxKind;
@@ -13,6 +14,8 @@ use rustdaw_ui::fx_params::FxKind;
 use crate::insert_sync::{SlotState, TrackInserts};
 
 /// Die Art der Engine zur Art der Oberfläche, die Parameter folgen derselben Tabelle.
+///
+/// Die Studio Effekte findet der Name, jede Art der Oberfläche hat dort eine (Test unten).
 pub fn insert_kind(kind: FxKind) -> InsertKind {
     match kind {
         FxKind::Eq => InsertKind::Eq,
@@ -28,6 +31,9 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
         FxKind::Gate => InsertKind::Gate,
         FxKind::DeEsser => InsertKind::DeEsser,
         FxKind::Denoise => InsertKind::Denoise,
+        FxKind::Rack(i) => rustdaw_ui::rack_fx::name(i)
+            .and_then(RackKind::from_name)
+            .map_or(InsertKind::Eq, InsertKind::Rack),
     }
 }
 

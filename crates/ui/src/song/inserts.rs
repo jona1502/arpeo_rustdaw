@@ -28,7 +28,7 @@ impl From<&Effect> for Slot {
 
 /// Die eingebauten Effekte in der Reihenfolge der Auswahl. Dahinter kommen die installierten
 /// Plugins, siehe [`crate::song::plugin_choice`].
-pub const EFFECTS: [Effect; 13] = [
+pub const EFFECTS: [Effect; 41] = [
     Effect {
         short: "EQ",
         long: "Equalizer",
@@ -80,6 +80,118 @@ pub const EFFECTS: [Effect; 13] = [
     Effect {
         short: "Denoise",
         long: "Rauschunterdrückung",
+    },
+    Effect {
+        short: "Pre 73",
+        long: "Vorverstärker und EQ, Siebziger",
+    },
+    Effect {
+        short: "Kanal E",
+        long: "Kanalzug mit EQ und Dynamik",
+    },
+    Effect {
+        short: "P1 EQ",
+        long: "Passiver Röhren EQ",
+    },
+    Effect {
+        short: "Dyn EQ",
+        long: "Dynamischer Equalizer",
+    },
+    Effect {
+        short: "Vintage",
+        long: "Kompressor Opto, FET, Bus, Röhre",
+    },
+    Effect {
+        short: "V Comp",
+        long: "Stimm Kompressor, ein Regler",
+    },
+    Effect {
+        short: "Rider",
+        long: "Stimme auf gleichem Pegel",
+    },
+    Effect {
+        short: "Multi 4",
+        long: "Kompressor mit vier Bändern",
+    },
+    Effect {
+        short: "MV Lift",
+        long: "Leises heben, Lautes senken",
+    },
+    Effect {
+        short: "Maxi",
+        long: "Maximizer für den Master",
+    },
+    Effect {
+        short: "Trans",
+        long: "Transienten formen",
+    },
+    Effect {
+        short: "NS Eins",
+        long: "Rauschen senken, ein Regler",
+    },
+    Effect {
+        short: "X Brumm",
+        long: "Netzbrummen entfernen",
+    },
+    Effect {
+        short: "X Klick",
+        long: "Knackser entfernen",
+    },
+    Effect {
+        short: "Tune",
+        long: "Tonhöhen Korrektur",
+    },
+    Effect {
+        short: "Pitch",
+        long: "Tonhöhe und Formanten",
+    },
+    Effect {
+        short: "Doubler",
+        long: "Stimmen verdoppeln",
+    },
+    Effect {
+        short: "Vocoder",
+        long: "Vocoder",
+    },
+    Effect {
+        short: "Band",
+        long: "Bandmaschine",
+    },
+    Effect {
+        short: "Konsole",
+        long: "Mischpult Wärme",
+    },
+    Effect {
+        short: "Amp",
+        long: "Gitarren und Bass Verstärker",
+    },
+    Effect {
+        short: "Exciter",
+        long: "Obertöne für Höhen",
+    },
+    Effect {
+        short: "R Bass",
+        long: "Obertöne für Bass",
+    },
+    Effect {
+        short: "S Breite",
+        long: "Stereo Breite",
+    },
+    Effect {
+        short: "Tremolo",
+        long: "Tremolo und Auto Pan",
+    },
+    Effect {
+        short: "Filter",
+        long: "Auto Filter",
+    },
+    Effect {
+        short: "Bandecho",
+        long: "Echo mit Bandklang",
+    },
+    Effect {
+        short: "Plate",
+        long: "Hallplatte",
     },
 ];
 
