@@ -49,6 +49,8 @@ pub mod imager;
 pub mod level_lift;
 /// Equalizer ohne Phasendrehung.
 pub mod linear_eq;
+/// Lautheitsmesser, laesst das Signal unveraendert.
+pub mod loudness;
 /// Lautheit mit fester Obergrenze.
 pub mod maximizer;
 /// Kompressor mit vier Baendern.
@@ -346,6 +348,7 @@ kinds! {
     Refresher = "Frische" in refresher,
     Breath = "Atem" in breath,
     SoftClip = "Soft Clip" in soft_clip,
+    Loudness = "Loudness" in loudness,
 }
 
 impl RackKind {

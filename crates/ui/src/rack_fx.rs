@@ -25,7 +25,7 @@ pub(crate) fn params(index: u8) -> &'static [FxParam] {
 }
 
 /// Kurzname und Regler je Effekt.
-const RACK: [(&str, &[FxParam]); 35] = [
+const RACK: [(&str, &[FxParam]); 36] = [
     (
         "Pre 73",
         &[
@@ -1225,6 +1225,26 @@ const RACK: [(&str, &[FxParam]); 35] = [
                 "Ausgang",
                 KnobSpec::new(-24.0, 12.0, 0.0, Mapping::Linear, Unit::Db),
             ),
+        ],
+    ),
+    (
+        "Loudness",
+        &[
+            choice(
+                "Vorgabe",
+                &["Streaming", "Streaming laut", "Rundfunk", "Eigene"],
+                &[0.0, 1.0, 2.0, 3.0],
+                0,
+            ),
+            knob(
+                "Lautheit",
+                KnobSpec::new(-36.0, -5.0, -14.0, Mapping::Linear, Unit::Db),
+            ),
+            knob(
+                "Grenze",
+                KnobSpec::new(-9.0, 0.0, -1.0, Mapping::Linear, Unit::Db),
+            ),
+            toggle("Werte behalten", false),
         ],
     ),
 ];
