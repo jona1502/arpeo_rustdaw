@@ -7,8 +7,9 @@
 //! bleibt stehen.
 //!
 //! Hohe Resonanz hebt die Grenzfrequenz stark an. Zum Ausgleich sinkt der Pegel mit steigender
-//! Resonanz, der Bandpass bleibt in der Bandmitte bei 0 dB. Ein Wechsel der Art blendet in 10 ms
-//! zwischen altem und neuem Filter ueber.
+//! Resonanz, der Bandpass bleibt in der Bandmitte bei 0 dB. Der Ausgleich liegt vor dem Filter:
+//! was darin schon schwingt, wird beim Zudrehen der Resonanz nicht nachtraeglich lauter. Ein
+//! Wechsel der Art blendet in 10 ms vom alten Filter auf ein neues, das leer beginnt.
 
 use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
@@ -76,7 +77,7 @@ impl Pair {
             FilterMode::LowPass | FilterMode::HighPass => damping.min(1.0).sqrt().sqrt(),
         };
         let [l, r] = &mut self.filters;
-        [l.process(input[0]) * level, r.process(input[1]) * level]
+        [l.process(input[0] * level), r.process(input[1] * level)]
     }
 
     fn reset(&mut self) {
@@ -192,9 +193,11 @@ impl AutoFilter {
     fn switch_mode(&mut self) {
         let mode = mode_of(self.values[0]);
         if self.fade.is_settled() && mode != self.now.mode {
-            // Der Zustand beider Filter ist gleich, nur der Abgriff wechselt.
-            self.old = self.now.clone();
+            // Der Ausgleich ist je Art verschieden, alte Zustaende passen deshalb nicht.
+            std::mem::swap(&mut self.old, &mut self.now);
+            self.now.reset();
             self.now.set_mode(mode);
+            self.until_update = 0;
             self.fade.set_target(0.0);
             self.fade.snap();
             self.fade.set_target(1.0);
@@ -405,5 +408,41 @@ mod tests {
             fx.set_param(2, 0.5);
         });
         assert!(max_step(&out) < 0.04, "{}", max_step(&out));
+    }
+
+    #[test]
+    fn turning_knobs_at_high_resonance_does_not_burst() {
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        for freq in [60.0, 1_000.0] {
+            for kind in [0.0, 1.0, 2.0] {
+                for (knob, from, to) in [
+                    (2, 1.0, 0.0),
+                    (2, 0.0, 1.0),
+                    (0, kind, (kind + 1.0) % 3.0),
+                    (0, kind, (kind + 2.0) % 3.0),
+                    (1, freq, freq * 4.0),
+                    (1, freq * 4.0, freq),
+                ] {
+                    let mut fx = build(still(kind, freq, 1.0));
+                    fx.set_param(knob, from);
+                    let input: Vec<f32> = sine(freq, 48_000).iter().map(|v| v * 0.3).collect();
+                    let out = run_with_change(&mut fx, &input, 24_000, |fx| fx.set_param(knob, to));
+                    // Lauter als vorher, nachher oder der Eingang darf es dazwischen nicht werden.
+                    let steady = peak(&out[14_400..24_000])
+                        .max(peak(&out[38_400..]))
+                        .max(0.3);
+                    let during = peak(&out[24_000..38_400]);
+                    assert!(
+                        during < 1.15 * steady,
+                        "{freq} Hz, Art {kind}, Regler {knob} {from} auf {to}: {during} statt {steady}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(AutoFilter::new(SR)));
     }
 }

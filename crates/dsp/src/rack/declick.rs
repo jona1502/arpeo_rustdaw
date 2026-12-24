@@ -17,7 +17,8 @@
 //! Knackser aus und verschwinden. Bei einem Ton aus schmalen Impulsen trifft das die ersten zwei.
 //!
 //! Latenz: groesste Laenge der Luecke plus Signal dahinter, etwa 13,5 ms, unabhaengig von den
-//! Reglern. Die Reparatur einer Stelle rechnet auf einmal, sonst laeuft nur die Erkennung.
+//! Reglern. Die Reparatur einer Stelle rechnet auf einmal, sonst laeuft nur die Erkennung. Bei
+//! 5 ms Luecke auf beiden Kanaelen kostet das gemessen rund 0,08 ms (48 kHz) und 0,2 ms (192 kHz).
 
 use super::{Param, RackEffect, Unit};
 use crate::effect::{Effect, prefaulted_line};
@@ -38,9 +39,14 @@ const GLIDE_SECS: f32 = 0.02;
 const INPUT_LIMIT: f32 = 1_000.0;
 /// Ordnung des Vorhersagemodells.
 const ORDER: usize = 32;
-/// Signal vor und hinter der Luecke, aus dem das Modell entsteht: Zeit und groesste Anzahl.
-const LEFT: (f32, usize) = (12.0, 768);
-const RIGHT: (f32, usize) = (8.0, 512);
+/// Signal vor und hinter der Luecke, aus dem das Modell entsteht, in ms.
+const LEFT_MS: f32 = 12.0;
+const RIGHT_MS: f32 = 8.0;
+/// Das Modell rechnet mit hoechstens so vielen Samples je Sekunde, siehe [`stride`].
+const MODEL_RATE: f32 = 50_000.0;
+/// Sinkt der Rest der Vorhersage unter diesen Anteil, ist das Signal erklaert. Weitere Stufen
+/// wuerden nur Rundungsfehler verstaerken.
+const EXPLAINED: f64 = 1e-12;
 /// So weit darf der Anfang vor der ersten auffaelligen Stelle liegen, in ms.
 const ATTACK_MS: f32 = 0.2;
 /// So lange muss es nach dem Ende ruhig sein, in ms.
@@ -60,8 +66,17 @@ fn count(ms: f32, sr: f32) -> usize {
     ((ms * 0.001 * sr).round() as usize).max(1)
 }
 
-fn context((ms, most): (f32, usize), sr: f32) -> usize {
-    count(ms, sr).clamp(ORDER * 4, most.max(ORDER * 4))
+/// Abstand der Samples, aus denen das Modell vorhersagt. Bei hohen Abtastraten liegen die Toene
+/// sonst so dicht am unteren Rand, dass die Ordnung nicht reicht. Mit Abstand sieht das Modell
+/// dieselbe Zeit wie bei 48 kHz und kostet gleich viel.
+fn stride(sr: f32) -> usize {
+    ((sr / MODEL_RATE).ceil() as usize).max(1)
+}
+
+/// Laenge von `ms` in ganzen Schritten des Modells, mindestens vier Ordnungen.
+fn context(ms: f32, sr: f32) -> usize {
+    let step = stride(sr);
+    (count(ms, sr) / step).max(ORDER * 4) * step
 }
 
 /// Ring mit Zweierpotenz, gelesen und geschrieben ueber die laufende Nummer eines Samples.
@@ -121,25 +136,40 @@ impl Channel {
     }
 }
 
+/// Gewicht mit der Form einer Parabel. Ohne das schaetzt das Verfahren von Burg die Tonhoehe aus
+/// wenigen Schwingungen leicht falsch, und lange Fortsetzungen laufen auseinander.
+fn taper(len: usize) -> Vec<f64> {
+    let half = (len as f64 + 1.0) / 2.0;
+    (0..len)
+        .map(|i| 1.0 - ((i as f64 + 1.0 - half) / half).powi(2))
+        .collect()
+}
+
 /// Arbeitsspeicher der Reparatur, einmal fuer beide Kanaele.
 struct Work {
+    /// Abstand der Samples im Modell.
+    step: usize,
     /// Signal links und rechts der Luecke, dazu die Fehler der Vorhersage.
     left: Vec<f64>,
     right: Vec<f64>,
     errors: [Vec<f64>; 4],
+    /// Gewicht der Fehler je Seite, siehe [`taper`].
+    weights: [Vec<f64>; 2],
     /// Signal bis zur Luecke und die Fortsetzung dahinter, je Richtung.
     from_left: Vec<f64>,
     from_right: Vec<f64>,
 }
 
 impl Work {
-    fn new(left: usize, right: usize, gap: usize) -> Self {
+    fn new(left: usize, right: usize, gap: usize, step: usize) -> Self {
         Self {
+            step,
             left: prefaulted_line(left),
             right: prefaulted_line(right),
-            errors: [left, left, right, right].map(prefaulted_line),
-            from_left: prefaulted_line(ORDER + gap),
-            from_right: prefaulted_line(ORDER + gap),
+            errors: [left, left, right, right].map(|n| prefaulted_line(n / step)),
+            weights: [taper(left / step), taper(right / step)],
+            from_left: prefaulted_line(ORDER * step + gap),
+            from_right: prefaulted_line(ORDER * step + gap),
         }
     }
 
@@ -153,19 +183,27 @@ impl Work {
             (&mut *f2, &self.right),
             (&mut *b2, &self.right),
         ] {
-            copy.copy_from_slice(from);
+            for (v, x) in copy.iter_mut().zip(from.iter().step_by(self.step)) {
+                *v = *x;
+            }
         }
         let mut a = [0.0; ORDER];
+        let mut first = None;
         for m in 0..ORDER {
             // Vorwaertsfehler ab m + 1 gegen Rueckwaertsfehler, der ein Sample frueher endet.
             let mut pairs = [(&mut *f1, &mut *b1), (&mut *f2, &mut *b2)];
             let (mut top, mut energy) = (0.0, 1e-18);
-            for (f, b) in &pairs {
+            for ((f, b), weight) in pairs.iter().zip(&self.weights) {
                 let f = f.get(m + 1..).unwrap_or(&[]);
-                for (x, y) in f.iter().zip(b.iter()) {
-                    top += x * y;
-                    energy += x * x + y * y;
+                // Das Gewicht wandert mit der Mitte des uebrigen Stuecks.
+                let weight = weight.get(m.div_ceil(2)..).unwrap_or(&[]);
+                for ((x, y), w) in f.iter().zip(b.iter()).zip(weight) {
+                    top += w * x * y;
+                    energy += w * (x * x + y * y);
                 }
+            }
+            if energy < *first.get_or_insert(energy) * EXPLAINED {
+                break;
             }
             let k = (2.0 * top / energy).clamp(-1.0, 1.0);
             for (f, b) in &mut pairs {
@@ -185,11 +223,19 @@ impl Work {
         a
     }
 
-    /// Schreibt `line` ab [`ORDER`] um `gap` Werte fort.
-    fn extend(line: &mut [f64], a: &[f64; ORDER], gap: usize, limit: f64) {
-        for i in ORDER..(ORDER + gap).min(line.len()) {
+    /// Schreibt `line` nach den bekannten Werten um `gap` Werte fort, `step` ist der Abstand.
+    fn extend(line: &mut [f64], a: &[f64; ORDER], gap: usize, step: usize, limit: f64) {
+        let known = ORDER * step;
+        for i in known..(known + gap).min(line.len()) {
             let (past, next) = line.split_at_mut(i);
-            let sum: f64 = past.iter().rev().zip(a).map(|(x, a)| x * a).sum();
+            let sum: f64 = past
+                .iter()
+                .rev()
+                .skip(step - 1)
+                .step_by(step)
+                .zip(a)
+                .map(|(x, a)| x * a)
+                .sum();
             if let Some(v) = next.first_mut() {
                 *v = sum.clamp(-limit, limit);
             }
@@ -210,22 +256,23 @@ impl Work {
             limit = limit.max(v.abs());
         }
         let a = self.model();
-        let tail = self.left.iter().rev().take(ORDER).rev();
+        let known = ORDER * self.step;
+        let tail = self.left.iter().rev().take(known).rev();
         self.from_left
             .iter_mut()
             .zip(tail)
             .for_each(|(v, x)| *v = *x);
         // Rueckwaerts gelesen, dieselben Koeffizienten gelten in beide Richtungen.
-        let head = self.right.iter().take(ORDER).rev();
+        let head = self.right.iter().take(known).rev();
         self.from_right
             .iter_mut()
             .zip(head)
             .for_each(|(v, x)| *v = *x);
-        Self::extend(&mut self.from_left, &a, gap, limit);
-        Self::extend(&mut self.from_right, &a, gap, limit);
+        Self::extend(&mut self.from_left, &a, gap, self.step, limit);
+        Self::extend(&mut self.from_right, &a, gap, self.step, limit);
 
-        let ahead = self.from_left.get(ORDER..ORDER + gap).unwrap_or(&[]);
-        let back = self.from_right.get(ORDER..ORDER + gap).unwrap_or(&[]);
+        let ahead = self.from_left.get(known..known + gap).unwrap_or(&[]);
+        let back = self.from_right.get(known..known + gap).unwrap_or(&[]);
         let blend = |(i, (x, y)): (usize, (&f64, &f64))| {
             let w = 0.5 + 0.5 * (PI * (i as f64 + 1.0) / (gap as f64 + 1.0)).cos();
             (x * w + y * (1.0 - w), x - y)
@@ -269,7 +316,7 @@ impl Sizes {
             calm,
             after,
             tone: count(TONE_MS, sr),
-            ahead: longest + (calm + 2).max(MARGIN + context(RIGHT, sr)).max(after) + 4,
+            ahead: longest + (calm + 2).max(MARGIN + context(RIGHT_MS, sr)).max(after) + 4,
         }
     }
 
@@ -305,7 +352,7 @@ impl Declick {
             48_000.0
         };
         let sizes = Sizes::new(sr);
-        let (left, right) = (context(LEFT, sr), context(RIGHT, sr));
+        let (left, right) = (context(LEFT_MS, sr), context(RIGHT_MS, sr));
         let len = sizes.latency() + left + 8;
         let gap = count(MAX_LENGTH_MS, sr) + sizes.attack + 2 * MARGIN + 2;
         let mut fx = Self {
@@ -326,7 +373,7 @@ impl Declick {
                 skip: 0,
                 recent: [(0, 0.0); 2],
             }),
-            work: Work::new(left, right, gap),
+            work: Work::new(left, right, gap, stride(sr)),
             mix: Ramp::new(1.0, ramp_len(GLIDE_SECS, sr)),
         };
         fx.apply();
@@ -345,7 +392,7 @@ impl Declick {
 
     /// Prueft die Stelle `at` eines Kanals und repariert sie, wenn sie ein Knackser ist.
     fn inspect(ch: &mut Channel, work: &mut Work, sizes: &Sizes, at: usize, limits: Limits) {
-        ch.rejected *= limits.forget;
+        ch.rejected = flush_denormal(ch.rejected * limits.forget);
         if ch.skip > 0 {
             ch.skip -= 1;
             return;
@@ -686,5 +733,55 @@ mod tests {
             .collect();
         let out = run(DEFAULT, &x);
         assert!(out[1_500..] == x[1_500..]);
+    }
+
+    #[test]
+    fn long_clicks_vanish_at_every_sample_rate() {
+        let shape = noise(20_000, 8);
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let tone = |f: f32, i: usize| (std::f32::consts::TAU * f * i as f32 / sr).sin();
+            let clean: Vec<f32> = (0..(sr * 0.8) as usize)
+                .map(|i| 0.2 * tone(220.0, i) + 0.1 * tone(1_330.0, i) + 0.03 * tone(5_000.0, i))
+                .collect();
+            for ms in [0.3, 4.0] {
+                let mut x = clean.clone();
+                let length = (ms * 0.001 * sr) as usize;
+                let at: Vec<usize> = (0..10)
+                    .map(|n| (sr * (0.05 + 0.07 * n as f32)) as usize + n * n * 13)
+                    .collect();
+                for (n, at) in at.iter().enumerate() {
+                    for i in 0..length {
+                        x[at + i] += 0.6 * shape[n * 800 + i];
+                    }
+                }
+                let mut fx = Declick::new(sr);
+                fx.set_param(1, 5.0);
+                let latency = fx.latency_samples();
+                x.resize(clean.len() + latency, 0.0);
+                let mut r = vec![0.0; x.len()];
+                fx.process(&mut x, &mut r);
+                let left = at
+                    .iter()
+                    .filter(|at| {
+                        (0..length).any(|i| (x[latency + *at + i] - clean[*at + i]).abs() > 0.1)
+                    })
+                    .count();
+                assert!(left <= 1, "{sr} Hz, {ms} ms: {left} von 10 bleiben");
+            }
+        }
+    }
+
+    #[test]
+    fn the_memory_of_a_rejected_spot_never_becomes_denormal() {
+        let mut fx = Declick::new(SR);
+        fx.channels[0].rejected = 2e-30;
+        let (mut l, mut r) = ([0.0; 4_800], [0.0; 4_800]);
+        fx.process(&mut l, &mut r);
+        assert_eq!(fx.channels[0].rejected, 0.0);
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(Declick::new(SR)));
     }
 }

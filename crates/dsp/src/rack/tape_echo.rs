@@ -7,7 +7,9 @@
 //!
 //! Das gelesene Echo geht durch Hochpass und Tiefpass, wird mit dem Feedback gewichtet und mit
 //! dem Eingang wieder geschrieben. Jede Wiederholung wird so duenner und dumpfer. Beim Schreiben
-//! wirkt eine Kennlinie, die leise Signale unveraendert laesst und bei 1 begrenzt. Ab etwa
+//! wirkt eine Kennlinie, die leise Signale unveraendert laesst. Mit der Saettigung biegt sie
+//! frueher ab (0 Prozent: ab 0,7, Vorgabe: ab 0,42, 100 Prozent: sofort) und begrenzt tiefer (1,
+//! 0,85 und 0,33). Einen Sinus mit Spitze 0,9 macht die Vorgabe rund 1 dB leiser. Ab etwa
 //! 100 Prozent Feedback schwingt der Weg von selbst, die Kennlinie haelt den Pegel dabei fest (Spitzen unter 2).
 //! Die Kennlinie laeuft ohne doppelte Rate, ihre Spiegelungen daempft der Tiefpass im Rueckweg.
 //!
@@ -38,10 +40,13 @@ pub const PARAMS: [Param; 8] = [
 ];
 
 const GLIDE_SECS: f32 = 0.02;
+/// Dauer einer Fahrt der Filter in Sekunden und Abstand ihrer Schritte in Samples.
+const SWEEP_SECS: f32 = 0.1;
+const SWEEP_EVERY: u32 = 8;
 /// Zeitkonstante, mit der die Lesestelle einer neuen Zeit folgt, und ihr groesstes Tempo in
 /// Samples je Sample (0,5 ist eine Quinte nach oben oder eine Oktave nach unten).
 const SLEW_SECS: f32 = 0.12;
-const MAX_SLEW: f32 = 0.5;
+const MAX_SLEW: f64 = 0.5;
 /// Gleichlauf: Frequenz in Hz und groesster Weg in Sekunden.
 const WOW: (f32, f32) = (0.7, 0.001_6);
 const FLUTTER: (f32, f32) = (6.1, 0.000_08);
@@ -50,7 +55,57 @@ const SPARE_MS: f32 = 4.0;
 const BUTTER2_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const INPUT_LIMIT: f32 = 1_000.0;
 
-/// Kennlinie des Bandes: Steigung 1 bei 0, linear bis `knee`, Grenze bei 1 durch `drive`.
+/// Grenzfrequenz, die in Oktaven gleitet.
+///
+/// [`Biquad`] blendet bei neuen Werten in 5 ms die Koeffizienten ueber. Bei grossen Spruengen
+/// eines Hochpasses liegen dazwischen Filter mit starker Ueberhoehung. Hier wandert stattdessen
+/// die Frequenz, jeder Zwischenstand ist ein normales Filter.
+pub(super) struct Sweep {
+    pitch: Ramp,
+    until_update: u32,
+}
+
+impl Sweep {
+    pub(super) fn new(hz: f32, sr: f32) -> Self {
+        Self {
+            pitch: Ramp::new(hz.log2(), ramp_len(SWEEP_SECS, sr)),
+            until_update: 0,
+        }
+    }
+
+    pub(super) fn set(&mut self, hz: f32) {
+        self.pitch.set_target(hz.log2());
+    }
+
+    /// Springt auf das Ziel und liefert es.
+    pub(super) fn snap(&mut self) -> f32 {
+        self.pitch.snap();
+        self.until_update = 0;
+        self.pitch.get().exp2()
+    }
+
+    /// Ein Sample weiter. Liefert alle [`SWEEP_EVERY`] Samples eine neue Frequenz, solange sie sich
+    /// bewegt, zuletzt genau das Ziel.
+    pub(super) fn tick(&mut self) -> Option<f32> {
+        if self.pitch.is_settled() && self.until_update == 0 {
+            return None;
+        }
+        self.pitch.tick();
+        if self.until_update == 0 {
+            self.until_update = SWEEP_EVERY;
+        }
+        self.until_update -= 1;
+        (self.until_update == 0).then(|| self.pitch.get().exp2())
+    }
+}
+
+/// Stellt Filter ohne eigene Ueberblendung auf `hz`.
+pub(super) fn tune_now(filter: &mut Biquad, hz: f32, q: f32) {
+    filter.set_params(hz, q, 0.0);
+    filter.snap();
+}
+
+/// Kennlinie des Bandes: Steigung 1, linear bis `knee / drive`, Grenze bei `1 / drive`.
 fn tape(x: f32, drive: f32, knee: f32) -> f32 {
     let v = x * drive;
     let a = v.abs();
@@ -63,10 +118,10 @@ fn tape(x: f32, drive: f32, knee: f32) -> f32 {
 }
 
 /// Liest `delay` Samples vor `write` mit kubischer Interpolation (Hermite).
-fn read(line: &[f32], write: usize, delay: f32) -> f32 {
+fn read(line: &[f32], write: usize, delay: f64) -> f32 {
     let len = line.len();
     let whole = delay as usize;
-    let t = delay - whole as f32;
+    let t = (delay - whole as f64) as f32;
     // `delay` liegt zwischen 2 und len - 3, die Differenz bleibt positiv.
     let at = |back: usize| {
         let i = (write + len).saturating_sub(back);
@@ -93,10 +148,11 @@ pub struct TapeEcho {
     primed: bool,
     lines: [Vec<f32>; 2],
     write: usize,
-    /// Lesestelle und ihr Ziel in Samples.
-    delay: f32,
-    target: f32,
-    slew: f32,
+    /// Lesestelle und ihr Ziel in Samples. Doppelt genau, sonst gehen die kleinen Schritte kurz
+    /// vor dem Ziel in der Rundung verloren und die Lesestelle bleibt daneben stehen.
+    delay: f64,
+    target: f64,
+    slew: f64,
     phases: [f32; 2],
     feedback: Ramp,
     wow: Ramp,
@@ -105,6 +161,8 @@ pub struct TapeEcho {
     cross: Ramp,
     dry: Ramp,
     wet: Ramp,
+    high: Sweep,
+    low: Sweep,
     high_pass: [Biquad; 2],
     low_pass: [Biquad; 2],
 }
@@ -139,6 +197,8 @@ impl TapeEcho {
             cross: Ramp::new(0.0, 1),
             dry: Ramp::new(1.0, 1),
             wet: Ramp::new(0.0, 1),
+            high: Sweep::new(values[2], sr),
+            low: Sweep::new(values[3], sr),
             high_pass: filter(FilterKind::HighPass, values[2]),
             low_pass: filter(FilterKind::LowPass, values[3]),
         };
@@ -148,20 +208,16 @@ impl TapeEcho {
 
     fn apply(&mut self) {
         let [time, feedback, high, low, wow, saturation, ping_pong, mix] = self.values;
-        self.target = time * 0.001 * self.sample_rate;
+        self.target = f64::from(time) * 0.001 * f64::from(self.sample_rate);
         self.feedback.set_target(feedback);
         self.wow.set_target(wow);
-        self.drive.set_target(1.0 + 2.0 * saturation);
+        self.drive.set_target(1.0 + 2.0 * saturation * saturation);
         self.knee.set_target(0.7 * (1.0 - saturation));
         self.cross.set_target(ping_pong);
         self.dry.set_target((2.0 - 2.0 * mix).min(1.0));
         self.wet.set_target((2.0 * mix).min(1.0));
-        for f in &mut self.high_pass {
-            f.set_params(high, BUTTER2_Q, 0.0);
-        }
-        for f in &mut self.low_pass {
-            f.set_params(low, BUTTER2_Q, 0.0);
-        }
+        self.high.set(high);
+        self.low.set(low);
         if !self.primed {
             self.snap();
         }
@@ -182,12 +238,20 @@ impl TapeEcho {
     fn snap(&mut self) {
         self.delay = self.target;
         self.ramps().into_iter().for_each(Ramp::snap);
-        self.high_pass.iter_mut().for_each(Biquad::snap);
-        self.low_pass.iter_mut().for_each(Biquad::snap);
+        let (high, low) = (self.high.snap(), self.low.snap());
+        self.tune(Some(high), Some(low));
+    }
+
+    fn tune(&mut self, high: Option<f32>, low: Option<f32>) {
+        for (filters, hz) in [(&mut self.high_pass, high), (&mut self.low_pass, low)] {
+            if let Some(hz) = hz {
+                filters.iter_mut().for_each(|f| tune_now(f, hz, BUTTER2_Q));
+            }
+        }
     }
 
     /// Lesestelle des naechsten Samples mit Gleichlauf.
-    fn next_delay(&mut self) -> f32 {
+    fn next_delay(&mut self) -> f64 {
         let step = (self.target - self.delay) * self.slew;
         self.delay += step.clamp(-MAX_SLEW, MAX_SLEW);
         if (self.target - self.delay).abs() < 0.01 {
@@ -201,10 +265,10 @@ impl TapeEcho {
                 if *phase >= 1.0 {
                     *phase -= 1.0;
                 }
-                delay += (*phase * TAU).sin() * way * amount;
+                delay += f64::from((*phase * TAU).sin() * way * amount);
             }
         }
-        let max = self.lines[0].len().saturating_sub(4) as f32;
+        let max = self.lines[0].len().saturating_sub(4) as f64;
         delay.clamp(2.0, max)
     }
 }
@@ -227,10 +291,12 @@ impl Effect for TapeEcho {
         }
         let sr = sr.min(self.max_sample_rate);
         self.sample_rate = sr;
-        self.slew = coef(SLEW_SECS, sr);
+        self.slew = f64::from(coef(SLEW_SECS, sr));
         for r in self.ramps() {
             *r = Ramp::new(r.target(), ramp_len(GLIDE_SECS, sr));
         }
+        self.high = Sweep::new(self.values[2], sr);
+        self.low = Sweep::new(self.values[3], sr);
         for f in self.high_pass.iter_mut().chain(&mut self.low_pass) {
             f.set_sample_rate(sr);
         }
@@ -245,6 +311,8 @@ impl Effect for TapeEcho {
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT));
             let delay = self.next_delay();
+            let (high, low) = (self.high.tick(), self.low.tick());
+            self.tune(high, low);
             let mut echo = [0.0; 2];
             for ((e, line), (hp, lp)) in echo
                 .iter_mut()
@@ -299,7 +367,7 @@ impl RackEffect for TapeEcho {
 
     /// Die laengere von alter und neuer Zeit, solange die Lesestelle noch gleitet.
     fn silent_gap_ms(&self) -> f32 {
-        self.delay.max(self.target) * 1_000.0 / self.sample_rate + SPARE_MS
+        self.delay.max(self.target) as f32 * 1_000.0 / self.sample_rate + SPARE_MS
     }
 }
 
@@ -469,5 +537,82 @@ mod tests {
             fx.set_param(7, 0.5);
         });
         assert!(max_step(&out) < 0.03, "{}", max_step(&out));
+    }
+
+    #[test]
+    fn the_curve_keeps_quiet_echoes_and_costs_loud_ones_little_by_default() {
+        let loss = |saturation: f32, amp: f32| {
+            let mut values = plain(20.0, 0.0);
+            values[5] = saturation;
+            let x: Vec<f32> = sine(500.0, 9_600).iter().map(|v| v * amp).collect();
+            to_db(rms(&run(values, &x, &x).0[4_800..]) / rms(&x[4_800..]))
+        };
+        for saturation in [0.0, 0.3] {
+            assert!(
+                loss(saturation, 0.4).abs() < 0.01,
+                "{}",
+                loss(saturation, 0.4)
+            );
+        }
+        assert!(loss(0.3, 0.9) > -1.2, "{}", loss(0.3, 0.9));
+        // Voll aufgedreht liegt die Grenze bei einem Drittel.
+        assert!((tape(100.0, 3.0, 0.0) - 1.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_new_time_is_reached_exactly_at_every_sample_rate() {
+        for sr in [48_000.0, 192_000.0] {
+            for (from, to) in [(300.0, 500.0), (500.0, 300.0)] {
+                let mut fx = TapeEcho::new(sr);
+                for (i, v) in plain(from, 0.0).into_iter().enumerate() {
+                    fx.set_param(i, v);
+                }
+                let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+                fx.process(&mut l, &mut r);
+                fx.set_param(0, to);
+                let (mut l, mut r) = (
+                    vec![0.0; (sr * 2.0) as usize],
+                    vec![0.0; (sr * 2.0) as usize],
+                );
+                fx.process(&mut l, &mut r);
+                let off = (fx.delay - fx.target).abs();
+                assert!(
+                    off == 0.0,
+                    "{sr} Hz, {from} auf {to} ms: {off} Samples daneben"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moving_the_filters_does_not_burst() {
+        for freq in [50.0, 100.0, 440.0, 1_000.0] {
+            for (knob, from, to) in [
+                (2, 2_000.0, 20.0),
+                (2, 20.0, 2_000.0),
+                (3, 500.0, 18_000.0),
+                (3, 18_000.0, 500.0),
+            ] {
+                let mut fx = build(plain(20.0, 0.0));
+                fx.set_param(knob, from);
+                let input: Vec<f32> = sine(freq, 24_000).iter().map(|v| v * 0.3).collect();
+                let out = run_with_change(&mut fx, &input, 9_600, |fx| fx.set_param(knob, to));
+                let peak = out[9_600..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(
+                    peak < 0.36,
+                    "{freq} Hz, Regler {knob} {from} auf {to}: {peak}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        // Kurze Zeit, damit beim Drehen schon Echos klingen.
+        crate::rack::imager::turn_every_knob(|| {
+            let mut fx = TapeEcho::new(SR);
+            fx.set_param(0, 20.0);
+            Box::new(fx)
+        });
     }
 }

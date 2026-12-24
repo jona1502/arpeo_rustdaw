@@ -17,6 +17,7 @@
 //! Der urspruengliche Bass wird zwischen dem Eingang und einem Hochpass zweiter Ordnung
 //! ueberblendet, damit er auf kleinen Lautsprechern keinen Platz kostet.
 
+use super::tape_echo::{Sweep, tune_now};
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
@@ -53,7 +54,7 @@ fn butter4(sr: f32, kind: FilterKind, freq: f32) -> Butter4 {
 
 fn tune(filter: &mut Butter4, freq: f32) {
     for (f, q) in filter.iter_mut().zip(BUTTER4_Q) {
-        f.set_params(freq, q, 0.0);
+        tune_now(f, freq, q);
     }
 }
 
@@ -110,6 +111,7 @@ pub struct BassEnhancer {
     values: [f32; PARAMS.len()],
     primed: bool,
     release: f32,
+    freq: Sweep,
     amount: Ramp,
     original: Ramp,
     sub: Ramp,
@@ -132,6 +134,7 @@ impl BassEnhancer {
             values,
             primed: false,
             release: (-1.0 / (ENVELOPE_SECS * sample_rate.max(1_000.0))).exp(),
+            freq: Sweep::new(freq, sample_rate),
             amount: ramp,
             original: ramp,
             sub: ramp,
@@ -151,15 +154,19 @@ impl BassEnhancer {
         self.original.set_target(original);
         self.sub.set_target(sub);
         self.output.set_target(10.0f32.powf(output / 20.0));
-        for ch in &mut self.channels {
-            tune(&mut ch.band, freq);
-            tune(&mut ch.clean, freq);
-            ch.cut.set_params(freq, BUTTER2_Q, 0.0);
-        }
-        tune(&mut self.sub_low, freq * SUB_CUTOFF);
+        self.freq.set(freq);
         if !self.primed {
             self.snap();
         }
+    }
+
+    fn tune(&mut self, freq: f32) {
+        for ch in &mut self.channels {
+            tune(&mut ch.band, freq);
+            tune(&mut ch.clean, freq);
+            tune_now(&mut ch.cut, freq, BUTTER2_Q);
+        }
+        tune(&mut self.sub_low, freq * SUB_CUTOFF);
     }
 
     fn filters(&mut self) -> impl Iterator<Item = &mut Biquad> {
@@ -178,7 +185,8 @@ impl BassEnhancer {
         ] {
             r.snap();
         }
-        self.filters().for_each(Biquad::snap);
+        let freq = self.freq.snap();
+        self.tune(freq);
     }
 }
 
@@ -206,6 +214,9 @@ impl Effect for BassEnhancer {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            if let Some(freq) = self.freq.tick() {
+                self.tune(freq);
+            }
             let amount = self.amount.tick();
             let original = self.original.tick();
             let sub = self.sub.tick();
@@ -355,5 +366,28 @@ mod tests {
             fx.set_param(3, 1.0);
         });
         assert!(max_step(&out) < 0.05, "{}", max_step(&out));
+    }
+
+    #[test]
+    fn moving_the_frequency_does_not_click() {
+        let input: Vec<f32> = sine(50.0, 36_000).iter().map(|v| v * 0.3).collect();
+        for (from, to) in [(40.0, 250.0), (250.0, 40.0)] {
+            let fixed = |freq| {
+                let values = [freq, 0.4, 1.0, 0.0, 0.0];
+                max_step(&run_with_change(&mut build(values), &input, 0, |_| {})[12_000..])
+            };
+            let mut fx = build([from, 0.4, 1.0, 0.0, 0.0]);
+            let out = run_with_change(&mut fx, &input, 24_000, |fx| fx.set_param(0, to));
+            let (step, steady) = (max_step(&out[24_000..]), fixed(from).max(fixed(to)));
+            assert!(
+                step < 1.5 * steady,
+                "{from} auf {to}: {step} statt {steady}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(BassEnhancer::new(SR)));
     }
 }

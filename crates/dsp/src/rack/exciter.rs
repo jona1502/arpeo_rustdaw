@@ -10,8 +10,10 @@
 //! Spiegelungen: Ein Polynom dritten Grades macht aus f hoechstens 3 f. Unter 88,2 kHz
 //! laeuft die Kennlinie mit doppelter Rate zwischen einem Tiefpass 8. Ordnung (Mitten: 4.) und
 //! einem 12. Ordnung.
-//! Bei 48 kHz werden Obertoene erst ab 24 kHz gespiegelt, die Tests messen die Spiegelungen
-//! mehr als 50 dB unter dem Ton, der sie ausloest. Ab 88,2 kHz ist Platz genug ohne.
+//! Der Tiefpass davor liegt bei 13 kHz: Obertoene hoeherer Toene waeren ohnehin nicht zu hoeren,
+//! ihre Spiegelbilder schon. Die Tests messen mit Toenen bis 20 kHz bei 44,1 und 48 kHz jede
+//! Spiegelung bis 18 kHz mehr als 50 dB unter dem Ton, der sie ausloest. Knapp unter der halben
+//! Abtastrate bleiben Reste. Ab 88,2 kHz ist Platz genug ohne.
 
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind};
@@ -40,12 +42,15 @@ const BUTTER4_Q: [f32; 2] = [0.541_2, 1.306_6];
 const BUTTER2_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Grenzfrequenz der Filter fuer die doppelte Rate, relativ zur einfachen.
 const OS_CUTOFF: f32 = 0.41;
+/// Grenzfrequenz des Tiefpasses vor der Kennlinie in Hz.
+const SHAPE_HZ: f32 = 13_000.0;
 /// Ab dieser Abtastrate laeuft die Kennlinie ohne doppelte Rate.
 const FAST_SR: f32 = 88_000.0;
 const INPUT_LIMIT: f32 = 1_000.0;
-/// Rueckstellzeit der Spitzen Huellkurve und Zeit ihrer Glaettung in Sekunden.
+/// Rueckstellzeit der Spitzen Huellkurve und Zeit ihrer Glaettung in Sekunden. Kuerzer geglaettet
+/// hoert man bei Toenen um 12 kHz, wie ungleich die Samples ihre Spitzen treffen.
 const RELEASE_SECS: f32 = 0.04;
-const SMOOTH_SECS: f32 = 0.001;
+const SMOOTH_SECS: f32 = 0.002;
 /// Luft zwischen Huellkurve und Spitze, damit die Teilung im Dauerton glatt bleibt.
 const HEADROOM: f32 = 1.05;
 /// Anteil der Obertoene bei voller Menge.
@@ -63,7 +68,7 @@ impl Shaper {
         Self {
             up: qs
                 .iter()
-                .map(|q| Biquad::new(sr * 2.0, FilterKind::LowPass, sr * OS_CUTOFF, *q, 0.0))
+                .map(|q| Biquad::new(sr * 2.0, FilterKind::LowPass, SHAPE_HZ, *q, 0.0))
                 .collect(),
             peak: 0.0,
             smooth: 0.0,
@@ -150,17 +155,18 @@ impl Channel {
         let mid = self.mid.iter_mut().fold(x, |v, b| b.process_sample(v));
         let mut made = [0.0; 2];
         for ((shaper, band), amount) in self.shapers.iter_mut().zip([high, mid]).zip(f.amounts) {
-            shaper.follow(band, f.release, f.smooth);
             if amount == 0.0 {
                 // Aus: das Filter beginnt beim Einschalten bei 0, die Menge ebenfalls.
-                shaper.up.iter_mut().for_each(Biquad::reset);
+                shaper.reset();
             } else if f.oversample {
                 // Nullen einfuegen (Faktor 2 gleicht den Pegel aus), filtern, formen.
                 for (input, sum) in [2.0 * band, 0.0].into_iter().zip(&mut made) {
                     let v = shaper.up.iter_mut().fold(input, |v, b| b.process_sample(v));
+                    shaper.follow(v, f.release, f.smooth);
                     *sum += amount * shaper.shape(v, f.color);
                 }
             } else {
+                shaper.follow(band, f.release, f.smooth);
                 made[0] += amount * shaper.shape(band, f.color);
             }
         }
@@ -417,5 +423,52 @@ mod tests {
             },
         );
         assert!(max_step(&out) < 0.04, "{}", max_step(&out));
+    }
+
+    #[test]
+    fn very_high_tones_do_not_fold_back_either() {
+        // Bis 18 kHz, darueber hoert kaum jemand die Reste knapp unter der halben Abtastrate.
+        for sr in [44_100.0, 48_000.0] {
+            for (freq, color) in [
+                (12_100.0, 0.0),
+                (15_000.0, 1.0),
+                (17_000.0, 0.0),
+                (18_000.0, 0.4),
+                (19_000.0, 1.0),
+                (20_000.0, 0.0),
+                (20_000.0, 1.0),
+            ] {
+                let mut fx = Exciter::new(sr);
+                for (i, v) in [1_500.0, 1.0, 1.0, color].into_iter().enumerate() {
+                    fx.set_param(i, v);
+                }
+                let turn = std::f64::consts::TAU / f64::from(sr);
+                let len = sr as usize / 2;
+                let mut l: Vec<f32> = (0..len)
+                    .map(|i| (turn * freq * i as f64).sin() as f32)
+                    .collect();
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                // 0,2 s enthalten jedes Vielfache von 100 Hz ganz.
+                let part = &l[len - sr as usize / 5..];
+                for bin in 1..=180 {
+                    let f = f64::from(bin) * 100.0;
+                    if (f - freq).abs() < 1.0 {
+                        continue;
+                    }
+                    // `power_at` rechnet mit 48 kHz, deshalb die Frequenz umrechnen.
+                    let level = level(part, (f * 48_000.0 / f64::from(sr)) as f32);
+                    assert!(
+                        level < -50.0,
+                        "{sr}: {freq} Hz ergibt {f} Hz mit {level} dB"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(Exciter::new(SR)));
     }
 }

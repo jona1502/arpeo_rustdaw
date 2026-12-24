@@ -11,7 +11,7 @@
 //!
 //! Je hoeher die Guete, desto laenger schwingt eine Sperre ein und nach (bei 50 Hz und Guete 25
 //! etwa 0,16 s Zeitkonstante). Sie laesst mehr vom Bass stehen und folgt schwankendem Netz
-//! schlechter.
+//! schlechter. Beim Drehen bleibt der Ausgang trotzdem in der Naehe des Brummens am Eingang.
 
 use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
@@ -33,7 +33,7 @@ pub const PARAMS: [Param; 5] = [
 
 const GLIDE_SECS: f32 = 0.03;
 /// So viele Samples gelten Koeffizienten, waehrend Frequenz oder Guete gleiten.
-const UPDATE_EVERY: u32 = 16;
+const UPDATE_EVERY: u32 = 4;
 const INPUT_LIMIT: f32 = 1_000.0;
 
 /// Eine Bandsperre fuer beide Kanaele.
@@ -42,8 +42,10 @@ struct Notch {
     a1: f64,
     a2: f64,
     a3: f64,
-    /// Gleicht die Verstaerkung in der Bandmitte auf 1 aus.
+    /// Pegel vor dem Filter, damit die Bandmitte Verstaerkung 1 hat. Steht er davor, haben die
+    /// Zustaende die Groesse des Brummens, und eine neue Guete aendert daran nichts.
     k: f64,
+    freq: f64,
     state: [[f64; 2]; 2],
     /// Abgezogener Anteil, 0 aus bis fast 1.
     depth: Ramp,
@@ -52,6 +54,13 @@ struct Notch {
 impl Notch {
     fn tune(&mut self, freq: f64, width: f64, sr: f64) {
         let freq = freq.clamp(1.0, sr * 0.45);
+        // Was auf der alten Frequenz schwingt, passt zur neuen nicht mehr und wuerde sich zum
+        // Brummen addieren. Es klingt ab, je weiter die Sperre gegen ihre Breite wandert.
+        let keep = (-(freq - self.freq).abs() / width).exp();
+        for v in self.state.iter_mut().flatten() {
+            *v *= keep;
+        }
+        self.freq = freq;
         let g = (PI * freq / sr).tan();
         self.k = width / freq;
         self.a1 = 1.0 / (1.0 + g * (g + self.k));
@@ -62,14 +71,14 @@ impl Notch {
     fn tick(&mut self, samples: &mut [f64; 2]) {
         let depth = f64::from(self.depth.tick());
         for (x, s) in samples.iter_mut().zip(&mut self.state) {
-            let v3 = *x - s[1];
+            let v3 = self.k * *x - s[1];
             let band = self.a1 * s[0] + self.a2 * v3;
             let low = s[1] + self.a2 * s[0] + self.a3 * v3;
             *s = [2.0 * band - s[0], 2.0 * low - s[1]].map(|v| {
                 // Winzige Werte auf 0, damit nichts denormal ausklingt.
                 if v.abs() < 1e-30 { 0.0 } else { v }
             });
-            *x -= depth * self.k * band;
+            *x -= depth * band;
         }
     }
 }
@@ -95,6 +104,7 @@ impl HumRemover {
             a2: 0.0,
             a3: 0.0,
             k: 1.0,
+            freq: 0.0,
             state: [[0.0; 2]; 2],
             depth: ramp,
         };
@@ -306,5 +316,34 @@ mod tests {
         });
         assert!(max_step(&out) < 0.02, "{}", max_step(&out));
         assert!(to_db(rms(&out[43_200..])) < -40.0);
+    }
+
+    #[test]
+    fn turning_knobs_on_top_of_hum_never_gets_louder_than_the_hum() {
+        // Brummen genau auf der Sperre, lange genug eingeschwungen.
+        for (freq, knob, from, to) in [
+            (50.0, 4, 60.0, 5.0),
+            (400.0, 4, 60.0, 5.0),
+            (50.0, 4, 5.0, 60.0),
+            (50.0, 0, 0.0, 1.0),
+            (60.0, 0, 1.0, 0.0),
+            (100.0, 1, 0.0, 3.0),
+            (100.0, 1, 0.0, -3.0),
+        ] {
+            let mut fx = build([if freq == 60.0 { 1.0 } else { 0.0 }, 0.0, 7.0, 40.0, 25.0]);
+            fx.set_param(knob, from);
+            let input: Vec<f32> = sine(freq, 60_000).iter().map(|v| v * 0.3).collect();
+            let out = run_with_change(&mut fx, &input, 48_000, |fx| fx.set_param(knob, to));
+            let peak = out[47_000..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(
+                peak < 0.36,
+                "{freq} Hz, Regler {knob} {from} auf {to}: {peak}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_knob_turns_both_ways_without_a_click() {
+        crate::rack::imager::turn_every_knob(|| Box::new(HumRemover::new(SR)));
     }
 }
