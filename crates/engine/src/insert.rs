@@ -2334,9 +2334,11 @@ mod tests {
         const SR: f32 = 48_000.0;
         let tone = |i: usize| 0.25 * (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin();
         let input: Vec<f32> = (0..2_400).map(tone).collect();
+        let other: Vec<f32> = (0..2_400).map(|i| 0.7 * tone(3 * i)).collect();
         let play = |fx: &mut InsertFx| {
-            let (mut l, mut r) = (input.clone(), input.clone());
+            let (mut l, mut r) = (input.clone(), other.clone());
             fx.process(&mut l, &mut r);
+            l.append(&mut r);
             l
         };
         let built_in = [
