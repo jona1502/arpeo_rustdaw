@@ -1,4 +1,412 @@
-//! Platzhalter.
+//! Klang einer Bandmaschine.
+//!
+//! Signalweg: Vorverzerrung (Hoehen anheben), magnetische Kennlinie mit zweifacher Abtastrate,
+//! Entzerrung (genaues Gegenstueck), Tiefenhoecker und Hoehenabfall je nach Bandtempo, Gleichlauf,
+//! Ausgang. Durch die Vorverzerrung saettigen Hoehen frueher, bei langsamem Band staerker.
+//!
+//! Die Hysterese ist eine Naeherung aus Spielelementen: Jedes folgt dem Signal erst, wenn es sich
+//! um mehr als seinen Radius bewegt. Drei davon mit verschiedenem Radius, gemischt mit dem Signal
+//! selbst und gefolgt von einer weichen Saettigung, ergeben eine Schleife mit Restmagnetisierung,
+//! die nie instabil wird. Mehr Vormagnetisierung macht die Schleife schmaler, also sauberer, und
+//! die Hoehen etwas dunkler, wenig macht leise Stellen rau.
+//!
+//! Der Eingang bestimmt nur die Aussteuerung, der Pegel wird nachgefuehrt. Der Gleichlauf bewegt
+//! die Lesestelle einer Verzoegerung um eine feste Mitte, deren Laenge beim Bau festgelegt wird.
+//! Sie zaehlt zur Latenz, um die auch das Trockensignal verzoegert ist.
+
+use super::amp::{
+    Halfband, REFERENCE, SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, soft_clip, store,
+    valid_rate,
+};
+use super::preamp73::dc_coef;
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::{Effect, prefaulted_line};
+use crate::lfo::Lfo;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Smoothed, clamp_finite, coef};
+
+/// Eigenschaften eines Bandtempos.
+#[derive(Clone, Copy)]
+struct Speed {
+    bump_hz: f32,
+    bump_db: f32,
+    top_hz: f32,
+    /// Anhebung der Hoehen vor der Kennlinie.
+    emphasis_db: f32,
+}
+
+const SPEEDS: [Speed; 3] = [
+    Speed {
+        bump_hz: 45.0,
+        bump_db: 3.0,
+        top_hz: 11_000.0,
+        emphasis_db: 9.0,
+    },
+    Speed {
+        bump_hz: 75.0,
+        bump_db: 2.0,
+        top_hz: 17_000.0,
+        emphasis_db: 6.0,
+    },
+    Speed {
+        bump_hz: 130.0,
+        bump_db: 1.2,
+        top_hz: 25_000.0,
+        emphasis_db: 3.0,
+    },
+];
+const EMPHASIS_HZ: f32 = 3_500.0;
+const EMPHASIS_Q: f32 = 0.5;
+const BUMP_Q: f32 = 0.9;
+const TOP_Q: f32 = 0.6;
+/// Aussteuerung bei Eingang 0 dB.
+const BASE_DRIVE: f32 = 0.6;
+/// Radien der Spielelemente im ausgesteuerten Signal.
+const RADII: [f32; 3] = [0.01, 0.04, 0.12];
+/// Groesster Anteil der Spielelemente, ohne Vormagnetisierung.
+const MAX_LOOP: f32 = 0.6;
+/// Wow aus zwei, Flutter aus zwei Schwingungen: Hz und Auslenkung in Sekunden bei vollem Regler.
+const WOW: [(f32, f32); 2] = [(0.6, 0.000_7), (0.97, 0.000_3)];
+const FLUTTER: [(f32, f32); 2] = [(6.3, 0.000_04), (11.7, 0.000_02)];
+/// Mitte der Verzoegerung in Sekunden, etwas mehr als alle Auslenkungen zusammen.
+const CENTER_SECS: f32 = 0.001_1;
+/// Abstand zu den Raendern, den die Interpolation braucht.
+const MARGIN: usize = 3;
+/// Der Gleichlauf aendert sich traege, sonst eiert das Drehen am Regler selbst.
+const WOBBLE_SMOOTH_SECS: f32 = 0.2;
+
+pub const PARAMS: [Param; 7] = [
+    Param::linear("Eingang", (-12.0, 18.0), 0.0, Unit::Db),
+    Param::choice("Tempo", &["7,5 ips", "15 ips", "30 ips"], 1),
+    Param::percent("Vormagn.", 0.6),
+    Param::percent("Wow", 0.1),
+    Param::percent("Flutter", 0.15),
+    Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
+    Param::percent("Mix", 1.0),
+];
+
+/// Werte der magnetischen Kennlinie fuer beide Kanaele.
+#[derive(Clone, Copy)]
+struct Magnet {
+    drive: f32,
+    /// Anteil der Spielelemente.
+    share: f32,
+    level: f32,
+}
+
+impl Magnet {
+    /// Fuehrt den Ausgang nach, bei -12 dB bleibt der Pegel gleich.
+    fn new(drive: f32, share: f32) -> Self {
+        let peak = drive * REFERENCE;
+        let played = RADII.iter().map(|r| (peak - r).max(0.0)).sum::<f32>() / RADII.len() as f32;
+        let out = soft_clip(peak + share * (played - peak));
+        Self {
+            drive,
+            share,
+            level: REFERENCE / out.max(1e-4),
+        }
+    }
+}
+
+/// Ringspeicher mit zwei Leseweisen.
+struct Line {
+    buf: Vec<f32>,
+    pos: usize,
+}
+
+impl Line {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: prefaulted_line(len),
+            pos: 0,
+        }
+    }
+
+    fn push(&mut self, x: f32) {
+        self.pos = if self.pos + 1 < self.buf.len() {
+            self.pos + 1
+        } else {
+            0
+        };
+        self.buf[self.pos] = x;
+    }
+
+    /// Wert vor `ago` Samples, hoechstens Laenge - 1.
+    fn ago(&self, ago: usize) -> f32 {
+        let len = self.buf.len();
+        let ago = ago.min(len - 1);
+        let index = if ago <= self.pos {
+            self.pos - ago
+        } else {
+            self.pos + len - ago
+        };
+        self.buf[index]
+    }
+
+    /// Kubisch interpoliert (Hermite), bei ganzen Zahlen genau. `delay` mindestens 1.
+    fn read(&self, delay: f32) -> f32 {
+        let whole = delay as usize;
+        let t = delay - whole as f32;
+        let [a, b, c, d] = [
+            self.ago(whole.saturating_sub(1)),
+            self.ago(whole),
+            self.ago(whole + 1),
+            self.ago(whole + 2),
+        ];
+        let slope = 0.5 * (c - a);
+        let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
+        let c3 = 0.5 * (d - a) + 1.5 * (b - c);
+        ((c3 * t + c2) * t + slope) * t + b
+    }
+}
+
+/// Zustand eines Kanals.
+struct Channel {
+    /// Vorverzerrung, Entzerrung, Tiefenhoecker, Hoehenabfall.
+    filters: [Biquad; 4],
+    os: Halfband,
+    plays: [f32; 3],
+    dc: f32,
+    wet: Line,
+    dry: Line,
+}
+
+impl Channel {
+    fn new(sr: f32, center: usize) -> Self {
+        let shelf = || Biquad::new(sr, FilterKind::HighShelf, EMPHASIS_HZ, EMPHASIS_Q, 0.0);
+        let os = Halfband::new(32);
+        let latency = os.latency() + center;
+        Self {
+            filters: [
+                shelf(),
+                shelf(),
+                Biquad::new(sr, FilterKind::Peak, 75.0, BUMP_Q, 0.0),
+                Biquad::new(sr, FilterKind::LowPass, 17_000.0, TOP_Q, 0.0),
+            ],
+            os,
+            plays: [0.0; 3],
+            dc: 0.0,
+            wet: Line::new(2 * center + MARGIN),
+            dry: Line::new(latency + 1),
+        }
+    }
+
+    fn set(&mut self, speed: &Speed, top: f32) {
+        let [pre, post, bump, low_pass] = &mut self.filters;
+        pre.set_params(EMPHASIS_HZ, EMPHASIS_Q, speed.emphasis_db);
+        post.set_params(EMPHASIS_HZ, EMPHASIS_Q, -speed.emphasis_db);
+        bump.set_params(speed.bump_hz, BUMP_Q, speed.bump_db);
+        low_pass.set_params(speed.top_hz * top, TOP_Q, 0.0);
+    }
+
+    fn reset(&mut self) {
+        self.filters.iter_mut().for_each(Biquad::reset);
+        self.os.reset();
+        self.plays = [0.0; 3];
+        self.dc = 0.0;
+        self.wet.buf.fill(0.0);
+        self.dry.buf.fill(0.0);
+    }
+
+    fn magnetise(&mut self, x: f32, m: &Magnet) -> f32 {
+        let x = x * m.drive;
+        for (play, r) in self.plays.iter_mut().zip(RADII) {
+            *play = play.clamp(x - r, x + r);
+        }
+        let played = self.plays.iter().sum::<f32>() / RADII.len() as f32;
+        soft_clip(x + m.share * (played - x)) * m.level
+    }
+
+    /// Bandklang bis vor den Gleichlauf, `delay` ist dessen Lesestelle.
+    fn tick(&mut self, x: f32, m: &Magnet, dc_k: f32, delay: f32) -> f32 {
+        self.dry.push(x);
+        let x = self.filters[0].process_sample(x);
+        let [a, b] = self.os.up(x);
+        let pair = [self.magnetise(a, m), self.magnetise(b, m)];
+        let x = self.os.down(pair);
+        // Die Restmagnetisierung ist Gleichanteil.
+        self.dc = flush_denormal(self.dc + dc_k * (x - self.dc));
+        let [_, rest @ ..] = &mut self.filters;
+        let x = rest
+            .iter_mut()
+            .fold(x - self.dc, |x, f| f.process_sample(x));
+        self.wet.push(x);
+        self.wet.read(delay)
+    }
+}
+
+/// Bandmaschine, siehe Moduldoku.
+pub struct Tape {
+    sr: f32,
+    /// Mitte der Gleichlauf Verzoegerung in Samples, fest nach dem Bau.
+    center: usize,
+    values: [f32; PARAMS.len()],
+    primed: bool,
+    smooth_k: f32,
+    wobble_k: f32,
+    dc_k: f32,
+    drive: Smoothed,
+    share: Smoothed,
+    magnet: Magnet,
+    /// Wow und Flutter, je zwei Schwingungen.
+    lfos: [[Lfo; 2]; 2],
+    wobble: [Smoothed; 2],
+    output: Smoothed,
+    mix: Smoothed,
+    channels: [Channel; 2],
+}
+
+/// Die Schwingungen des Gleichlaufs, alle beginnen bei 0.
+fn lfos(sr: f32) -> [[Lfo; 2]; 2] {
+    [WOW, FLUTTER].map(|pair| {
+        pair.map(|(hz, _)| {
+            let mut lfo = Lfo::new(sr);
+            lfo.set_rate_hz(hz);
+            lfo
+        })
+    })
+}
+
+impl Tape {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let center = (CENTER_SECS * sr).ceil() as usize + MARGIN;
+        let mut fx = Self {
+            sr,
+            center,
+            values: defaults(&PARAMS),
+            primed: false,
+            smooth_k: 1.0,
+            wobble_k: 1.0,
+            dc_k: 0.0,
+            drive: Smoothed::new(BASE_DRIVE),
+            share: Smoothed::new(0.0),
+            magnet: Magnet::new(BASE_DRIVE, 0.0),
+            lfos: lfos(sr),
+            wobble: [Smoothed::new(0.0), Smoothed::new(0.0)],
+            output: Smoothed::new(1.0),
+            mix: Smoothed::new(1.0),
+            channels: [Channel::new(sr, center), Channel::new(sr, center)],
+        };
+        fx.update();
+        fx
+    }
+
+    fn update(&mut self) {
+        let [input, speed, bias, wow, flutter, output, mix] = self.values;
+        let jump = !self.primed;
+        self.smooth_k = coef(SMOOTH_SECS, self.sr);
+        self.wobble_k = coef(WOBBLE_SMOOTH_SECS, self.sr);
+        self.dc_k = dc_coef(self.sr);
+        self.drive
+            .set(BASE_DRIVE * db_to_lin(input), 0.0, 100.0, jump);
+        self.share.set(MAX_LOOP * (1.0 - bias), 0.0, 1.0, jump);
+        for (slot, value) in self.wobble.iter_mut().zip([wow, flutter]) {
+            slot.set(value, 0.0, 1.0, jump);
+        }
+        self.output.set(db_to_lin(output), 0.0, 10.0, jump);
+        self.mix.set(mix, 0.0, 1.0, jump);
+        let speed = pick(&SPEEDS, speed);
+        for c in &mut self.channels {
+            c.set(&speed, 1.3 - 0.5 * bias);
+        }
+        if jump {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        for s in [
+            &mut self.drive,
+            &mut self.share,
+            &mut self.output,
+            &mut self.mix,
+        ]
+        .into_iter()
+        .chain(&mut self.wobble)
+        {
+            s.snap();
+        }
+        for f in self.channels.iter_mut().flat_map(|c| &mut c.filters) {
+            f.snap();
+        }
+    }
+
+    /// Lesestelle des Gleichlaufs fuer das naechste Sample.
+    fn delay(&mut self) -> f32 {
+        let mut secs = 0.0;
+        for ((pair, table), amount) in self
+            .lfos
+            .iter_mut()
+            .zip([WOW, FLUTTER])
+            .zip(&mut self.wobble)
+        {
+            let amount = amount.next(self.wobble_k);
+            for (lfo, (_, depth)) in pair.iter_mut().zip(table) {
+                secs += amount * depth * lfo.next_sample();
+            }
+        }
+        // Bei einer hoeheren Abtastrate als beim Bau begrenzt die feste Mitte den Weg.
+        let room = (self.center - MARGIN) as f32;
+        self.center as f32 + clamp_finite(0.0, secs * self.sr, -room, room)
+    }
+}
+
+impl Effect for Tape {
+    fn reset(&mut self) {
+        self.lfos = lfos(self.sr);
+        self.channels.iter_mut().for_each(Channel::reset);
+        self.primed = false;
+        self.snap();
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        let Some(sr) = valid_rate(sr) else { return };
+        self.sr = sr;
+        for f in self.channels.iter_mut().flat_map(|c| &mut c.filters) {
+            f.set_sample_rate(sr);
+        }
+        self.reset();
+        self.update();
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let latency = self.latency_samples();
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let k = self.smooth_k;
+            let next = (self.drive.next(k), self.share.next(k));
+            if next != (self.magnet.drive, self.magnet.share) {
+                self.magnet = Magnet::new(next.0, next.1);
+            }
+            let delay = self.delay();
+            let out = self.output.next(k);
+            let mix = self.mix.next(k);
+            for (x, channel) in [l, r].into_iter().zip(&mut self.channels) {
+                let wet = channel.tick(clean_input(*x), &self.magnet, self.dc_k, delay) * out;
+                let dry = channel.dry.ago(latency);
+                *x = sanitize(dry + mix * (wet - dry));
+            }
+        }
+    }
+}
+
+impl RackEffect for Tape {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if store(&PARAMS, &mut self.values, index, value) {
+            self.update();
+        }
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.channels[0].os.latency() + self.center
+    }
+}
 
 #[cfg(test)]
 mod tests {
