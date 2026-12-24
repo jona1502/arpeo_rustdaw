@@ -164,7 +164,7 @@ mod tests {
     use std::path::PathBuf;
 
     use gpui::TestAppContext;
-    use rustdaw_model::{ProjectDocument, TrackKind};
+    use rustdaw_model::{ClipContent, ProjectDocument, TrackKind};
 
     use super::*;
     use crate::song::demo::{demo_project, empty_project};
@@ -274,6 +274,43 @@ mod tests {
             assert_eq!(save(page, cx), document);
             page.unfreeze(kept, cx);
             assert!(!page.is_frozen(kept));
+        });
+    }
+
+    /// Länge und Offset folgen dem Tempo und stehen im Hash der eingefrorenen Datei: weg und
+    /// zurück, Speichern und Öffnen treffen jeden Tick wieder.
+    #[gpui::test]
+    fn retimed_clips_keep_their_track_frozen(cx: &mut TestAppContext) {
+        let mut project = demo_project();
+        project.tempo_map.set_tempo(Tick::ZERO, 121.300_000_1);
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(project, Theme::dark(), cx));
+        page.update(cx, |page, cx| {
+            let track = page.project().tracks[0].id;
+            let audio = page.project().tracks[0].clips[0].clone();
+            assert!(matches!(audio.content, ClipContent::Audio { .. }));
+            let bpm = 133.7;
+            page.set_tempo(bpm, cx);
+            assert_ne!(page.project().tracks[0].clips[0].length, audio.length);
+            let frozen = FrozenTrack {
+                path: "/x/render.wav".into(),
+                hash: track_hash(page.project(), track, &Leads::default()).unwrap(),
+                bpm,
+                frames: 48_000,
+                sample_rate: 48_000,
+            };
+            page.frozen.insert(track, frozen);
+            page.refresh_frozen(cx);
+            for away in [90.1, 133.8, 249.9] {
+                page.set_tempo(away, cx);
+                assert!(!page.is_frozen(track));
+                page.set_tempo(bpm, cx);
+                assert!(page.is_frozen(track), "zurück von {away}");
+            }
+            let document = page.project_document(&FxValues::default(), Vec::new(), 0.0, bpm, cx);
+            page.replace_document(&document, AssetTable::new(), cx);
+            page.set_tempo(bpm, cx);
+            assert!(page.is_frozen(track), "nach dem Öffnen");
         });
     }
 
