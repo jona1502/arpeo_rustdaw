@@ -34,7 +34,8 @@ fn built() -> &'static PathBuf {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let out = Process::new(cargo)
             .args(["build", "--quiet", "--package", "rustdaw-plugins"])
-            .args(["--bin", "rustdaw-plugin-host", "--example", "test_plugins"])
+            .args(["--bin", "rustdaw-plugin-host"])
+            .args(["--example", "test_plugins", "--example", "test_vst3"])
             .args(["--message-format", "json"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
@@ -207,6 +208,44 @@ impl Live {
         self.tx.send(Command::Play).expect("Ring");
         wait("die Note klingt", || self.step(rack) > 0.01);
     }
+}
+
+/// Der Effekt aus `crates/plugins/examples/test_vst3.rs` in einem Bündel.
+fn vst3_gain(instance: u64) -> PluginRef {
+    let bundle = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("Presets.vst3");
+    let dir = bundle.join(format!("Contents/{}-linux", std::env::consts::ARCH));
+    std::fs::create_dir_all(&dir).expect("Ordner");
+    let link = dir.join("Presets.so");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(built().join("examples/libtest_vst3.so"), link).expect("Link");
+    PluginRef {
+        id: "417270656F546573744761696E000001".to_owned(),
+        path: bundle,
+        instance,
+        instrument: false,
+    }
+}
+
+#[test]
+fn a_preset_reaches_the_controls_and_the_state() {
+    let rack = rack();
+    let project = project(vec![slot(vst3_gain(1))]);
+    rack.sync(&project);
+    wait("Presets", || {
+        rack.look(1).is_some_and(|l| l.presets.len() == 2)
+    });
+    let look = rack.look(1).expect("Instanz");
+    assert_eq!(*look.presets, ["Leise", "Laut"]);
+    assert_eq!((look.preset, value(&rack, 1, 1000)), (None, 0.5));
+    rack.refresh(Duration::from_secs(5));
+    let before = rack.states();
+    rack.load_preset(1, 1);
+    wait("Regler folgt", || value(&rack, 1, 1000) == 1.0);
+    assert_eq!(rack.look(1).expect("Instanz").preset, Some(1));
+    wait("Zustand gesichert", || rack.states() != before);
+    rack.load_preset(1, 9);
+    wait("Hinweis", || rack.look(1).is_some_and(|l| l.note.is_some()));
+    assert_eq!(rack.look(1).expect("Instanz").preset, Some(1));
 }
 
 #[test]
