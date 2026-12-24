@@ -1,4 +1,148 @@
-//! Platzhalter.
+//! Lautstaerke oder Panorama im Takt bewegen.
+//!
+//! Verfahren: Je Kanal ein langsamer Oszillator, der rechte um den Versatz verschoben. Im
+//! Modus Lautstaerke senkt er den Pegel zwischen 0 dB und der Tiefe. Im Modus Panorama steuert er
+//! eine Verteilung mit gleicher Leistung, die in der Mitte beide Kanaele unveraendert laesst. Dort
+//! bewegen sich mit Versatz 0 beide Seiten gegenlaeufig, bei 180 Grad gemeinsam.
+//!
+//! Die fertige Verstaerkung laeuft durch eine kurze Glaettung. Sie rundet die Kanten von
+//! Rechteck und Saegezahn ab und fuehrt auch Wechsel von Art und Form ohne Knacken durch.
+
+use super::{Param, RackEffect, Unit};
+use crate::effect::Effect;
+use crate::lfo::{Lfo, LfoShape};
+use crate::sanitize::sanitize;
+use crate::smooth::{Ramp, coef, ramp_len};
+use std::f32::consts::{FRAC_PI_4, SQRT_2};
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 5] = [
+    Param::choice("Art", &["Lautstärke", "Panorama"], 0),
+    Param::log("Rate", (0.1, 20.0), 5.0, Unit::Hz),
+    Param::percent("Tiefe", 0.5),
+    Param::choice("Form", &["Sinus", "Dreieck", "Rechteck", "Sägezahn"], 0),
+    // Grad zwischen links und rechts.
+    Param::linear("Versatz", (0.0, 180.0), 0.0, Unit::None),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+/// Zeitkonstante der Glaettung der Verstaerkung in Sekunden.
+const EDGE_SECS: f32 = 0.002;
+
+/// Tremolo und Autopan.
+pub struct Tremolo {
+    values: [f32; PARAMS.len()],
+    primed: bool,
+    lfos: [Lfo; 2],
+    rate: Ramp,
+    depth: Ramp,
+    offset: Ramp,
+    edge: f32,
+    /// Geglaettete Verstaerkung je Kanal, `None` vor dem ersten Sample.
+    gains: Option<[f32; 2]>,
+}
+
+impl Tremolo {
+    /// Baut den Effekt mit den Vorgaben der Tabelle.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let ramp = Ramp::new(0.0, ramp_len(GLIDE_SECS, sample_rate));
+        let mut fx = Self {
+            values: PARAMS.map(|p| p.default),
+            primed: false,
+            lfos: [0, 1].map(|_| Lfo::new(sample_rate)),
+            rate: ramp,
+            depth: ramp,
+            offset: ramp,
+            edge: coef(EDGE_SECS, sample_rate),
+            gains: None,
+        };
+        fx.apply();
+        fx
+    }
+
+    fn apply(&mut self) {
+        let [_, rate, depth, shape, offset] = self.values;
+        self.rate.set_target(rate);
+        self.depth.set_target(depth);
+        self.offset.set_target(offset / 360.0);
+        let shape = match shape as u32 {
+            0 => LfoShape::Sine,
+            1 => LfoShape::Triangle,
+            2 => LfoShape::Square,
+            _ => LfoShape::Saw,
+        };
+        self.lfos.iter_mut().for_each(|l| l.set_shape(shape));
+        if !self.primed {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        self.rate.snap();
+        self.depth.snap();
+        self.offset.snap();
+    }
+}
+
+impl Effect for Tremolo {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.snap();
+        self.lfos.iter_mut().for_each(|l| l.set_phase(0.0));
+        self.gains = None;
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 1_000.0 {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        let pan = self.values[0] > 0.5;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let depth = self.depth.tick();
+            let [a, b] = &mut self.lfos;
+            a.set_rate_hz(self.rate.tick());
+            b.set_phase(a.phase() + self.offset.tick());
+            let (wave_l, wave_r) = (a.next_sample() * depth, b.next_sample() * depth);
+            let target = if pan {
+                [
+                    SQRT_2 * ((wave_l + 1.0) * FRAC_PI_4).cos(),
+                    SQRT_2 * ((wave_r + 1.0) * FRAC_PI_4).sin(),
+                ]
+            } else {
+                [wave_l, wave_r].map(|w| 1.0 - 0.5 * depth + 0.5 * w)
+            };
+            let gains = self.gains.get_or_insert(target);
+            for (g, t) in gains.iter_mut().zip(target) {
+                *g += (t - *g) * self.edge;
+            }
+            *l = sanitize(sanitize(*l) * gains[0]);
+            *r = sanitize(sanitize(*r) * gains[1]);
+        }
+    }
+}
+
+impl RackEffect for Tremolo {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
