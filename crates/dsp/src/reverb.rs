@@ -5,9 +5,8 @@
 //! Alle Puffer entstehen im Konstruktor fuer die maximale Abtastrate. Die
 //! genutzte Laenge skaliert mit der aktuellen Abtastrate.
 //!
-//! Mischung und Breite gleiten (Einpol, 5 ms), vor dem ersten Block springen sie direkt.
-//! Raumgroesse und Daempfung wirken nur in der Rueckkopplung der Kammfilter, ein Sprung dort
-//! erscheint nicht am Ausgang, sie gelten sofort. Die Vorverzoegerung blendet in 30 ms zwischen
+//! Raumgroesse, Daempfung, Mischung und Breite gleiten (Einpol, 5 ms), vor dem ersten Block
+//! springen sie direkt. Die Vorverzoegerung blendet in 30 ms zwischen
 //! alter und neuer Leseposition.
 
 use crate::effect::{Effect, prefaulted_line};
@@ -142,8 +141,8 @@ pub struct Reverb {
     fade: Ramp,
     sample_rate: f32,
     max_sample_rate: f32,
-    room: f32,
-    damping: f32,
+    room: Smoothed,
+    damping: Smoothed,
     width: Smoothed,
     mix: Smoothed,
     smooth_coef: f32,
@@ -177,8 +176,8 @@ impl Reverb {
             fade: Ramp::new(1.0, 1),
             sample_rate: 48_000.0,
             max_sample_rate: max,
-            room: 0.5,
-            damping: 0.5,
+            room: Smoothed::new(0.5),
+            damping: Smoothed::new(0.5),
             width: Smoothed::new(1.0),
             mix: Smoothed::new(0.3),
             smooth_coef: 1.0,
@@ -191,12 +190,12 @@ impl Reverb {
 
     /// Raumgroesse, 0 bis 1.
     pub fn set_room_size(&mut self, room: f32) {
-        self.room = clean(room, self.room, 0.0, 1.0);
+        self.room.set(room, 0.0, 1.0, !self.primed);
     }
 
     /// Daempfung hoher Frequenzen in der Fahne, 0 bis 1.
     pub fn set_damping(&mut self, damping: f32) {
-        self.damping = clean(damping, self.damping, 0.0, 1.0);
+        self.damping.set(damping, 0.0, 1.0, !self.primed);
     }
 
     /// Stereobreite, 0 mono bis 1 voll.
@@ -248,6 +247,8 @@ impl Effect for Reverb {
         self.predelay.fill(0.0);
         self.predelay_write = 0;
         self.primed = false;
+        self.room.snap();
+        self.damping.snap();
         self.width.snap();
         self.mix.snap();
         self.snap_predelay();
@@ -275,8 +276,6 @@ impl Effect for Reverb {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let feedback = 0.7 + 0.28 * self.room;
-        let damp = self.damping * 0.4;
         let k = self.smooth_coef;
         self.primed = true;
         let cap = self.predelay.len();
@@ -305,6 +304,8 @@ impl Effect for Reverb {
             }
             self.predelay_write = (self.predelay_write + 1) % cap.max(1);
 
+            let feedback = 0.7 + 0.28 * self.room.next(k);
+            let damp = self.damping.next(k) * 0.4;
             let mut sum_l = 0.0;
             for c in self.combs_l.iter_mut() {
                 sum_l += c.tick(input, feedback, damp);
@@ -496,8 +497,6 @@ mod tests {
 
     #[test]
     fn room_and_damping_changes_do_not_jump() {
-        // Beide wirken nur in der Rueckkopplung der Kammfilter, ein Sprung verteilt sich dort
-        // und erscheint nicht am Ausgang. Sie brauchen keine Glaettung.
         let (switched, steady) = switch_steps(Reverb::set_room_size, 0.0, 1.0);
         assert!(
             switched < steady * 1.2 + 1e-3,
