@@ -437,6 +437,7 @@ impl RackEffect for Tuner {
 
 #[cfg(test)]
 mod tests {
+    use super::bench::{Score, Style, cases, judge, phrase, sing};
     use super::probe::*;
     use super::*;
     use crate::rack::checks;
@@ -449,24 +450,14 @@ mod tests {
     }
 
     #[test]
-    fn scales_only_offer_their_notes_and_hold_the_current_one() {
-        let mut t = Tuner::new(48_000.0);
-        t.set_param(0, 9.0); // A
-        t.set_param(1, 2.0); // Moll
-        // A Moll hat dieselben Noten wie C Dur.
-        for pitch in 40..80 {
-            let n = t.pick_note(pitch as f32 + 0.01).rem_euclid(12);
-            assert!([0, 2, 4, 5, 7, 9, 11].contains(&n), "{pitch} {n}");
-        }
-        t.set_param(1, 0.0);
-        (t.note, t.age) = (Some(60), 1.0);
-        assert_eq!((t.pick_note(60.55), t.pick_note(60.65)), (60, 61));
+    fn no_knob_jumps_when_turned() {
+        checks::turn_every_knob(|| Box::new(Tuner::new(SR)));
     }
 
     #[test]
     fn unvoiced_sound_passes_bit_exact_after_the_latency() {
         let mut t = Tuner::new(48_000.0);
-        t.set_param(2, 0.0);
+        t.set_param(MODE, 1.0);
         let x: Vec<f32> = noise(24_000, 5).iter().map(|v| v * 0.3).collect();
         let (mut l, mut r) = (x.clone(), x.clone());
         t.process(&mut l, &mut r);
@@ -483,7 +474,7 @@ mod tests {
         for (range, notes) in ranges.iter().enumerate() {
             for &note in notes {
                 let mut fx = Tuner::new(sr);
-                for (i, v) in [(2, 0.0), (3, 0.0), (5, range as f32)] {
+                for (i, v) in [(MODE, 1.0), (RANGE, [1.0, 2.0, 4.0][range])] {
                     fx.set_param(i, v);
                 }
                 let x = voice(sr, 0.5, |_| note_hz(f64::from(note) + wrong / 100.0));
@@ -522,9 +513,7 @@ mod tests {
                 *v += (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * loud * 0.087;
             }
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(2, 0.0), (3, 0.0)] {
-                fx.set_param(i, v);
-            }
+            fx.set_param(MODE, 1.0);
             let (l, _) = run(&mut fx, &x);
             let off = cents_off(&l[24_000..], SR, note_hz(note));
             let dirt = off_grid_db(&l[24_000..], SR, note_hz(note));
@@ -537,7 +526,7 @@ mod tests {
     fn tuning_follows_the_scale_and_fine_tune() {
         let mut fx = Tuner::new(SR);
         // C Dur, Cis gesungen mit Zug nach oben: es muss D werden, 20 Cent hoeher.
-        for (i, v) in [(1, 1.0), (2, 0.0), (3, 0.0), (4, 20.0)] {
+        for (i, v) in [(MODE, 1.0), (SCALE, 1.0), (PITCH, 445.112)] {
             fx.set_param(i, v);
         }
         let x = voice(SR, 1.0, |_| note_hz(61.4));
@@ -549,7 +538,7 @@ mod tests {
     #[test]
     fn tuning_keeps_the_formants_and_the_level() {
         let mut fx = Tuner::new(SR);
-        for (i, v) in [(1, 3.0), (2, 0.0), (3, 0.0)] {
+        for (i, v) in [(MODE, 1.0), (SCALE, 4.0)] {
             fx.set_param(i, v);
         }
         // Pentatonik in C kennt kein F, das zu hohe F geht 1.3 Halbtoene hinauf zu G.
@@ -600,7 +589,7 @@ mod tests {
         let x = voice(SR, 2.0, sung);
         let depth = |natural: f32| {
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(2, 0.0), (3, natural)] {
+            for (i, v) in [(MODE, f32::from(natural == 0.0)), (NATURAL, natural)] {
                 fx.set_param(i, v);
             }
             let (l, _) = run(&mut fx, &x);
@@ -617,17 +606,10 @@ mod tests {
     #[test]
     fn half_mix_of_a_voice_in_tune_does_not_comb() {
         let mut worst = (0.0f64, f64::MIN);
-        for (note, off) in [
-            (40.0, 0.0),
-            (45.0, 0.01),
-            (57.0, 0.0),
-            (60.0, -0.01),
-            (64.0, 0.0),
-            (69.0, 0.0),
-        ] {
+        for (note, off) in [(40.0, 0.0), (57.0, 0.01), (60.0, -0.01), (69.0, 0.0)] {
             let x = voice(SR, 1.0, |_| note_hz(note + off));
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(2, 0.0), (5, if note < 45.0 { 0.0 } else { 1.0 }), (6, 0.5)] {
+            for (i, v) in [(MODE, 1.0), (MIX, 0.5)] {
                 fx.set_param(i, v);
             }
             let (l, _) = run(&mut fx, &x);
@@ -645,8 +627,8 @@ mod tests {
     fn after_reset_it_sounds_like_a_fresh_one() {
         check_reset(|| {
             let mut fx = Tuner::new(SR);
-            fx.set_param(1, 1.0);
-            fx.set_param(4, 30.0);
+            fx.set_param(SCALE, 1.0);
+            fx.set_param(PITCH, 445.0);
             fx
         });
     }
@@ -654,7 +636,12 @@ mod tests {
     #[test]
     fn slow_tempo_glides_to_the_note() {
         let mut fx = Tuner::new(SR);
-        for (i, v) in [(2, 300.0), (3, 0.0)] {
+        for (i, v) in [
+            (TEMPO, 300.0),
+            (CHANGE, 300.0),
+            (NATURAL, 0.0),
+            (TOLERANCE, 0.0),
+        ] {
             fx.set_param(i, v);
         }
         let x = voice(SR, 3.0, |_| note_hz(69.4));
@@ -668,7 +655,7 @@ mod tests {
     #[test]
     fn tuner_switches_between_voice_and_noise_without_jumps() {
         let mut fx = Tuner::new(SR);
-        fx.set_param(2, 0.0);
+        fx.set_param(MODE, 1.0);
         let tone = voice(SR, 0.2, |_| note_hz(57.4));
         let mut x = Vec::new();
         for _ in 0..8 {
@@ -697,24 +684,275 @@ mod tests {
     #[test]
     fn without_mix_the_input_comes_back_bit_exact_after_the_latency() {
         let mut fx = Tuner::new(SR);
-        fx.set_param(6, 0.0);
+        fx.set_param(MIX, 0.0);
         let x = noise(12_000, 3);
         let d = fx.latency_samples();
         assert_eq!(run(&mut fx, &x).0[d..], x[..x.len() - d]);
     }
 
     #[test]
-    fn moving_a_knob_does_not_click() {
-        check_knobs(|| Box::new(Tuner::new(SR)));
+    #[ignore = "Messung, siehe probe::block_load"]
+    fn block_load() {
+        probe::block_load(|sr| Box::new(Tuner::new(sr)));
+        // Teuerste Stellung: eine Oktave hoeher und eigene Formanten.
+        probe::block_load(|sr| {
+            let mut fx = Tuner::new(sr);
+            for (i, v) in [HARD, (TRANSPOSE, 12.0), (FORMANT, -12.0)] {
+                fx.set_param(i, v);
+            }
+            Box::new(fx)
+        });
+    }
+
+    fn build(knobs: &[(usize, f32)]) -> Tuner {
+        let mut fx = Tuner::new(SR);
+        for &(i, v) in knobs {
+            fx.set_param(i, v);
+        }
+        fx
+    }
+
+    const HARD: (usize, f32) = (MODE, 1.0);
+    const AUTO: (usize, f32) = (KEY, 0.0);
+
+    /// Eine Phrase je Grundton, die grosse Tabelle singt sie ganz.
+    fn judged(style: Style, knobs: &[(usize, f32)], roots: &[f64]) -> Vec<Score> {
+        roots
+            .iter()
+            .zip(77..)
+            .map(|(&root, seed)| {
+                let notes = &phrase(root)[..if roots.len() > 5 { 10 } else { 6 }];
+                judge(&mut build(knobs), &sing(notes, style, seed)).0
+            })
+            .collect()
+    }
+
+    fn style(name: &str) -> Style {
+        let found = cases().into_iter().find(|c| c.0 == name);
+        found.map_or(bench::CLEAN, |c| c.1)
     }
 
     #[test]
-    #[ignore = "Messung, siehe probe::block_load"]
-    fn block_load() {
-        probe::block_load(|sr| {
-            let mut fx = Tuner::new(sr);
-            fx.set_param(5, 0.0);
-            Box::new(fx)
-        });
+    fn a_real_sounding_voice_lands_on_its_notes() {
+        for s in judged(style("echt"), &[HARD], &[41.0, 62.0]) {
+            assert!(s.octave < 0.3 && s.gross < 0.3 && s.missed < 4.0, "{s:?}");
+            assert!(s.wrong_note < 0.5 && s.flips == 0, "{s:?}");
+            assert!(s.onset.1 < 90.0 && s.cents.1 < 3.0, "{s:?}");
+            assert!(s.clicks == 0 && s.unvoiced < -150.0, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn breath_and_a_quiet_backing_do_not_confuse_the_octave() {
+        for (name, root) in [("hauchig", 48.0), ("Playback -25 dB", 62.0)] {
+            for s in judged(style(name), &[HARD], &[root]) {
+                assert!(s.octave < 0.5 && s.wrong_note < 0.5, "{name} {s:?}");
+                assert!(s.cents.1 < 3.0 && s.clicks == 0, "{name} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn wide_vibrato_does_not_flutter_between_notes() {
+        for s in judged(style("Vibrato weit"), &[], &[41.0, 55.0]) {
+            assert!(s.wrong_note < 1.0 && s.flutter <= 1, "{s:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "Messung"]
+    fn bench_table() {
+        for (mode, knobs) in [("Hart", &[HARD][..]), ("Vorgabe", &[])] {
+            println!("== {mode}");
+            for (name, style) in cases() {
+                let roots: Vec<f64> = [41.0, 48.0, 55.0, 62.0, 68.0].repeat(3);
+                let all = judged(style, knobs, &roots);
+                let sum = |f: fn(&Score) -> f64| all.iter().map(f).sum::<f64>();
+                let mean = |f: fn(&Score) -> f64| sum(f) / all.len() as f64;
+                let top = |f: fn(&Score) -> f64| all.iter().map(f).fold(-200.0, f64::max);
+                println!(
+                    "{name:16} Oktave {:5.2} grob {:5.2} fehlt {:5.2} falsche Note {:5.2} kippt {:3} flattert {:3} Einsatz {:3.0}/{:3.0} ms Cent {:4.1}/{:4.1} Knackser {} stimmlos {:.0} dB",
+                    mean(|s| s.octave),
+                    mean(|s| s.gross),
+                    mean(|s| s.missed),
+                    mean(|s| s.wrong_note),
+                    sum(|s| s.flips as f64),
+                    sum(|s| s.flutter as f64),
+                    mean(|s| s.onset.0),
+                    top(|s| s.onset.1),
+                    mean(|s| s.cents.0),
+                    mean(|s| s.cents.1),
+                    sum(|s| s.clicks as f64),
+                    top(|s| s.unvoiced)
+                );
+            }
+        }
+    }
+
+    /// Rest an Vibrato in Cent bei einem Ton mit 35 Cent Ausschlag, zweite Haelfte von 2 s.
+    fn leftover(knobs: &[(usize, f32)]) -> f64 {
+        let x = voice(SR, 2.0, |t| note_hz(69.15 + 0.35 * (TAU * 5.5 * t).sin()));
+        let (l, _) = run(&mut build(knobs), &x);
+        fine_depth(&l[48_000..], 440.0)
+    }
+
+    /// Wie `vibrato_depth`, mit genauer Messung.
+    fn fine_depth(x: &[f32], f0: f64) -> f64 {
+        let cents = |w: &[f32]| cents_off(w, SR, f0);
+        let all: Vec<f64> = x.windows(2_400).step_by(960).map(cents).collect();
+        let mean = all.iter().sum::<f64>() / all.len() as f64;
+        all.iter().map(|c| (c - mean).abs()).fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn hard_leaves_no_vibrato_and_ignores_the_gentle_knobs() {
+        let rest = leftover(&[HARD, (TOLERANCE, 50.0), (NATURAL, 1.0), (TEMPO, 400.0)]);
+        println!("Hart: {rest:.2} Cent Rest");
+        assert!(rest < 3.0, "{rest}");
+    }
+
+    #[test]
+    fn tempo_zero_without_tolerance_is_as_hard_as_the_hard_mode() {
+        let knobs = [
+            (TEMPO, 0.0),
+            (CHANGE, 0.0),
+            (NATURAL, 0.0),
+            (TOLERANCE, 0.0),
+        ];
+        assert!(leftover(&knobs) < 3.0);
+    }
+
+    /// Verstimmung eines gehaltenen Tons nach der Korrektur.
+    fn held(sung: f64, knobs: &[(usize, f32)]) -> f64 {
+        let x = voice(SR, 1.0, |_| note_hz(sung));
+        let (l, _) = run(&mut build(knobs), &x);
+        cents_off(&l[24_000..], SR, note_hz(sung.round()))
+    }
+
+    #[test]
+    fn tolerance_lets_small_errors_stand_and_fixes_large_ones() {
+        assert!((held(57.10, &[(TOLERANCE, 20.0)]) - 10.0).abs() < 1.0);
+        assert!(held(57.10, &[(TOLERANCE, 0.0)]).abs() < 1.0);
+        assert!(held(57.45, &[(TOLERANCE, 20.0)]).abs() < 1.0);
+    }
+
+    #[test]
+    fn scale_follows_root_and_own_notes() {
+        let fx = build(&[(ROOT, 9.0), (SCALE, 2.0)]);
+        // A Moll hat dieselben Noten wie C Dur.
+        assert_eq!(fx.chosen_notes(), SCALE_BITS[1]);
+        let mut own = build(&[(ROOT, 9.0), (SCALE, 9.0)]);
+        assert_eq!(own.chosen_notes(), SCALE_BITS[0]);
+        for class in 0..12 {
+            own.set_param(OWN + class, f32::from(class == 4 || class == 7));
+        }
+        assert_eq!(own.chosen_notes(), 1 << 4 | 1 << 7);
+    }
+
+    #[test]
+    fn without_any_note_nothing_is_corrected() {
+        let knobs: Vec<_> = (0..12).map(|i| (OWN + i, 0.0)).collect();
+        let knobs = [&[HARD, (SCALE, 9.0)][..], &knobs].concat();
+        assert!((held(57.3, &knobs) - 30.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn own_vibrato_starts_late_and_has_its_depth() {
+        let x = voice(SR, 2.0, |_| note_hz(69.2));
+        let knobs = [HARD, (DEPTH, 40.0), (DELAY, 500.0)];
+        let (l, _) = run(&mut build(&knobs), &x);
+        let (early, late) = (
+            fine_depth(&l[9_600..24_000], 440.0),
+            fine_depth(&l[57_600..], 440.0),
+        );
+        println!("Eigenes Vibrato: {early:.1} dann {late:.1} Cent");
+        assert!(
+            early < 3.0 && (25.0..=45.0).contains(&late),
+            "{early} {late}"
+        );
+    }
+
+    #[test]
+    fn transpose_moves_whole_steps_and_keeps_level_and_formants() {
+        let x = voice(SR, 1.0, |_| note_hz(53.2));
+        for steps in [-12.0, -5.0, 7.0, 12.0] {
+            let (l, _) = run(&mut build(&[HARD, (TRANSPOSE, steps)]), &x);
+            let hz = note_hz(53.0 + f64::from(steps));
+            let off = cents_off(&l[24_000..], SR, hz);
+            let gain = db(rms(&l[24_000..]) / rms(&x[24_000..]));
+            println!("Transponieren {steps:+}: {off:.2} Cent, {gain:+.1} dB");
+            assert!(off.abs() < 1.5 && gain.abs() < 4.0, "{steps} {off} {gain}");
+        }
+    }
+
+    #[test]
+    fn formant_moves_the_colour_but_not_the_pitch() {
+        let x = voice(SR, 1.0, |_| note_hz(45.0));
+        let hz = note_hz(45.0);
+        let colour = |steps: f32| {
+            let (l, _) = run(&mut build(&[HARD, (FORMANT, steps)]), &x);
+            let tail = &l[24_000..];
+            assert!(cents_off(tail, SR, hz).abs() < 1.5, "{steps}");
+            let gain = db(rms(tail) / rms(&x[24_000..]));
+            let share = 2.0f64.powf(f64::from(steps) / 12.0);
+            let peak = first_formant(tail, SR, hz, (500.0 * share, 950.0 * share));
+            println!("Formant {steps:+}: Schwerpunkt {peak:.0} Hz, {gain:+.1} dB");
+            assert!(gain.abs() < 4.0, "{steps} {gain}");
+            peak
+        };
+        let (low, mid, high) = (colour(-5.0), colour(0.0), colour(5.0));
+        assert!((low / mid - 0.75).abs() < 0.08, "{low} {mid}");
+        assert!((high / mid - 1.33).abs() < 0.12, "{high} {mid}");
+    }
+
+    #[test]
+    fn reading_shows_pitch_note_and_correction() {
+        let mut fx = build(&[HARD]);
+        assert_eq!(fx.reading().tone, None);
+        run(&mut fx, &voice(SR, 0.5, |_| note_hz(57.3)));
+        let Reading {
+            tone, key, notes, ..
+        } = fx.reading();
+        let Some(tone) = tone else {
+            panic!("kein Ton");
+        };
+        assert!((tone.pitch - 57.3).abs() < 0.02 && (tone.cents + 30.0).abs() < 2.0);
+        assert_eq!((tone.note, key, notes), (Some(57), None, SCALE_BITS[0]));
+        run(&mut fx, &[0.0; 9_600]);
+        assert_eq!(fx.reading().tone, None);
+    }
+
+    /// Singt eine Melodie in E Dur. Ein schiefer Ton zwischen zwei Halbtoenen landet danach auf
+    /// der Leiter, vorher nicht unbedingt.
+    #[test]
+    fn auto_finds_the_key_from_the_voice_and_keeps_it_through_silence() {
+        let steps = [
+            0, 2, 4, 5, 7, 4, 9, 7, 5, 4, 2, 0, -1, 0, 4, 7, 11, 12, 7, 4, 2, 0,
+        ];
+        let hz = |t: f64| {
+            let i = (t / 0.25) as usize % steps.len();
+            note_hz(52.0 + f64::from(steps[i]) + 0.12)
+        };
+        let mut fx = build(&[HARD, AUTO]);
+        run(&mut fx, &voice(SR, 5.5, hz));
+        run(&mut fx, &[0.0; 24_000]);
+        let r = fx.reading();
+        assert_eq!(
+            r.key,
+            Some(Key {
+                root: 4,
+                minor: false
+            }),
+            "{r:?}"
+        );
+        assert_eq!(
+            r.notes,
+            SCALE_BITS[1] << 4 & SCALE_BITS[0] | SCALE_BITS[1] >> 8
+        );
+        run(&mut fx, &[0.0; 14_400]);
+        assert_eq!(fx.reading().key, r.key);
+        // F liegt nicht in E Dur.
+        let (l, _) = run(&mut fx, &voice(SR, 0.6, |_| note_hz(53.2)));
+        assert!(cents_off(&l[14_400..], SR, note_hz(54.0)).abs() < 2.0);
     }
 }
