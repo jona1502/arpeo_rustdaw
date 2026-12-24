@@ -32,21 +32,49 @@ pub fn path_for(project: &Path) -> PathBuf {
     project.with_extension("controller.json")
 }
 
-/// Schreibt die Zuweisungen, ohne welche entfernt es die Datei.
+/// Schreibt die Zuweisungen, ohne welche entfernt es die Datei. Liegt dort eine, die nicht die
+/// eigene ist (`own`), bekommt sie vorher einen freien Namen, den der Text nennt.
 ///
 /// # Errors
 ///
-/// Wenn sich die Datei nicht schreiben oder entfernen lässt.
-pub fn save(project: &Path, map: &MidiMap, _own: bool) -> io::Result<Option<String>> {
+/// Wenn sich die Datei nicht schreiben, entfernen oder umbenennen lässt.
+pub fn save(project: &Path, map: &MidiMap, own: bool) -> io::Result<Option<String>> {
     let path = path_for(project);
+    let aside = if own { None } else { set_aside(&path)? };
     if map.is_empty() {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(None),
+            _ => Ok(aside),
         };
     }
     write_atomic(&path, encode(map).as_bytes())?;
-    Ok(None)
+    Ok(aside)
+}
+
+/// Benennt die fremde Datei `path` um, wenn es sie gibt: `p.controller.alt.json`, dann
+/// `p.controller.alt 2.json` und so weiter.
+fn set_aside(path: &Path) -> io::Result<Option<String>> {
+    let taken = |path: &Path| match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    if !taken(path)? {
+        return Ok(None);
+    }
+    for n in 1..1000 {
+        let to = path.with_extension(match n {
+            1 => "alt.json".to_owned(),
+            n => format!("alt {n}.json"),
+        });
+        if !taken(&to)? {
+            std::fs::rename(path, &to)?;
+            let name = to.file_name().unwrap_or_default().to_string_lossy();
+            let text = format!("Fremde MIDI Zuweisungen liegen jetzt in {name}");
+            return Ok(Some(text));
+        }
+    }
+    Err(io::Error::other("zu viele alte Dateien"))
 }
 
 /// Liest die Zuweisungen. Fehlt die Datei, gibt es keine. Der Text sagt, was nicht ging.

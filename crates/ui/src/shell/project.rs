@@ -79,6 +79,9 @@ pub(super) struct ProjectFiles {
     saved: ProjectDocument,
     /// Die gespeicherten MIDI Zuweisungen.
     midi_saved: MidiMap,
+    /// Ob die Datei der Zuweisungen genau das enthält, was hier zuletzt gelesen oder
+    /// geschrieben wurde. Nur dann darf Speichern sie ersetzen oder löschen.
+    midi_own: bool,
     /// Stand der Historie beim letzten Wechsel des Projekts.
     history_base: u64,
     /// Der Schlüssel, für den `chrome.unsaved` gilt.
@@ -119,6 +122,7 @@ impl ProjectFiles {
                 master_volume_db: 0.0,
             },
             midi_saved: MidiMap::default(),
+            midi_own: false,
             history_base: 0,
             checked: None,
             busy: false,
@@ -448,6 +452,7 @@ impl Shell {
         // Vor der Historie: offene Bewegungen gehören zum alten Projekt.
         self.set_midi_map(MidiMap::default(), cx);
         self.files.midi_saved = MidiMap::default();
+        self.files.midi_own = false;
         let assets = asset_table(document, probed);
         self.plugin_instances
             .replace(&document.project, &document.plugins);
@@ -503,6 +508,7 @@ impl Shell {
 
     /// Die MIDI Zuweisungen zum gerade geöffneten Projekt.
     fn load_midi(&mut self, (map, problem): Controllers, cx: &mut Context<Self>) {
+        self.files.midi_own = problem.is_none() && !map.is_empty();
         self.set_midi_map(map, cx);
         self.files.midi_saved = self.midi_map(cx);
         self.files.checked = None;
@@ -513,11 +519,13 @@ impl Shell {
     }
 
     /// Die Zuweisungen, die mit dem Projekt nach `file` zu schreiben sind, `None` wenn ihre
-    /// Datei schon stimmt. Eine unlesbare Datei bleibt so liegen, bis es etwas Neues gibt.
-    fn midi_to_save(&self, file: &Path, cx: &App) -> Option<MidiMap> {
+    /// Datei schon stimmt, und ob die Datei dort die eigene ist. Eine unlesbare Datei bleibt so
+    /// liegen, bis es etwas Neues gibt.
+    fn midi_to_save(&self, file: &Path, cx: &App) -> Option<(MidiMap, bool)> {
         let map = self.midi_map(cx);
         let elsewhere = self.files.file.as_deref() != Some(file);
-        (elsewhere || map != self.files.midi_saved).then_some(map)
+        (elsewhere || map != self.files.midi_saved)
+            .then_some((map, !elsewhere && self.files.midi_own))
     }
 
     /// Schließt alle Fenster, die zum alten Projekt gehören.
@@ -1019,7 +1027,10 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
         .background_spawn(async move {
             let saved = writing.save(&request)?;
             // Erst danach: den neuen Ordner gibt es sonst noch nicht.
-            let midi = midi.map(|map| (writing.save_controllers(&request.file, &map, true), map));
+            let midi = midi.map(|(map, own)| {
+                let result = writing.save_controllers(&request.file, &map, own);
+                (result, map, own)
+            });
             Ok::<_, String>((saved, midi))
         })
         .await;
@@ -1027,20 +1038,22 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
         shell.files.saving = false;
         match result {
             Ok((saved, midi)) => {
-                let failed = match midi {
-                    Some((Ok(_), map)) => {
+                let note = match midi {
+                    Some((Ok(note), map, _)) => {
+                        shell.files.midi_own = !map.is_empty();
                         shell.files.midi_saved = map;
-                        None
+                        note
                     }
-                    Some((Err(e), _)) => {
+                    Some((Err(e), _, own)) => {
+                        shell.files.midi_own = own;
                         shell.files.midi_saved = MidiMap::default();
-                        Some(e)
+                        Some(format!("MIDI Zuweisungen nicht gespeichert: {e}"))
                     }
                     None => None,
                 };
                 shell.finish_save(saved, file, cx);
-                if let Some(e) = failed {
-                    shell.say(format!("MIDI Zuweisungen nicht gespeichert: {e}"), cx);
+                if let Some(note) = note {
+                    shell.say(note, cx);
                 }
                 Ok(())
             }
