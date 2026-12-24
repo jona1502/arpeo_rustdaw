@@ -29,6 +29,8 @@
 #[cfg(test)]
 mod bench;
 mod key;
+#[cfg(test)]
+mod live;
 mod melody;
 #[cfg(test)]
 pub(super) mod probe;
@@ -80,8 +82,8 @@ const RANGES: [(f32, f32); 5] = [
 ];
 
 /// Regler des Effekts. Ab 16 stehen die zwoelf Noten der Tonleiter "Eigene", danach zwei Regler
-/// fuer den Ausdruck.
-pub const PARAMS: [Param; 30] = [
+/// fuer den Ausdruck und der Schalter fuer 0 ms.
+pub const PARAMS: [Param; 31] = [
     Param::choice("Modus", &["Natürlich", "Hart"], 0),
     Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::choice("Grundton", NOTES, 0),
@@ -112,6 +114,7 @@ pub const PARAMS: [Param; 30] = [
     Param::toggle("H", true),
     Param::percent("Flex", 0.0),
     Param::linear("Vibrato", (-12.0, 12.0), 0.0, Unit::None),
+    Param::choice("Live", &["Aus", "An"], 0),
 ];
 const MODE: usize = 0;
 const KEY: usize = 1;
@@ -133,8 +136,11 @@ const OWN: usize = 16;
 const FLEX: usize = 28;
 /// Gesungenes Vibrato, das erzeugte steht bei `DEPTH`.
 const SUNG: usize = 29;
+const LIVE: usize = 30;
 
 const LATENCY_SECS: f32 = 0.02;
+/// So lange blendet "Live" zwischen verzoegertem und sofortigem Signal.
+const SWITCH_SECS: f32 = 0.01;
 /// Abtastrate, fuer die alle Puffer mindestens reichen.
 const ROOM_SR: f32 = 192_000.0;
 const MIN_SR: f32 = 8_000.0;
@@ -147,7 +153,7 @@ const NATURAL_PATIENCE: Patience = Patience {
     most: 0.14,
 };
 const HARD_PATIENCE: Patience = Patience {
-    step: 0.02,
+    step: 0.012,
     sway: 0.1,
     most: 0.12,
 };
@@ -174,6 +180,17 @@ const IN_TUNE: (f32, f32) = (3.0, 6.0);
 const CALM_SECS: f32 = 0.08;
 /// Groesste Aenderung der Periode, mit der ein Versatz zum Original abgebaut wird (10 Cent).
 const CATCH_UP: f64 = 0.006;
+/// So viele Perioden darf bei "Live" die Marke einer richtigen Stimme nach der Mitte des Stuecks
+/// liegen, gelesen wird jetzt. Der zweite Wert gilt beim Mischen mit dem Original.
+const NEAR: (f64, f64) = (0.03, 0.1);
+/// "Live" mit kleiner Korrektur: die Stuecke wechseln in diesem Teil einer Periode vor dem Puls,
+/// statt sich ganz zu ueberlappen. So ist weniger vorauszusagen. Gilt bis zu dieser Aenderung der
+/// Periode und dauert mindestens so viele Sekunden, sonst knickt es.
+const SHORT: (f64, f64) = (0.5, 0.2);
+const SHORT_SECS: f64 = 0.002;
+/// Dann liegt eine Marke mindestens so viele Perioden zurueck. Naeher am Jetzt waere sie nur
+/// geschaetzt.
+const BEHIND: f64 = 0.5;
 const GRAINS: usize = 10;
 
 /// Was der Effekt gerade hoert und tut, fuer die Anzeige.
@@ -214,9 +231,10 @@ pub(super) fn to_hz(semis: f32) -> f32 {
 #[derive(Clone, Copy)]
 struct Grain {
     centre: f64,
-    /// Breite der linken und rechten Flanke in Samples.
+    /// Breite der steigenden Flanke vor der Mitte.
     left: f64,
-    right: f64,
+    /// Beginn und Breite der fallenden Flanke.
+    fall: (f64, f64),
     /// Ganzzahliger Abstand, um den gelesen wird, der Bruchteil steckt in `kernel`.
     back: u64,
     /// Derselbe Abstand mit Bruchteil.
@@ -242,7 +260,11 @@ enum Dry {
 pub struct Tuner {
     sr: f32,
     max_sr: f32,
+    /// Latenz ohne "Live".
     latency: usize,
+    /// Anteil des Signals ohne Verzoegerung, 1 bei "Live".
+    live: f32,
+    live_step: f32,
     values: [f32; PARAMS.len()],
     mix: Smoothed,
     mix_coef: f32,
@@ -261,7 +283,10 @@ pub struct Tuner {
     grains: [Grain; GRAINS],
     /// Mitte des naechsten Stuecks.
     next: f64,
-    /// Flankenbreite des letzten Stuecks.
+    /// Breite der naechsten steigenden Flanke in Perioden, `None` solange sich die Stuecke ganz
+    /// ueberlappen.
+    flank: Option<f64>,
+    /// Periode beim letzten Stueck.
     width: f64,
     dry: Dry,
     finder: KeyFinder,
@@ -295,12 +320,14 @@ impl Tuner {
             48_000.0
         };
         let max_sr = sr.max(ROOM_SR);
-        // Latenz, anderthalb laengste Perioden (Formant tiefer) und Rand.
-        let room = (max_sr * (LATENCY_SECS + 1.5 / track::MIN_HZ)) as usize + 64;
+        // Latenz und drei laengste Perioden: Rueckstand bei "Live", tiefer Formant und Rand.
+        let room = (max_sr * (LATENCY_SECS + 3.0 / track::MIN_HZ)) as usize + 64;
         let mut t = Self {
             sr,
             max_sr,
             latency: 0,
+            live: 0.0,
+            live_step: 1.0,
             values: PARAMS.map(|p| p.default),
             mix: Smoothed::new(1.0),
             mix_coef: 1.0,
@@ -316,7 +343,7 @@ impl Tuner {
             grains: [Grain {
                 centre: 0.0,
                 left: 1.0,
-                right: 1.0,
+                fall: (0.0, 1.0),
                 back: 0,
                 lag: 0.0,
                 kernel: [0.0; TAPS],
@@ -325,6 +352,7 @@ impl Tuner {
                 on: false,
             }; GRAINS],
             next: 0.0,
+            flank: None,
             width: 1.0,
             dry: Dry::On,
             finder: KeyFinder::new(),
@@ -520,7 +548,7 @@ impl Tuner {
             (Dry::On, Some((period, target))) => {
                 // Das erste Stueck liegt genau auf der Kopie, der Einstieg ist phasengleich.
                 let period = f64::from(period);
-                let latency = self.latency as f64;
+                let latency = self.latency_samples() as f64;
                 let mut mark = self.tracker.mark_near(now + period - latency);
                 if mark + latency <= now + 0.5 * period {
                     mark += period;
@@ -531,16 +559,21 @@ impl Tuner {
             }
             (Dry::Off | Dry::Out(..), Some((period, target))) => {
                 let period = f64::from(period);
-                if now >= self.next - period {
+                if now >= self.next - self.flank.unwrap_or(1.0) * period {
                     let centre = self.next;
-                    let mark = self.tracker.mark_near(centre - self.latency as f64);
+                    let mark = if self.is_live() {
+                        self.past_mark(centre, period)
+                    } else {
+                        self.tracker.mark_near(centre - self.latency as f64)
+                    };
                     self.launch(mark, centre, period, target);
                 }
             }
-            (Dry::Off, None) if now >= self.next - self.width => {
+            (Dry::Off, None) if now >= self.next - self.flank.unwrap_or(1.0) * self.width => {
                 // Die Kopie uebernimmt die Stelle des naechsten Stuecks.
                 let end = self.next.max(now + 0.25 * self.width);
                 self.dry = Dry::In(end, end - now);
+                self.release(now, end - now);
             }
             _ => {}
         }
@@ -555,11 +588,39 @@ impl Tuner {
             return wanted;
         }
         let ease = ((full - 100.0 * self.effort) / (full - still)).clamp(0.0, 1.0);
-        let ahead = back - self.latency as f64;
+        let ahead = back - self.latency_samples() as f64;
         let ahead = ahead - (ahead / period).round() * period;
         let most = CATCH_UP * period;
         let follow = period - (0.1 * ahead).clamp(-most, most);
         wanted + (follow - wanted) * f64::from(ease)
+    }
+
+    fn is_live(&self) -> bool {
+        self.choice(LIVE) == 1
+    }
+
+    /// Juengste Marke, deren Stueck um `centre` nie in die Zukunft liest. Der Rueckstand liegt
+    /// zwischen 0 und einer Periode, mit verschobenen Formanten bis zu einer halben mehr.
+    fn past_mark(&mut self, centre: f64, period: f64) -> f64 {
+        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let least = if speed == 1.0 {
+            // Eine Stimme, die schon richtig ist, soll nicht um eine Periode kippen.
+            let near = if self.mix.get() < 1.0 { NEAR.1 } else { NEAR.0 };
+            let steady = 100.0 * self.effort < IN_TUNE.1;
+            (if steady { -near } else { BEHIND }) * period
+        } else {
+            (1.0 - speed.min(1.0 / speed)) * period + TAPS as f64
+        };
+        let last = centre - least;
+        let mark = self.tracker.mark_near(last);
+        if mark > last { mark - period } else { mark }
+    }
+
+    /// Laesst Stuecke, die darauf warten, ab `from` in der Zeit `len` ausklingen.
+    fn release(&mut self, from: f64, len: f64) {
+        for g in self.grains.iter_mut().filter(|g| g.on && g.fall.0 > from) {
+            g.fall = (from, len);
+        }
     }
 
     fn launch(&mut self, mark: f64, centre: f64, period: f64, target: f32) {
@@ -567,23 +628,47 @@ impl Tuner {
         self.next = centre + spacing;
         self.width = period;
         let now = self.now as f64;
-        // Lesestelle = Zeit - (Mitte - Marke), nie aus der Zukunft.
-        let back = (centre - mark).clamp(TAPS as f64, (self.lines[0].len() - TAPS) as f64);
+        // Lesestelle = Zeit - (Mitte - Marke), nie aus der Zukunft. Ganz nah am Jetzt fehlen die
+        // Werte zum gebrochenen Lesen, dort reicht das naechste Sample.
+        let mut back = (centre - mark).clamp(0.0, (self.lines[0].len() - TAPS) as f64);
+        if back < TAPS as f64 / 2.0 {
+            back = back.round();
+        }
         let whole = back.ceil();
         // Hoehere Formanten: schneller lesen und im selben Mass kuerzer, sonst laegen vier Perioden
         // im Stueck.
         let speed = f64::from((self.formant.get() / 12.0).exp2());
         let reach = period / speed.max(1.0);
+        let ratio = spacing / period;
+        let left = period.min(centre - now).max(1.0).min(reach);
+        if self.flank.is_some() {
+            self.release(now, left);
+        }
+        let near = self.is_live() && speed == 1.0 && (ratio - 1.0).abs() < SHORT.1;
+        self.flank = near.then(|| {
+            SHORT
+                .0
+                .max(SHORT_SECS * f64::from(self.sr) / period)
+                .min(1.0)
+        });
         let grain = Grain {
             centre,
-            left: period.min(centre - now).max(1.0).min(reach),
-            right: reach,
+            left,
+            // Ein Stueck mit kurzer Flanke haelt, bis das naechste beginnt.
+            fall: match self.flank {
+                Some(flank) => (centre + 2.0 * period, flank * period),
+                None => (centre, reach),
+            },
             speed,
             back: whole as u64,
             lag: back,
             kernel: self.sinc.kernel((whole - back) as f32),
             // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
-            gain: (spacing / period * speed.max(1.0)).sqrt() as f32,
+            gain: if self.flank.is_some() {
+                1.0
+            } else {
+                (ratio * speed.max(1.0)).sqrt() as f32
+            },
             on: true,
         };
         if let Some(slot) = self.grains.iter_mut().find(|g| !g.on) {
@@ -594,8 +679,18 @@ impl Tuner {
     /// Ein Ausgangswert je Kanal aus Kopie und Stuecken.
     fn render(&mut self) -> ([f32; 2], [f32; 2]) {
         let now = self.now as f64;
+        let goal = f32::from(self.is_live());
+        self.live += (goal - self.live).clamp(-self.live_step, self.live_step);
         let copy = self.now.wrapping_sub(self.latency as u64);
-        let dry = [self.lines[0].get(copy), self.lines[1].get(copy)];
+        let dry = [0, 1].map(|i| {
+            let line = &self.lines[i];
+            // An den Enden genau das Original.
+            match self.live {
+                0.0 => line.get(copy),
+                1.0 => line.get(self.now),
+                part => line.get(copy) + (line.get(self.now) - line.get(copy)) * ease(part),
+            }
+        });
         let level = match self.dry {
             Dry::On => 1.0,
             Dry::Off => 0.0,
@@ -605,19 +700,21 @@ impl Tuner {
         let mut wet = dry.map(|v| v * level);
         for g in self.grains.iter_mut().filter(|g| g.on) {
             let away = now - g.centre;
-            if away >= g.right {
+            let gone = now - g.fall.0;
+            if gone >= g.fall.1 {
                 g.on = false;
                 continue;
             }
             if away < -g.left {
                 continue;
             }
-            let edge = if away < 0.0 {
-                -away / g.left
-            } else {
-                away / g.right
-            };
-            let w = hann(edge) as f32 * g.gain;
+            let mut w = g.gain;
+            if away < 0.0 {
+                w *= hann(-away / g.left) as f32;
+            }
+            if gone > 0.0 {
+                w *= hann(gone / g.fall.1) as f32;
+            }
             if g.speed == 1.0 {
                 let at = self.now.wrapping_sub(g.back);
                 for (out, line) in wet.iter_mut().zip(&self.lines) {
@@ -648,6 +745,7 @@ impl Effect for Tuner {
             g.on = false;
         }
         self.now = 0;
+        self.live = f32::from(self.is_live());
         self.dry = Dry::On;
         self.finder.reset();
         self.melody.clear();
@@ -677,6 +775,7 @@ impl Effect for Tuner {
         self.sr = sr.clamp(MIN_SR, self.max_sr);
         self.latency = (self.sr * LATENCY_SECS).round() as usize;
         self.mix_coef = coef(0.01, self.sr);
+        self.live_step = 1.0 / (SWITCH_SECS * self.sr);
         self.tracker.set_sample_rate(self.sr);
         self.apply_range();
         self.reset();
@@ -721,12 +820,18 @@ impl RackEffect for Tuner {
             FORMANT => self.formant.set(value, -12.0, 12.0, !self.primed),
             DEPTH => self.depth.set(value, 0.0, 100.0, !self.primed),
             RANGE => self.apply_range(),
+            LIVE if !self.primed => self.live = value,
             MIX => self.mix.set(value, 0.0, 1.0, !self.primed),
             _ => {}
         }
     }
 
+    /// Folgt sofort dem Schalter "Live".
     fn latency_samples(&self) -> usize {
+        if self.is_live() { 0 } else { self.latency }
+    }
+
+    fn max_latency_samples(&self) -> usize {
         self.latency
     }
 

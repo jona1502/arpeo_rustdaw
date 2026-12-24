@@ -172,9 +172,15 @@ pub trait RackEffect: Effect + Send {
     /// ein fremder Index oder ein nicht endlicher Wert aendert nichts. Stetige Werte gleiten.
     fn set_param(&mut self, index: usize, value: f32);
 
-    /// Verzoegerung in Samples. Fest nach dem Bau, unabhaengig von den Reglern.
+    /// Verzoegerung in Samples. Fest nach dem Bau, ausser ein Schalter wie "Live" aendert sie,
+    /// dann gilt der neue Wert sofort nach [`RackEffect::set_param`].
     fn latency_samples(&self) -> usize {
         0
+    }
+
+    /// Groesste Verzoegerung in Samples, die ein Schalter einstellen kann.
+    fn max_latency_samples(&self) -> usize {
+        self.latency_samples()
     }
 
     /// Laengste Stille in ms, nach der noch etwas herauskommen kann.
