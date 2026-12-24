@@ -303,6 +303,32 @@ fn studio_effects_do_not_allocate() {
 }
 
 #[test]
+fn a_meter_with_its_tap_does_not_allocate() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertKind, InsertTarget, TAP_FRAMES};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    tx.collect_meters();
+    tx.send(Command::SetInsertKind {
+        target: InsertTarget::Track(0),
+        slot: 0,
+        kind: Some(InsertKind::Rack(RackKind::Loudness)),
+    })
+    .unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut meter = tx.take_meters().remove(0);
+    let mut buf = vec![0.0f32; 2 * 512];
+    let before = (allocs(), frees());
+    // Weiter, als der Ring reicht: auch das Verwerfen kostet nichts.
+    for _ in 0..TAP_FRAMES / 512 + 50 {
+        engine.render(&mut buf);
+    }
+    assert_eq!((allocs(), frees()), before);
+    assert!(meter.tap.dropped_frames() > 0);
+    assert_eq!(meter.tap.read(&mut buf), 512);
+}
+
+#[test]
 fn graph_process_does_not_allocate() {
     use rustdaw_engine::graph::{Edge, Graph, GraphProcessor, Node, Ports, Sidechain};
 
