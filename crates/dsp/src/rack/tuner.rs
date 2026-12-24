@@ -1054,6 +1054,24 @@ mod tests {
     }
 
     #[test]
+    fn a_faint_high_tail_after_a_low_tone_is_not_a_note() {
+        let mut worst = 0.0f32;
+        for buzz in [74.0, 76.0, 78.0] {
+            let mut fx = build(&[HARD]);
+            let mut x = voice(SR, 1.5, |_| note_hz(50.0));
+            // Kurzer Rest ganz oben, wie beim Ausklingen eines Wortes.
+            x.extend(voice(SR, 0.04, |_| note_hz(buzz)).iter().map(|v| 0.02 * v));
+            x.extend([0.0; 4_800]);
+            for c in x.chunks_mut(96) {
+                fx.process(c, &mut c.to_vec());
+                worst = worst.max(fx.reading().tone.map_or(0.0, |t| t.pitch));
+            }
+        }
+        println!("Hoechste gemeldete Tonhoehe: {worst:.1}");
+        assert!(worst < 70.0, "{worst}");
+    }
+
+    #[test]
     fn a_breathy_low_voice_is_followed_without_gaps() {
         for s in judged(style("hauchig"), &[HARD], &[38.0]) {
             println!("Tief und hauchig: {s:.2?}");
