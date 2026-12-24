@@ -1,6 +1,6 @@
 //! Tonhoehen Korrektur fuer eine einstimmige Stimme.
 //!
-//! Die Erkennung (YIN) steht im Modul `track`. Verschoben wird im Zeitbereich periodensynchron (PSOLA nach
+//! Die Erkennung steht im Modul `track`. Verschoben wird im Zeitbereich periodensynchron (PSOLA nach
 //! Lent): jede Periode wird als zwei Perioden breites Stueck unveraendert kopiert und im Abstand
 //! der neuen Periode wieder abgelegt. Weil der Inhalt eines Stuecks gleich bleibt, bleiben die
 //! Formanten stehen, nur der Takt der Stimmbaender aendert sich.
@@ -9,15 +9,27 @@
 //! gleichmaessig und braucht nur eine halbe Periode Vorlauf. Die Latenz von 20 ms gleicht zugleich
 //! die Verspaetung der Erkennung aus.
 //!
-//! Eine Stimme, die hoechstens 3 Cent neben der Note liegt, bleibt so. Der Effekt rueckt dann in
-//! etwa einer halben Sekunde zeitgleich auf das Original, damit "Mix" keinen Kammfilter ergibt.
-//! Solange korrigiert wird, schweben beide Signale beim Mischen gegeneinander.
+//! Zwei Arten: "Hart" legt den Ausgang genau auf die Note, auch Vibrato verschwindet, und springt
+//! mit der naechsten Periode. "Natuerlich" verschiebt die Stimme nur um das, was der Mitte des Tons
+//! fehlt, getrennt schnell im Ton und beim Wechsel. Was unter "Toleranz" liegt, bleibt stehen, und
+//! lange Toene behalten ihren Ausdruck.
+//!
+//! Die Noten kommen aus Grundton und Tonleiter oder, mit "Tonart" auf Auto, aus dem Gesang selbst
+//! (Modul `key`). Der erkannte Vorrat wechselt nur zwischen zwei Toenen.
+//!
+//! Mit "Mix" unter 100 % rueckt eine Stimme, die hoechstens 3 Cent neben der Note liegt, in etwa
+//! einer halben Sekunde zeitgleich auf das Original, damit kein Kammfilter entsteht. Solange
+//! korrigiert wird, schweben beide Signale beim Mischen gegeneinander.
 //!
 //! Stimmlose Laute und Stille laufen unveraendert durch, nur um die Latenz verzoegert. Der Wechsel
 //! passiert in der Flanke eines Stuecks und ist dort phasengleich.
 //!
 //! Alle Puffer entstehen im Konstruktor, `process` allokiert, sperrt und paniert nicht.
 
+#[cfg(test)]
+mod bench;
+mod key;
+mod melody;
 #[cfg(test)]
 pub(super) mod probe;
 pub(super) mod track;
@@ -26,32 +38,95 @@ use super::{Param, RackEffect, Unit};
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
+pub use key::Key;
+use key::KeyFinder;
+use melody::{Melody, Patience};
 use track::{Line, Sinc, TAPS, Tracker, hann};
 
 pub(super) const NOTES: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
 ];
-const SCALES: &[&str] = &["Chromatisch", "Dur", "Moll", "Pentatonisch"];
-/// Halbtoene je Tonleiter als Bits ab dem Grundton.
-const SCALE_BITS: [u16; 4] = [
+const SCALES: &[&str] = &[
+    "Chromatisch",
+    "Dur",
+    "Moll",
+    "Harmonisch Moll",
+    "Dur Pentatonik",
+    "Moll Pentatonik",
+    "Blues",
+    "Dorisch",
+    "Mixolydisch",
+    "Eigene",
+];
+/// Halbtoene je Tonleiter als Bits ab dem Grundton, "Eigene" steht in den Schaltern.
+const SCALE_BITS: [u16; 9] = [
     0b1111_1111_1111,
     0b1010_1011_0101,
     0b0101_1010_1101,
+    0b1001_1010_1101,
     0b0010_1001_0101,
+    0b0100_1010_1001,
+    0b0100_1110_1001,
+    0b0110_1010_1101,
+    0b0110_1011_0101,
 ];
 /// Tonhoehe je Stimmlage in Hz.
-const RANGES: [(f32, f32); 3] = [(62.0, 400.0), (90.0, 700.0), (150.0, 1_100.0)];
+const RANGES: [(f32, f32); 5] = [
+    (62.0, 1_100.0),
+    (62.0, 400.0),
+    (90.0, 600.0),
+    (130.0, 800.0),
+    (190.0, 1_100.0),
+];
 
-/// Regler des Effekts.
-pub const PARAMS: [Param; 7] = [
+/// Regler des Effekts. Die letzten zwoelf sind die Noten der Tonleiter "Eigene".
+pub const PARAMS: [Param; 28] = [
+    Param::choice("Modus", &["Natürlich", "Hart"], 0),
+    Param::choice("Tonart", &["Auto", "Fest"], 1),
     Param::choice("Grundton", NOTES, 0),
     Param::choice("Tonleiter", SCALES, 0),
-    Param::linear("Tempo", (0.0, 400.0), 20.0, Unit::Ms),
-    Param::percent("Natürlich", 0.2),
-    Param::linear("Feinstimmung", (-100.0, 100.0), 0.0, Unit::None),
-    Param::choice("Stimmlage", &["Tief", "Mittel", "Hoch"], 1),
+    Param::linear("Tempo", (0.0, 400.0), 25.0, Unit::Ms),
+    Param::linear("Übergang", (0.0, 400.0), 60.0, Unit::Ms),
+    Param::linear("Toleranz", (0.0, 50.0), 8.0, Unit::None),
+    Param::percent("Natürlich", 0.5),
+    Param::linear("Vib. Tiefe", (0.0, 100.0), 0.0, Unit::None),
+    Param::linear("Vib. Rate", (3.0, 9.0), 5.5, Unit::Hz),
+    Param::linear("Vib. Start", (0.0, 1_000.0), 300.0, Unit::Ms),
+    Param::linear("Formant", (-12.0, 12.0), 0.0, Unit::None),
+    Param::linear("Transponieren", (-12.0, 12.0), 0.0, Unit::None),
+    Param::linear("Stimmung", (415.0, 466.0), 440.0, Unit::Hz),
+    Param::choice("Stimmlage", &["Auto", "Bass", "Tenor", "Alt", "Sopran"], 0),
     Param::percent("Mix", 1.0),
+    Param::toggle("C", true),
+    Param::toggle("C#", true),
+    Param::toggle("D", true),
+    Param::toggle("D#", true),
+    Param::toggle("E", true),
+    Param::toggle("F", true),
+    Param::toggle("F#", true),
+    Param::toggle("G", true),
+    Param::toggle("G#", true),
+    Param::toggle("A", true),
+    Param::toggle("A#", true),
+    Param::toggle("H", true),
 ];
+const MODE: usize = 0;
+const KEY: usize = 1;
+const ROOT: usize = 2;
+const SCALE: usize = 3;
+const TEMPO: usize = 4;
+const CHANGE: usize = 5;
+const TOLERANCE: usize = 6;
+const NATURAL: usize = 7;
+const DEPTH: usize = 8;
+const RATE: usize = 9;
+const DELAY: usize = 10;
+const FORMANT: usize = 11;
+const TRANSPOSE: usize = 12;
+const PITCH: usize = 13;
+const RANGE: usize = 14;
+const MIX: usize = 15;
+const OWN: usize = 16;
 
 const LATENCY_SECS: f32 = 0.02;
 /// Abtastrate, fuer die alle Puffer mindestens reichen.
@@ -59,23 +134,59 @@ const ROOM_SR: f32 = 192_000.0;
 const MIN_SR: f32 = 8_000.0;
 /// Groesster Betrag eines Eingangswerts.
 const MAX_INPUT: f32 = 1.0e4;
-/// Vorsprung in Halbtoenen, den eine andere Note braucht, damit nichts flattert.
-const STICKY: f32 = 0.2;
-/// So lange muss eine Note klingen, bis der Vorsprung voll gilt. Der Einsatz ist noch ungenau.
-const SETTLE_SECS: f32 = 0.06;
-/// Zeit, ueber die "Natuerlich" die mittlere Tonhoehe bildet.
-const DRIFT_SECS: f32 = 0.15;
+/// Geduld bei der Wahl der Note in den beiden Arten.
+const NATURAL_PATIENCE: Patience = Patience {
+    step: 0.03,
+    sway: 0.1,
+    most: 0.14,
+};
+const HARD_PATIENCE: Patience = Patience {
+    step: 0.02,
+    sway: 0.1,
+    most: 0.12,
+};
+/// Laengste Zeit, ueber die sich die Mitte eines Tons bildet.
+const CENTRE_SECS: f32 = 0.2;
+/// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
+const RELAX: (f32, f32) = (0.1, 0.4);
+/// Einschwingen des eigenen Vibratos.
+const SWELL_SECS: f32 = 0.25;
 /// Bis zur ersten Zahl (Cent) gilt eine Stimme als richtig, ab der zweiten wird voll korrigiert.
 const IN_TUNE: (f32, f32) = (3.0, 6.0);
 /// So lange muss die Korrektur klein bleiben, damit Vibrato nicht als richtig gilt.
 const CALM_SECS: f32 = 0.08;
 /// Groesste Aenderung der Periode, mit der ein Versatz zum Original abgebaut wird (10 Cent).
 const CATCH_UP: f64 = 0.006;
-const GRAINS: usize = 8;
+const GRAINS: usize = 10;
 
-/// Tonhoehe in Halbtoenen (MIDI) aus der Frequenz und zurueck.
-fn to_semis(hz: f32) -> f32 {
-    69.0 + 12.0 * (hz / 440.0).log2()
+/// Was der Effekt gerade hoert und tut, fuer die Anzeige.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    /// Der laufende Ton, `None` bei stimmlosen Lauten und Stille.
+    pub tone: Option<Tone>,
+    /// Erkannte Tonart, `None` solange sie nicht sicher ist. Sie steht auch bei "Fest" bereit.
+    pub key: Option<Key>,
+    /// Sicherheit des erkannten Vorrats von 0 bis 1.
+    pub sure: f32,
+    /// Noten, auf die gerade gezogen wird, Bit 0 ist C.
+    pub notes: u16,
+}
+
+/// Ein erkannter Ton.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    /// Gesungene Tonhoehe in Halbtoenen (69 ist A bei der eingestellten Stimmung).
+    pub pitch: f32,
+    /// Zielnote ohne Transponieren, `None` ohne erlaubte Note.
+    pub note: Option<i32>,
+    /// Wirkende Korrektur in Cent, ohne Transponieren.
+    pub cents: f32,
+}
+
+/// Weicher Schritt von 0 nach 1.
+fn ease(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 pub(super) fn to_hz(semis: f32) -> f32 {
@@ -91,7 +202,11 @@ struct Grain {
     right: f64,
     /// Ganzzahliger Abstand, um den gelesen wird, der Bruchteil steckt in `kernel`.
     back: u64,
+    /// Derselbe Abstand mit Bruchteil.
+    lag: f64,
     kernel: [f32; TAPS],
+    /// Lesegeschwindigkeit, 1 laesst die Formanten stehen.
+    speed: f64,
     gain: f32,
     on: bool,
 }
@@ -114,11 +229,16 @@ pub struct Tuner {
     values: [f32; PARAMS.len()],
     mix: Smoothed,
     mix_coef: f32,
-    fine: Smoothed,
+    /// Stimmung in Halbtoenen gegen 440 Hz, Formant in Halbtoenen, Tiefe des Vibratos.
+    pitch: Smoothed,
+    formant: Smoothed,
+    depth: Smoothed,
     primed: bool,
     tracker: Tracker,
     sinc: Sinc,
     lines: [Line; 2],
+    /// Aelteste lesbare Stelle in Samples vor jetzt.
+    reach: f64,
     /// Zeit in Samples ab 0.
     now: u64,
     grains: [Grain; GRAINS],
@@ -127,15 +247,21 @@ pub struct Tuner {
     /// Flankenbreite des letzten Stuecks.
     width: f64,
     dry: Dry,
-    note: Option<i32>,
-    /// Alter der Note in Sekunden.
-    age: f32,
-    drift: f32,
+    finder: KeyFinder,
+    melody: Melody,
+    /// Noten in Benutzung, Bit 0 ist C.
+    notes: u16,
+    /// Die letzten Tonhoehen, der mittlere Wert zaehlt.
+    heard: [f32; 3],
+    /// Mitte des laufenden Tons und die Zahl der Werte darin.
+    centre: (f32, f32),
+    turn: f32,
     shift: f32,
     /// Groesste Korrektur der letzten Zeit in Halbtoenen.
     effort: f32,
     /// Ziel in Hz, solange ein Ton erkannt ist.
     target: Option<f32>,
+    tone: Option<Tone>,
 }
 
 impl Tuner {
@@ -148,8 +274,8 @@ impl Tuner {
             48_000.0
         };
         let max_sr = sr.max(ROOM_SR);
-        // Latenz, halbe laengste Periode und Rand.
-        let room = (max_sr * (LATENCY_SECS + 0.5 / track::MIN_HZ)) as usize + 64;
+        // Latenz, anderthalb laengste Perioden (Formant tiefer) und Rand.
+        let room = (max_sr * (LATENCY_SECS + 1.5 / track::MIN_HZ)) as usize + 64;
         let mut t = Self {
             sr,
             max_sr,
@@ -157,10 +283,13 @@ impl Tuner {
             values: PARAMS.map(|p| p.default),
             mix: Smoothed::new(1.0),
             mix_coef: 1.0,
-            fine: Smoothed::new(0.0),
+            pitch: Smoothed::new(0.0),
+            formant: Smoothed::new(0.0),
+            depth: Smoothed::new(0.0),
             primed: false,
             tracker: Tracker::new(sr, max_sr),
             sinc: Sinc::new(),
+            reach: 0.0,
             lines: [Line::new(room), Line::new(room)],
             now: 0,
             grains: [Grain {
@@ -168,81 +297,174 @@ impl Tuner {
                 left: 1.0,
                 right: 1.0,
                 back: 0,
+                lag: 0.0,
                 kernel: [0.0; TAPS],
+                speed: 1.0,
                 gain: 0.0,
                 on: false,
             }; GRAINS],
             next: 0.0,
             width: 1.0,
             dry: Dry::On,
-            note: None,
-            age: 0.0,
-            drift: 0.0,
+            finder: KeyFinder::new(),
+            melody: Melody::default(),
+            notes: SCALE_BITS[0],
+            heard: [0.0; 3],
+            centre: (0.0, 0.0),
+            turn: 0.0,
             shift: 0.0,
             effort: 0.0,
             target: None,
+            tone: None,
         };
+        t.reach = (t.lines[0].len() - TAPS) as f64;
         t.set_sample_rate(sr);
         t
     }
 
+    /// Was gerade erkannt und korrigiert wird. Billig und ohne Allokation, auch im Audio Thread.
+    #[must_use]
+    pub fn reading(&self) -> Reading {
+        Reading {
+            tone: self.tone,
+            key: self.finder.key(),
+            sure: self.finder.sure(),
+            notes: self.notes,
+        }
+    }
+
+    fn choice(&self, index: usize) -> usize {
+        self.values[index] as usize
+    }
+
     fn apply_range(&mut self) {
-        let (low, high) = RANGES[(self.values[5] as usize).min(2)];
+        let (low, high) = RANGES[self.choice(RANGE).min(RANGES.len() - 1)];
         self.tracker.set_range(low, high);
     }
 
-    /// Note der Tonleiter zu `pitch`. Die laufende bleibt, bis eine andere klar naeher ist.
-    fn pick_note(&self, pitch: f32) -> i32 {
-        let bits = SCALE_BITS[(self.values[1] as usize).min(3)];
-        let root = self.values[0] as i32;
-        let allowed = |n: i32| bits >> (n - root).rem_euclid(12) & 1 == 1;
-        let away = |n: i32| (pitch - n as f32).abs();
-        let around = pitch.round() as i32;
-        let best = (around - 3..=around + 3)
-            .filter(|&n| allowed(n))
-            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
-            .unwrap_or(around);
-        let hold = STICKY * (self.age / SETTLE_SECS).min(1.0);
-        match self.note {
-            Some(n) if allowed(n) && away(n) < away(best) + hold => n,
-            _ => best,
+    fn auto(&self) -> bool {
+        self.choice(KEY) == 0
+    }
+
+    /// Noten nach Grundton und Tonleiter oder den Schaltern, Bit 0 ist C.
+    fn chosen_notes(&self) -> u16 {
+        match SCALE_BITS.get(self.choice(SCALE)) {
+            Some(&bits) => {
+                let root = self.choice(ROOT) % 12;
+                (bits << root | bits >> (12 - root)) & SCALE_BITS[0]
+            }
+            None => (self.values[OWN..].iter().rev())
+                .fold(0, |bits, &on| bits << 1 | u16::from(on > 0.5)),
         }
     }
 
     /// Neue Auswertung der Erkennung: Zielnote und Korrektur nachfuehren.
     fn retune(&mut self) {
         let hop = self.tracker.hop_secs();
-        let fine = self.fine.next(coef(0.02, 1.0 / hop)) / 100.0;
+        let slow = coef(0.02, 1.0 / hop);
+        let tuning = self.pitch.next(slow);
+        let depth = self.depth.next(slow) / 100.0;
+        self.formant.next(slow);
         let Some(period) = self.tracker.period() else {
-            (self.note, self.target) = (None, None);
+            self.finder.hear(None, hop);
+            self.melody.clear();
+            (self.target, self.tone) = (None, None);
             (self.shift, self.effort) = (0.0, 0.0);
             return;
         };
-        let pitch = to_semis(self.sr / period);
-        let note = self.pick_note(pitch - fine);
-        if self.note.is_none() || (pitch - self.drift).abs() > 0.8 {
-            self.drift = pitch;
+        let raw = 69.0 + 12.0 * (self.sr / period / 440.0).log2() - tuning;
+        let new = self.target.is_none();
+        self.heard = if new {
+            [raw; 3]
+        } else {
+            [self.heard[1], self.heard[2], raw]
+        };
+        let [a, b, c] = self.heard;
+        let pitch = a.min(b).max(a.max(b).min(c));
+        self.finder.hear(Some(pitch), hop);
+        // Der erkannte Vorrat wechselt nie mitten in einem Ton.
+        if !self.auto() {
+            self.notes = self.chosen_notes();
+        } else if new || self.melody.wavers() {
+            self.notes = self.finder.notes();
         }
-        self.drift += (pitch - self.drift) * coef(DRIFT_SECS, 1.0 / hop);
-        self.age = if self.note == Some(note) {
-            self.age + hop
+        let hard = self.choice(MODE) == 1;
+        let lean = if self.auto() {
+            self.finder.offset()
         } else {
             0.0
         };
-        self.note = Some(note);
-        let natural = self.values[3];
-        let heard = pitch + (self.drift - pitch) * natural;
-        let wanted = note as f32 + fine - heard;
-        let glide = self.values[2] / 1_000.0;
+        let patience = if hard {
+            HARD_PATIENCE
+        } else {
+            NATURAL_PATIENCE
+        };
+        let fresh = (self.melody).follow(pitch - lean, self.notes, patience, hop);
+        if fresh {
+            self.centre = (0.0, 0.0);
+            if new {
+                self.turn = 0.0;
+            }
+        }
+        let Some(note) = self.melody.note() else {
+            // Ohne erlaubte Note bleibt die Stimme, wie sie ist.
+            self.shift = 0.0;
+            self.finish(pitch, None, 0.0, tuning, hop);
+            return;
+        };
+        if hard {
+            self.shift = note as f32 - pitch;
+        } else {
+            self.lean_towards(note as f32, pitch, hop);
+        }
+        self.turn = (self.turn + self.values[RATE] * hop).fract();
+        let delay = self.values[DELAY] / 1_000.0;
+        let swell = ease((self.melody.age() - delay) / SWELL_SECS);
+        let sway = depth * swell * (std::f32::consts::TAU * self.turn).sin();
+        self.finish(pitch, Some(note), sway, tuning, hop);
+    }
+
+    /// Fuehrt `shift` im Modus "Natuerlich" nach.
+    fn lean_towards(&mut self, note: f32, pitch: f32, hop: f32) {
+        // Noch offen, ob ein neuer Ton beginnt: nicht zur alten Note zurueckziehen.
+        if self.melody.wavers() {
+            return;
+        }
+        let (centre, count) = &mut self.centre;
+        *count = (*count + 1.0).min(CENTRE_SECS / hop);
+        *centre += (pitch - *centre) / *count;
+        let age = self.melody.age();
+        let relaxed = self.values[NATURAL] * ease((age - RELAX.0) / (RELAX.1 - RELAX.0));
+        let miss = note - (pitch + (*centre - pitch) * relaxed);
+        let tolerance = self.values[TOLERANCE] / 100.0;
+        let part = if tolerance > 0.0 {
+            ease((miss.abs() - tolerance) / tolerance)
+        } else {
+            1.0
+        };
+        let (tempo, change) = (self.values[TEMPO], self.values[CHANGE]);
+        let settled = ease(1_000.0 * age / (2.0 * change).max(1.0));
+        let glide = (change + (tempo - change) * settled) * (1.0 + 2.0 * relaxed) / 1_000.0;
         let k = if glide < hop {
             1.0
         } else {
             coef(glide, 1.0 / hop)
         };
-        self.shift += (wanted - self.shift) * k;
+        self.shift += (miss * part - self.shift) * k;
+    }
+
+    /// Ziel in Hz und Anzeige aus der Korrektur.
+    fn finish(&mut self, pitch: f32, note: Option<i32>, sway: f32, tuning: f32, hop: f32) {
         let calm = self.effort * (1.0 - coef(CALM_SECS, 1.0 / hop));
-        self.effort = calm.max(self.shift.abs());
-        self.target = Some(to_hz(pitch + self.shift));
+        let moved = self.shift.abs() + sway.abs() + self.formant.get().abs();
+        self.effort = calm.max(moved + self.values[TRANSPOSE].round().abs());
+        self.tone = Some(Tone {
+            pitch,
+            note,
+            cents: 100.0 * (self.shift + sway),
+        });
+        let goal = pitch + self.shift + sway + self.values[TRANSPOSE].round();
+        self.target = Some(to_hz(goal + tuning));
     }
 
     /// Legt faellige Stuecke an oder wechselt zwischen Kopie und Korrektur.
@@ -292,6 +514,9 @@ impl Tuner {
     /// teilweise aus.
     fn spacing(&self, back: f64, period: f64, wanted: f64) -> f64 {
         let (still, full) = IN_TUNE;
+        if self.mix.get() >= 1.0 {
+            return wanted;
+        }
         let ease = ((full - 100.0 * self.effort) / (full - still)).clamp(0.0, 1.0);
         let ahead = back - self.latency as f64;
         let ahead = ahead - (ahead / period).round() * period;
@@ -308,13 +533,20 @@ impl Tuner {
         // Lesestelle = Zeit - (Mitte - Marke), nie aus der Zukunft.
         let back = (centre - mark).clamp(TAPS as f64, (self.lines[0].len() - TAPS) as f64);
         let whole = back.ceil();
+        // Hoehere Formanten: schneller lesen und im selben Mass kuerzer, sonst laegen vier Perioden
+        // im Stueck.
+        let speed = f64::from((self.formant.get() / 12.0).exp2());
+        let reach = period / speed.max(1.0);
         let grain = Grain {
             centre,
-            left: period.min(centre - now).max(1.0),
-            right: period,
+            left: period.min(centre - now).max(1.0).min(reach),
+            right: reach,
+            speed,
             back: whole as u64,
+            lag: back,
             kernel: self.sinc.kernel((whole - back) as f32),
-            gain: (spacing / period) as f32,
+            // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
+            gain: (spacing / period * speed.max(1.0)).sqrt() as f32,
             on: true,
         };
         if let Some(slot) = self.grains.iter_mut().find(|g| !g.on) {
@@ -340,15 +572,29 @@ impl Tuner {
                 g.on = false;
                 continue;
             }
+            if away < -g.left {
+                continue;
+            }
             let edge = if away < 0.0 {
                 -away / g.left
             } else {
                 away / g.right
             };
             let w = hann(edge) as f32 * g.gain;
-            let at = self.now.wrapping_sub(g.back);
+            if g.speed == 1.0 {
+                let at = self.now.wrapping_sub(g.back);
+                for (out, line) in wet.iter_mut().zip(&self.lines) {
+                    *out += w * line.read(at, &g.kernel);
+                }
+                continue;
+            }
+            // Zeit der Marke plus Weg im Stueck, in Samples vor jetzt.
+            let back = (g.lag + away * (1.0 - g.speed)).clamp(TAPS as f64, self.reach);
+            let whole = back.ceil();
+            let kernel = self.sinc.kernel((whole - back) as f32);
+            let at = self.now.wrapping_sub(whole as u64);
             for (out, line) in wet.iter_mut().zip(&self.lines) {
-                *out += w * line.read(at, &g.kernel);
+                *out += w * line.read(at, &kernel);
             }
         }
         (dry, wet)
@@ -366,10 +612,23 @@ impl Effect for Tuner {
         }
         self.now = 0;
         self.dry = Dry::On;
-        (self.note, self.target) = (None, None);
+        self.finder.reset();
+        self.melody.clear();
+        (self.target, self.tone) = (None, None);
         (self.shift, self.effort) = (0.0, 0.0);
-        self.mix.snap();
-        self.fine.snap();
+        self.notes = if self.auto() {
+            self.finder.notes()
+        } else {
+            self.chosen_notes()
+        };
+        for knob in [
+            &mut self.mix,
+            &mut self.pitch,
+            &mut self.formant,
+            &mut self.depth,
+        ] {
+            knob.snap();
+        }
         self.primed = false;
     }
 
@@ -418,9 +677,14 @@ impl RackEffect for Tuner {
         };
         self.values[index] = value;
         match index {
-            4 => self.fine.set(value, -100.0, 100.0, !self.primed),
-            5 => self.apply_range(),
-            6 => self.mix.set(value, 0.0, 1.0, !self.primed),
+            PITCH => {
+                let semis = 12.0 * (value / 440.0).log2();
+                self.pitch.set(semis, -2.0, 2.0, !self.primed);
+            }
+            FORMANT => self.formant.set(value, -12.0, 12.0, !self.primed),
+            DEPTH => self.depth.set(value, 0.0, 100.0, !self.primed),
+            RANGE => self.apply_range(),
+            MIX => self.mix.set(value, 0.0, 1.0, !self.primed),
             _ => {}
         }
     }
