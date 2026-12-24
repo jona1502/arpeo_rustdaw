@@ -55,7 +55,7 @@ use crate::mixer::view::NameTip;
 use crate::mixer::{
     FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan, slot_menu_of,
 };
-use crate::shell::midi::midi_click;
+use crate::shell::midi_learn::midi_click;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;

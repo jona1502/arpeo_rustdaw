@@ -20,7 +20,7 @@ use crate::design::{FONT_SMALL, SLIDER_THUMB, SLIDER_THUMB_RING, SLIDER_TRACK_H}
 use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
 use crate::pages::song::{SongEvent, SongPage};
-use crate::shell::midi::midi_click;
+use crate::shell::midi_learn::midi_click;
 use crate::theme::Theme;
 use crate::widgets::slider::Scale;
 

@@ -3,7 +3,7 @@
 //! Reine Logik ohne gpui. [`MidiMap`] hält die Zuweisungen eines Projekts, [`Pickup`] die weiche
 //! Übernahme eines Controllers und [`Gestures`] fasst eine Bewegung zu einem Undo Schritt
 //! zusammen. Das Lernen, das Menü und das Weitergeben der Werte liegen in der Shell
-//! (`shell/midi.rs`), die Datei schreibt die app.
+//! (`shell/midi_learn.rs`), die Datei schreibt die app.
 
 use std::time::{Duration, Instant};
 

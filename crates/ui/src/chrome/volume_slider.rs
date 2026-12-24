@@ -19,7 +19,7 @@ use crate::design::{
 };
 use crate::midi_learn::ControlTarget;
 use crate::shell::Shell;
-use crate::shell::midi::with_midi_menu;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 
 /// Anzahl der Farbstreifen, aus denen die Bahn den Verlauf zusammensetzt.

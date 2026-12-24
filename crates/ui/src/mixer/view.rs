@@ -39,7 +39,7 @@ use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
 use crate::palette::OpenCommandPalette;
-use crate::shell::midi::midi_click;
+use crate::shell::midi_learn::midi_click;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};

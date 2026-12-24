@@ -15,7 +15,7 @@ use crate::midi_learn::ControlTarget;
 use crate::plugin_instances::{PluginHealth, PluginParam, PluginView};
 use crate::popup::effect_logic::Key;
 use crate::shell::Shell;
-use crate::shell::midi::with_midi_menu;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 
 /// So viele Parameter zeigt das Fenster. Manche Plugins haben Tausende, die stehen in ihrem

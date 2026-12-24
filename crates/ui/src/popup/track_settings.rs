@@ -33,7 +33,7 @@ use crate::popup::track_settings_logic::{
     add_send_event, color_event, flag_event, info, insert_event, output_event, pan_event, title,
     volume_event,
 };
-use crate::shell::midi::with_midi_menu;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::shell::{Redo, Shell, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::plugin_choice::{choice, choices};

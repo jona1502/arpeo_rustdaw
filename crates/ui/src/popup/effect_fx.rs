@@ -22,7 +22,7 @@ use crate::popup::effect_logic::Key;
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
-use crate::shell::midi::with_midi_menu;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
 use crate::widgets::field_bg;

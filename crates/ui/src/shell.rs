@@ -661,7 +661,7 @@ impl ShellState {
 mod export;
 #[cfg(test)]
 mod loop_record_tests;
-pub(crate) mod midi;
+pub(crate) mod midi_learn;
 mod pads;
 mod project;
 mod record;
@@ -828,7 +828,7 @@ pub struct Shell {
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
     /// MIDI Zuweisungen und Lernen, siehe [`midi`].
-    midi_learn: midi::MidiLearn,
+    midi_learn: midi_learn::MidiLearn,
     _poller: Task<()>,
 }
 
@@ -1113,7 +1113,7 @@ impl Shell {
             lane_params: Arc::default(),
             lane_params_of: None,
             files: ProjectFiles::new(),
-            midi_learn: midi::MidiLearn::default(),
+            midi_learn: midi_learn::MidiLearn::default(),
             _poller: poller,
         };
         shell.reset_saved_state(cx);
