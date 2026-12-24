@@ -34,7 +34,7 @@ fn cosine_area(m: f64, (from, to): (f64, f64)) -> f64 {
 
 /// Filter mit `N` Stuetzstellen, das um `delay` Samples verzoegert. `pass` und `stop` sind die
 /// Bandgrenzen als Anteil der Rate, mit der das Filter laeuft.
-fn design<const N: usize>(delay: f64, pass: f64, stop: f64) -> [f64; N] {
+pub(super) fn design<const N: usize>(delay: f64, pass: f64, stop: f64) -> [f64; N] {
     // Normalgleichungen, geloest mit Cholesky: die Matrix ist symmetrisch und positiv.
     let weight = |m: f64| {
         cosine_area(m, (0.0, pass))
