@@ -4,11 +4,9 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use rustdaw_model::Slot;
 
 use super::*;
-use crate::fx_presets::{Preset, PresetList, SaveError, factory};
-use crate::fx_values::defaults;
+use crate::fx_presets::PresetList;
 use crate::link::RecordingLink;
 use crate::mock::demo_rows;
-use crate::popup::preset_panel::{PresetPanel, Question};
 
 /// Wie [`MemoryPresets`], meldet dazu eingestellte übersprungene Dateien und Fehler.
 #[derive(Default)]
