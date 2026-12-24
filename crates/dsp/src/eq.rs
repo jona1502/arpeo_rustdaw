@@ -50,6 +50,8 @@ struct Band {
 /// klingt dann neutral.
 pub struct ParametricEq {
     bands: [Band; NUM_BANDS],
+    /// Ob schon ein Frame lief. Bis dahin gelten neue Werte sofort.
+    primed: bool,
 }
 
 impl ParametricEq {
@@ -71,7 +73,10 @@ impl ParametricEq {
                 filter: StereoBiquad::new(sr, kind, params.freq, params.q, params.gain_db),
             }
         });
-        Self { bands }
+        Self {
+            bands,
+            primed: false,
+        }
     }
 
     /// Setzt ein Band. Ein ungueltiger Index wird ignoriert, ungueltige
@@ -80,6 +85,9 @@ impl ParametricEq {
         if let Some(b) = self.bands.get_mut(index) {
             b.params = params;
             b.filter.set_params(params.freq, params.q, params.gain_db);
+            if !self.primed {
+                b.filter.snap();
+            }
         }
     }
 
@@ -126,6 +134,7 @@ impl Effect for ParametricEq {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed |= !left.is_empty();
         for b in &mut self.bands {
             if b.enabled {
                 b.filter.process(left, right);

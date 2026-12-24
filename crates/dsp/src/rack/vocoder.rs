@@ -232,6 +232,9 @@ impl Vocoder {
                 0.0
             };
         }
+        if !self.primed {
+            self.tilt = self.tilt_goal;
+        }
     }
 
     /// Traeger links und rechts.
