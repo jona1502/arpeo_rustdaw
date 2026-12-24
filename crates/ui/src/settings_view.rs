@@ -186,22 +186,43 @@ fn section(title: &str, t: &Theme) -> gpui::Div {
         .child(title.to_owned())
 }
 
-/// Zeile mit Beschriftung links und Bedienung rechts.
-fn labeled(label: &str, t: &Theme) -> gpui::Div {
+/// Zeile mit Beschriftung links und den Knöpfen `chips` rechts. Knöpfe, die nicht in eine Zeile
+/// passen, brechen in ihrer Spalte um. Die Beschriftung steht neben der ersten Zeile.
+fn labeled(label: &str, chips: Vec<gpui::Stateful<gpui::Div>>, t: &Theme) -> gpui::Div {
     div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(12.0))
-        .min_h(px(34.0))
+        .py(px(3.0))
         .text_size(px(FONT_CHIP))
         .child(
             div()
                 .debug_selector(|| format!("settings-label-{label}"))
+                .flex()
+                .items_center()
                 .w(px(180.0))
+                .min_h(px(BUTTON_H))
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
                 .child(label.to_owned()),
         )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .flex_1()
+                .min_w_0()
+                .children(chips),
+        )
+}
+
+/// Ein Kästchen mit Text in Schrift und Rand der übrigen Zeilen.
+fn check_line(id: &'static str, label: &str, on: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    check_row(id, label, on, t)
+        .mx_0()
+        .px_0()
+        .text_size(px(FONT_CHIP))
 }
 
 /// Ein Knopf zur Auswahl, der gewählte ist hervorgehoben.
@@ -412,9 +433,9 @@ impl Render for SettingsWindow {
         let t = self.theme;
         let s = self.settings.clone();
 
-        let mut theme_row = labeled("Theme", &t);
+        let mut themes = Vec::new();
         for (ix, mode) in [ThemeMode::Dark, ThemeMode::Light].into_iter().enumerate() {
-            theme_row = theme_row.child(
+            themes.push(
                 chip(
                     ("settings-theme", ix),
                     theme_label(mode),
@@ -425,18 +446,18 @@ impl Render for SettingsWindow {
             );
         }
 
-        let mut answer_row = labeled("BPM automatisch erkennen?", &t).flex_wrap();
+        let mut answers = Vec::new();
         for (ix, (answer, label)) in bpm_answer_choices().into_iter().enumerate() {
-            answer_row = answer_row.child(
+            answers.push(
                 chip(("settings-answer", ix), label, s.bpm_answer == answer, &t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(Change::BpmAnswer(answer), cx)),
                 ),
             );
         }
 
-        let mut log_row = labeled("Audio Logger (Master, im Speicher)", &t).flex_wrap();
+        let mut logs = Vec::new();
         for (ix, minutes) in AUDIO_LOG_CHOICES.into_iter().enumerate() {
-            log_row = log_row.child(
+            logs.push(
                 chip(
                     ("settings-audio-log", ix),
                     &audio_log_label(minutes),
@@ -449,17 +470,14 @@ impl Render for SettingsWindow {
             );
         }
 
-        let mut grid_wrap = div().flex().flex_wrap().gap(px(6.0)).flex_1();
+        let mut grids = Vec::new();
         for (ix, snap) in grid_choices().into_iter().enumerate() {
-            grid_wrap = grid_wrap.child(
+            grids.push(
                 chip(("settings-grid", ix), &snap.label(), s.grid == snap, &t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(Change::Grid(snap), cx)),
                 ),
             );
         }
-        let grid_row = labeled("Standard-Raster", &t)
-            .items_start()
-            .child(grid_wrap);
 
         let mut favorites = div().flex().flex_col();
         if s.favorites.is_empty() {
@@ -496,9 +514,9 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .child(section("Allgemein", &t))
-            .child(theme_row)
+            .child(labeled("Theme", themes, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-auto-bpm",
                     "Auto BPM standardmäßig an",
                     s.auto_bpm,
@@ -509,9 +527,9 @@ impl Render for SettingsWindow {
                     this.change(Change::AutoBpm(on), cx)
                 })),
             )
-            .child(answer_row)
+            .child(labeled("BPM automatisch erkennen?", answers, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-warp-import",
                     "Loops beim Import ans Projekt Tempo anpassen",
                     s.warp_import,
@@ -523,9 +541,9 @@ impl Render for SettingsWindow {
                 })),
             )
             .child(section("Bearbeiten", &t))
-            .child(grid_row)
+            .child(labeled("Standard-Raster", grids, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-snap-on",
                     "Einrasten standardmäßig an",
                     s.snap_on,
@@ -541,7 +559,7 @@ impl Render for SettingsWindow {
             .child(section("Plugins", &t))
             .child(plugins)
             .child(section("Audio", &t))
-            .child(log_row)
+            .child(labeled("Audio Logger (Master, im Speicher)", logs, &t))
             .child(
                 div().py(px(8.0)).child(
                     chip("settings-audio", "Audio Einstellungen öffnen …", false, &t)
