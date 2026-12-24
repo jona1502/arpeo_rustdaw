@@ -2562,6 +2562,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_double_click_on_a_track_opens_its_settings(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let track = page.read_with(cx, |p, _| p.project().tracks[0].id);
+        let opened = || {
+            let events = events.borrow();
+            let settings =
+                |e: &&SongEvent| matches!(e, SongEvent::OpenTrackSettings(t) if *t == track);
+            events.iter().filter(settings).count()
+        };
+        // Druck auf einen Knopf der Zeile, Zahl der Klicks, Fenster danach.
+        for (on_control, clicks, want) in
+            [(false, 1, 0), (true, 2, 0), (false, 2, 1), (false, 3, 1)]
+        {
+            page.update(cx, |p, cx| {
+                p.row_press = Some((track, on_control));
+                p.row_click(track, clicks, cx);
+            });
+            assert_eq!(opened(), want, "{on_control} {clicks}");
+        }
+    }
+
+    #[gpui::test]
     fn cancelled_rename_changes_nothing(cx: &mut TestAppContext) {
         let (page, events) = page(cx);
         let (track, name) = page.read_with(cx, |p, _| {
