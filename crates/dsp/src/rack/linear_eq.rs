@@ -822,4 +822,27 @@ mod tests {
         assert!(max_step(&l) < 0.11, "{}", max_step(&l));
         assert!(rms(&l[4_800..]) > 0.7);
     }
+
+    /// Eine frische Instanz klingt ab dem ersten Sample wie eine, deren Filter laengst steht.
+    #[test]
+    fn the_first_filter_is_ready_before_the_first_sound() {
+        let input: Vec<f32> = sine(220.0, 9_600).iter().map(|v| v * 0.25).collect();
+        let play = |fx: &mut LinearEq| {
+            let (mut l, mut r) = (input.clone(), input.clone());
+            fx.process(&mut l, &mut r);
+            l
+        };
+        for gain in [-15.0, 15.0] {
+            let mut settled = build(SR, &[(2, gain)]);
+            settled.process(&mut [0.0; 9_600], &mut [0.0; 9_600]);
+            settled.reset();
+            let (a, b) = (play(&mut build(SR, &[(2, gain)])), play(&mut settled));
+            let off = a.iter().zip(&b).enumerate();
+            let (at, off) = off
+                .map(|(i, (a, b))| (i, (a - b).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!(off < 5e-4, "{gain} dB: {off} bei {at}");
+        }
+    }
 }
