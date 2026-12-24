@@ -1,4 +1,166 @@
-//! Platzhalter.
+//! Formt Anschlag und Ausklang getrennt, unabhaengig vom Pegel.
+//!
+//! Ein kurz gehaltener Spitzenwert beschreibt den Verlauf der Lautstaerke. Daneben laufen zwei
+//! traege Kopien: eine steigt langsamer, die andere faellt langsamer. Der Abstand zur ersten ist
+//! nur waehrend eines Anschlags gross, der zur zweiten nur im Ausklang, bei einem stehenden Ton
+//! sind beide 0 dB. Diese Abstaende in dB, mal den Reglern, ergeben die Verstaerkung. Weil nur
+//! Abstaende zaehlen, wirkt der Effekt auf leise und laute Schlaege gleich.
+//!
+//! Der Schutz begrenzt eine Anhebung so, dass Spitzen nicht ueber knapp 0 dB steigen. War schon
+//! der Eingang lauter, bleibt er, wie er ist. Die Latenz ist 0.
+
+use super::multiband::{
+    Guard, Knobs, Peak, Steps, aim, db_gain, level_db, linked_peak, valid_rate,
+};
+use super::{Param, RackEffect, Unit};
+use crate::effect::Effect;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef};
+
+const ATTACK: usize = 0;
+const SUSTAIN: usize = 1;
+const SPEED: usize = 2;
+const PROTECT: usize = 3;
+const OUTPUT: usize = 4;
+const MIX: usize = 5;
+
+/// Halten und Abfall des Spitzenwerts in Sekunden.
+const HOLD_SECS: f32 = 0.01;
+const FALL_SECS: f32 = 0.01;
+/// Anstieg der einen und Abfall der anderen traegen Kopie bei Tempo 1.
+const SLOW_ATTACK_SECS: f32 = 0.02;
+const SLOW_RELEASE_SECS: f32 = 0.35;
+/// Groesste Wirkung eines Reglers in dB.
+const MAX_DB: f32 = 15.0;
+/// Glaettung der Verstaerkung, damit ein Anschlag nicht knackst.
+const GAIN_SECS: f32 = 0.000_5;
+/// Darunter (-80 dB) ist nichts mehr zu formen.
+const FLOOR: f32 = 1e-4;
+
+/// Regler von [`TransientShaper`].
+pub const PARAMS: [Param; 6] = [
+    Param::linear("Anschlag", (-1.0, 1.0), 0.3, Unit::Percent),
+    Param::linear("Ausklang", (-1.0, 1.0), 0.0, Unit::Percent),
+    Param::log("Tempo", (0.25, 4.0), 1.0, Unit::None),
+    Param::toggle("Schutz", true),
+    Param::linear("Output", (-12.0, 12.0), 0.0, Unit::Db),
+    Param::percent("Mix", 1.0),
+];
+
+/// Formt Einschwingen und Ausklang.
+pub struct TransientShaper {
+    sr: f32,
+    steps: Steps,
+    knobs: Knobs<6>,
+    level: Peak,
+    slow_attack: f32,
+    slow_release: f32,
+    attack_coef: f32,
+    release_coef: f32,
+    gain_coef: f32,
+    /// Geglaettete Verstaerkung in dB.
+    shape_db: f32,
+    guard: Guard,
+    output: Ramp,
+    mix: Ramp,
+    protect: Ramp,
+}
+
+impl TransientShaper {
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let steps = Steps::new(sr);
+        Self {
+            sr,
+            steps,
+            knobs: Knobs::new(&PARAMS, steps.rate(sr)),
+            level: Peak::new(HOLD_SECS, FALL_SECS, sr),
+            slow_attack: 0.0,
+            slow_release: 0.0,
+            attack_coef: coef(SLOW_ATTACK_SECS, sr),
+            release_coef: coef(SLOW_RELEASE_SECS, sr),
+            gain_coef: coef(GAIN_SECS, sr),
+            shape_db: 0.0,
+            guard: Guard::new(sr),
+            output: steps.ramp(1.0),
+            mix: steps.ramp(1.0),
+            protect: steps.ramp(1.0),
+        }
+    }
+
+    fn restart(&mut self, sr: f32) {
+        let mut next = Self::new(sr);
+        next.knobs.restart(&self.knobs);
+        *self = next;
+    }
+
+    fn step(&mut self) {
+        let (moved, jump) = self.knobs.advance();
+        if !moved {
+            return;
+        }
+        let speed = self.knobs.get(SPEED).max(0.1);
+        self.attack_coef = coef(SLOW_ATTACK_SECS / speed, self.sr);
+        self.release_coef = coef(SLOW_RELEASE_SECS / speed, self.sr);
+        aim(&mut self.output, db_gain(self.knobs.get(OUTPUT)), jump);
+        aim(&mut self.mix, self.knobs.get(MIX), jump);
+        aim(&mut self.protect, self.knobs.get(PROTECT), jump);
+    }
+
+    /// Verstaerkung in dB fuer die Spitze `peak`.
+    fn shape(&mut self, peak: f32) -> f32 {
+        let level = self.level.feed(peak);
+        self.slow_attack += self.attack_coef * (level - self.slow_attack);
+        self.slow_attack = flush_denormal(self.slow_attack.min(level));
+        self.slow_release -= self.release_coef * self.slow_release;
+        self.slow_release = flush_denormal(self.slow_release.max(level));
+        let level = level_db(level.max(FLOOR));
+        let rising = level - level_db(self.slow_attack.max(FLOOR));
+        let falling = level_db(self.slow_release.max(FLOOR)) - level;
+        let target = self.knobs.get(ATTACK) * rising.clamp(0.0, MAX_DB)
+            + self.knobs.get(SUSTAIN) * falling.clamp(0.0, MAX_DB);
+        self.shape_db = flush_denormal(self.shape_db + self.gain_coef * (target - self.shape_db));
+        self.shape_db
+    }
+}
+
+impl Effect for TransientShaper {
+    fn reset(&mut self) {
+        self.restart(self.sr);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            self.restart(sr);
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let (x, y) = (sanitize(*l), sanitize(*r));
+            let peak = linked_peak(x, y);
+            let wet = db_gain(self.shape(peak)) * self.output.tick();
+            let gain = 1.0 + self.mix.tick() * (wet - 1.0);
+            let guard = self.guard.gain(peak, peak * gain);
+            let gain = gain * (1.0 + self.protect.tick() * (guard - 1.0));
+            (*l, *r) = (sanitize(x * gain), sanitize(y * gain));
+        }
+    }
+}
+
+impl RackEffect for TransientShaper {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+}
 
 #[cfg(test)]
 mod tests {
