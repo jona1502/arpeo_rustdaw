@@ -3,9 +3,13 @@
 //! Die Wahl steckt in Reglern des Effekts. Damit wandert sie beim Speichern, Laden, Kopieren und
 //! Umsortieren mit. "Quelle" hält die [`TrackId`] plus 1, 0 ist keine.
 
-use rustdaw_model::{Project, Rgb, TrackId, TrackKind};
+use std::collections::BTreeMap;
+
+use rustdaw_model::{ClipContent, Project, Rgb, Slot, Tick, Track, TrackId, TrackKind};
 
 use crate::fx_params::FxKind;
+use crate::fx_values::FxValues;
+use crate::popup::effect_logic::InsertOwner;
 use crate::tune::{TuneMap, is_tune};
 
 /// Der Regler, der eine Spur des Songs nennt.
@@ -35,6 +39,65 @@ pub fn sources(project: &Project) -> Vec<Source> {
         color: t.color,
     });
     tracks.collect()
+}
+
+/// Welcher Spur jedes Tune im Ziel "Melodie" folgt, je Spur und Platz.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leads(BTreeMap<(TrackId, usize), TrackId>);
+
+impl FromIterator<((TrackId, usize), TrackId)> for Leads {
+    fn from_iter<I: IntoIterator<Item = ((TrackId, usize), TrackId)>>(all: I) -> Self {
+        Self(all.into_iter().collect())
+    }
+}
+
+impl Leads {
+    /// Liest sie aus den Reglern. Der Master fehlt, er wird nicht eingefroren.
+    pub fn read(project: &Project, values: &FxValues) -> Self {
+        let tunes = project.tracks.iter().flat_map(|t| {
+            t.inserts.iter().enumerate().filter_map(|(slot, s)| {
+                let Slot::Plugin { name, .. } = s else {
+                    return None;
+                };
+                let kind = FxKind::from_name(name).filter(|k| is_tune(*k))?;
+                let map = TuneMap::of(kind);
+                let values = values.values((InsertOwner::Track(t.id), slot), kind);
+                let source = map.source_of(&values).filter(|_| map.follows(&values))?;
+                Some(((t.id, slot), source))
+            })
+        });
+        tunes.collect()
+    }
+
+    /// Platz und Quelle jedes eingeschalteten Tune der Spur.
+    pub fn of(&self, track: &Track) -> impl Iterator<Item = (usize, TrackId)> {
+        track.inserts.iter().enumerate().filter_map(|(slot, s)| {
+            let on = matches!(s, Slot::Plugin { bypass: false, .. });
+            let source = self.0.get(&(track.id, slot)).filter(|_| on)?;
+            Some((slot, *source))
+        })
+    }
+}
+
+/// Die Noten einer Spur im Song: Beginn, Ende und Tonhöhe, am Clip Ende abgeschnitten, sortiert.
+pub fn melody(project: &Project, track: TrackId) -> Vec<(Tick, Tick, u8)> {
+    let clips = project.track(track).map_or(&[][..], |t| &t.clips);
+    let mut all: Vec<_> = clips
+        .iter()
+        .filter_map(|c| match &c.content {
+            ClipContent::Midi { notes } => Some((c, notes)),
+            ClipContent::Audio { .. } => None,
+        })
+        .flat_map(|(c, notes)| {
+            notes.iter().filter_map(|n| {
+                let end = n.start.saturating_add(n.length).min(c.length);
+                let at = |t: Tick| c.start.saturating_add(t);
+                (end > n.start).then(|| (at(n.start), at(end), n.pitch))
+            })
+        })
+        .collect();
+    all.sort_unstable();
+    all
 }
 
 impl TuneMap {

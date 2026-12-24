@@ -24,6 +24,7 @@ use rustdaw_model::{
 use crate::fx_params::FxKind;
 use crate::persist::Moved;
 use crate::song::publish::AssetSource;
+use crate::tune_melody::{Leads, melody};
 
 pub use rustdaw_model::FrozenTrack;
 
@@ -31,6 +32,7 @@ pub use rustdaw_model::FrozenTrack;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrozenTracks {
     map: HashMap<TrackId, FrozenTrack>,
+    leads: Leads,
 }
 
 impl FrozenTracks {
@@ -48,6 +50,7 @@ impl FrozenTracks {
             .filter_map(|t| Some((t.id, t.frozen.take()?)));
         Self {
             map: taken.collect(),
+            leads: Leads::default(),
         }
     }
 
@@ -62,6 +65,18 @@ impl FrozenTracks {
                 .filter(|_| valid.contains(&track.id))
                 .cloned();
         }
+    }
+
+    /// Welchen Spuren Tune folgt. Liefert `true`, wenn sich das geändert hat.
+    pub fn set_leads(&mut self, leads: Leads) -> bool {
+        let changed = self.leads != leads;
+        self.leads = leads;
+        changed
+    }
+
+    /// Der Hash der Spur, wie er jetzt gilt.
+    pub fn hash_of(&self, project: &Project, track: TrackId) -> Option<u64> {
+        track_hash(project, track, &self.leads)
     }
 
     /// Merkt die Spur als eingefroren, ein vorhandener Eintrag wird ersetzt.
@@ -82,7 +97,7 @@ impl FrozenTracks {
     /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt und dem Tempo `bpm` passt.
     pub fn is_frozen(&self, project: &Project, track: TrackId, bpm: f32) -> bool {
         self.map.get(&track).is_some_and(|f| {
-            f.bpm.to_bits() == bpm.to_bits() && track_hash(project, track) == Some(f.hash)
+            f.bpm.to_bits() == bpm.to_bits() && self.hash_of(project, track) == Some(f.hash)
         })
     }
 
@@ -139,13 +154,20 @@ impl FrozenTracks {
 
 /// Hash über das, was die gerenderte Datei bestimmt: Art und Clips der Spur (Lage, Länge,
 /// Offset, Inhalt, ohne Name und Farbe), ihre Insert Plätze und die Tempo Karte. Fader, Pan,
-/// Mute, Solo, Ausgang und Sends bleiben draußen, sie wirken auch eingefroren live. `None` für
-/// eine Spur, die es nicht gibt.
-pub fn track_hash(project: &Project, track: TrackId) -> Option<u64> {
+/// Mute, Solo, Ausgang und Sends bleiben draußen, sie wirken auch eingefroren live. Folgt Tune
+/// einer Melodie (`leads`), zählen auch deren Noten (ADR 0075), sonst bleibt der Hash, wie er war.
+/// `None` für eine Spur, die es nicht gibt.
+pub fn track_hash(project: &Project, track: TrackId, leads: &Leads) -> Option<u64> {
     let t = project.track(track)?;
     let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, project.tempo_map);
     for c in &t.clips {
         text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
+    }
+    for (slot, source) in leads.of(t) {
+        let notes = melody(project, source);
+        if !notes.is_empty() {
+            text.push_str(&format!("|{slot}:{notes:?}"));
+        }
     }
     Some(fnv1a(text.as_bytes()))
 }
@@ -444,7 +466,7 @@ mod tests {
             TrackId(id),
             FrozenTrack {
                 path: PathBuf::from("/x/frozen.wav"),
-                hash: track_hash(p, TrackId(id)).unwrap(),
+                hash: track_hash(p, TrackId(id), &Leads::default()).unwrap(),
                 bpm: 120.0,
                 frames: 96_000,
                 sample_rate: 48_000,
@@ -456,7 +478,7 @@ mod tests {
     #[test]
     fn the_hash_follows_clips_inserts_and_tempo_but_not_the_mixer() {
         let p = project();
-        let base = track_hash(&p, TrackId(1)).unwrap();
+        let base = track_hash(&p, TrackId(1), &Leads::default()).unwrap();
         let mut q = p.clone();
         q.tracks[0].volume_db = 0.0;
         q.tracks[0].pan = -1.0;
@@ -464,33 +486,60 @@ mod tests {
         q.tracks[0].solo = true;
         q.tracks[0].name = "neu".into();
         q.tracks[0].clips[0].name = "anders".into();
-        assert_eq!(track_hash(&q, TrackId(1)), Some(base), "Mixer und Namen");
+        assert_eq!(
+            track_hash(&q, TrackId(1), &Leads::default()),
+            Some(base),
+            "Mixer und Namen"
+        );
         let mut moved = p.clone();
         moved.tracks[0].clips[0].start = Tick(10);
-        assert_ne!(track_hash(&moved, TrackId(1)), Some(base), "Lage");
+        assert_ne!(
+            track_hash(&moved, TrackId(1), &Leads::default()),
+            Some(base),
+            "Lage"
+        );
         let mut insert = p.clone();
         insert.tracks[0].inserts[1] = Slot::Plugin {
             name: "Delay".into(),
             bypass: false,
             external: None,
         };
-        assert_ne!(track_hash(&insert, TrackId(1)), Some(base), "Insert");
+        assert_ne!(
+            track_hash(&insert, TrackId(1), &Leads::default()),
+            Some(base),
+            "Insert"
+        );
         let mut bypass = p.clone();
         bypass.tracks[0].inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: true,
             external: None,
         };
-        assert_ne!(track_hash(&bypass, TrackId(1)), Some(base), "Bypass");
+        assert_ne!(
+            track_hash(&bypass, TrackId(1), &Leads::default()),
+            Some(base),
+            "Bypass"
+        );
         let mut tempo = p.clone();
         tempo.tempo_map.set_tempo(Tick::ZERO, 90.0);
-        assert_ne!(track_hash(&tempo, TrackId(1)), Some(base), "Tempo");
-        assert_eq!(track_hash(&p, TrackId(1)), Some(base), "stabil");
-        assert_eq!(track_hash(&p, TrackId(99)), None);
+        assert_ne!(
+            track_hash(&tempo, TrackId(1), &Leads::default()),
+            Some(base),
+            "Tempo"
+        );
+        assert_eq!(
+            track_hash(&p, TrackId(1), &Leads::default()),
+            Some(base),
+            "stabil"
+        );
+        assert_eq!(track_hash(&p, TrackId(99), &Leads::default()), None);
         // Eine andere Spur ändert den Hash nicht.
         let mut other = p.clone();
         other.tracks[1].clips[0].start = Tick(7);
-        assert_eq!(track_hash(&other, TrackId(1)), Some(base));
+        assert_eq!(
+            track_hash(&other, TrackId(1), &Leads::default()),
+            Some(base)
+        );
     }
 
     #[test]
@@ -668,5 +717,97 @@ mod tests {
             frozen_file_name(TrackId(4), 0xab),
             "spur-4-00000000000000ab.wav"
         );
+    }
+
+    /// Tune auf Spur 1 folgt der Spur 7.
+    fn led() -> (Project, Leads) {
+        let mut p = project();
+        for id in [7, 8] {
+            let mut track = Track::new(TrackId(id), "Melodie", Rgb(1, 2, 3), TrackKind::Midi);
+            track.clips.push(Clip {
+                comp_of: None,
+                id: ClipId(100 + id),
+                start: Tick(960),
+                length: Tick(960),
+                offset: Tick::ZERO,
+                name: "Noten".into(),
+                color: None,
+                content: ClipContent::Midi {
+                    notes: vec![rustdaw_model::Note {
+                        start: Tick::ZERO,
+                        length: Tick(480),
+                        pitch: 60,
+                        velocity: 100,
+                    }],
+                },
+            });
+            p.tracks.push(track);
+        }
+        let t = p.tracks.iter_mut().find(|t| t.id == TrackId(1)).unwrap();
+        t.inserts[3] = Slot::Plugin {
+            name: "Tune".into(),
+            bypass: false,
+            external: None,
+        };
+        (p, follows(7))
+    }
+
+    fn follows(source: u32) -> Leads {
+        [((TrackId(1), 3), TrackId(source))].into_iter().collect()
+    }
+
+    fn of(p: &mut Project, id: u32) -> &mut Track {
+        p.tracks.iter_mut().find(|t| t.id == TrackId(id)).unwrap()
+    }
+
+    #[test]
+    fn a_frozen_voice_notices_when_its_melody_changes() {
+        let (p, leads) = led();
+        let hash = |p: &Project, leads: &Leads| track_hash(p, TrackId(1), leads).unwrap();
+        let base = hash(&p, &leads);
+        let edited = |edit: &dyn Fn(&mut Project)| {
+            let mut q = p.clone();
+            edit(&mut q);
+            hash(&q, &leads)
+        };
+        let pitch = |q: &mut Project, id: u32| {
+            if let ClipContent::Midi { notes } = &mut of(q, id).clips[0].content {
+                notes[0].pitch = 62;
+            }
+        };
+        assert_ne!(edited(&|q| pitch(q, 7)), base, "Note");
+        assert_ne!(edited(&|q| of(q, 7).clips[0].start = Tick(0)), base, "Clip");
+        let gone = edited(&|q| q.tracks.retain(|t| t.id != TrackId(7)));
+        assert_ne!(gone, base, "Spur gelöscht");
+        // Dieselben Noten auf einer anderen Spur klingen gleich.
+        assert_eq!(hash(&p, &follows(8)), base);
+        let mut other = p.clone();
+        pitch(&mut other, 8);
+        assert_eq!(hash(&other, &leads), base, "andere Spur");
+        assert_ne!(hash(&other, &follows(8)), base, "Quelle gewechselt");
+        assert_eq!(edited(&|q| of(q, 7).mute = true), base, "stumm zählt");
+        assert_eq!(edited(&|q| of(q, 7).name = "x".into()), base, "Name");
+        let bypassed = |q: &mut Project| {
+            if let Slot::Plugin { bypass, .. } = &mut of(q, 1).inserts[3] {
+                *bypass = true;
+            }
+        };
+        let mut off = p.clone();
+        bypassed(&mut off);
+        let plain = hash(&off, &Leads::default());
+        assert_eq!(hash(&off, &leads), plain, "Tune aus");
+        assert_ne!(hash(&p, &Leads::default()), base);
+    }
+
+    #[test]
+    fn the_hash_without_a_melody_stays_as_it_was() {
+        let (p, leads) = led();
+        let t = p.track(TrackId(2)).unwrap();
+        let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, p.tempo_map);
+        for c in &t.clips {
+            text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
+        }
+        let was = Some(fnv1a(text.as_bytes()));
+        assert_eq!(track_hash(&p, TrackId(2), &leads), was);
     }
 }

@@ -11,6 +11,7 @@ use crate::fx_values::{FxValues, defaults};
 use crate::popup::effect_logic::{InsertOwner, Key};
 use crate::song::freeze::FrozenTracks;
 use crate::song::import::{AssetInfo, AssetTable, Probed, length_in_ticks, project_assets};
+use crate::tune_melody::Leads;
 
 /// Die Plätze einer Kette mit einem eingebauten Effekt.
 fn chain_effects(slots: &[Slot]) -> impl Iterator<Item = (usize, &str, FxKind)> {
@@ -107,7 +108,9 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
             .set_tempo(Tick::ZERO, f64::from(parts.bpm));
     }
     project.loop_range = parts.loop_range;
-    parts.frozen.write_to(&mut project, parts.bpm);
+    let mut frozen = parts.frozen.clone();
+    frozen.set_leads(Leads::read(&project, parts.values));
+    frozen.write_to(&mut project, parts.bpm);
     let mut used = BTreeSet::new();
     project_assets(&project, &mut used);
     let assets = used
