@@ -8,11 +8,16 @@
 //! liest jeder Platz 0.
 //!
 //! Innerhalb eines `render` zaehlt die groesste Absenkung aller Stuecke.
+//!
+//! Dieselbe Bank traegt die Messwerte der Tonhoehen Korrektur (ADR 0070), zwei `AtomicU64` je
+//! Platz: Tonhoehe, Ziel und Korrektur in einem, Tonart und Noten im anderen. Jedes Wort traegt
+//! seine Nummer und ist fuer sich nie halb geschrieben. Hier zaehlt der letzte Wert, und er gilt
+//! auch ohne Wiedergabe, damit das Mithoeren des Eingangs etwas zeigt.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use rustdaw_dsp::rack::PitchReading;
+use rustdaw_dsp::rack::{PitchKey, PitchReading};
 
 use crate::insert::{INSERT_SLOTS, InsertTarget};
 use crate::plan_mix::PLAN_MIX_TRACKS;
@@ -21,6 +26,8 @@ use crate::plan_mix::PLAN_MIX_TRACKS;
 #[derive(Debug)]
 struct Bank {
     slots: Box<[AtomicU64]>,
+    /// Messwerte der Tonhoehen Korrektur je Platz, siehe [`pack_voice`] und [`pack_key`].
+    pitch: Box<[[AtomicU64; 2]]>,
     /// Anzahl der Spuren des Testmusters.
     tracks: usize,
     /// Nummer des zuletzt fertigen `render`, 0 vor dem ersten.
@@ -62,18 +69,41 @@ impl ReductionReader {
         // oder, wenn der gerade zu Ende ging, schon aus dem naechsten.
         let block = bank.block.load(Ordering::Acquire);
         let (stamp, db) = unpack(entry.load(Ordering::Relaxed));
-        if stamp != 0 && stamp.wrapping_sub(block) <= 2 {
-            db
-        } else {
-            0.0
-        }
+        if fresh(stamp, block) { db } else { 0.0 }
     }
 
     /// Was die Tonhoehen Korrektur im Platz im letzten `render` gehoert hat. `None` ohne Ton, im
     /// Bypass, bei einem anderen Effekt und bei unbekanntem Ziel.
     pub fn read_pitch(&self, target: InsertTarget, slot: usize) -> Option<PitchReading> {
-        let _ = (target, slot);
-        None
+        let bank = &self.bank;
+        if slot >= INSERT_SLOTS {
+            return None;
+        }
+        let [voice, key] = bank.pitch.get(bank.base(target)? + slot)?;
+        let block = bank.block.load(Ordering::Acquire);
+        // Die Tonart wird zuletzt geschrieben: ist sie frisch, gehoert die Stimme dazu oder ist
+        // schon neuer.
+        let key = key.load(Ordering::Acquire);
+        let voice = voice.load(Ordering::Relaxed);
+        let [stamp_high, stamp_low, notes, detected] = halves(key);
+        let stamp = u32::from(stamp_high) << 16 | u32::from(stamp_low);
+        let [voice_stamp, pitch, target, cents] = halves(voice);
+        // `as` schneidet auf die unteren 16 Bit, so steht die Nummer im ersten Wort.
+        if !fresh(stamp, block) || voice_stamp.wrapping_sub(block as u16) > 2 {
+            return None;
+        }
+        let [tonic, certainty] = detected.to_be_bytes();
+        Some(PitchReading {
+            pitch: f32::from(pitch) / SEMITONE,
+            target: f32::from(target) / SEMITONE,
+            cents: f32::from(cents.cast_signed()) / CENT,
+            key: tonic.checked_sub(1).map(|k| PitchKey {
+                tonic: k % 12,
+                minor: k >= 12,
+            }),
+            certainty: f32::from(certainty) / 255.0,
+            notes,
+        })
     }
 }
 
@@ -102,7 +132,15 @@ impl ReductionWriter {
 
     /// Meldet nach einem Stueck, was die Tonhoehen Korrektur hoert. Zwei Stores.
     pub(crate) fn report_pitch(&self, slot: usize, reading: &PitchReading) {
-        let _ = (slot, reading);
+        let Some([voice, key]) = self.bank.pitch.get(self.base + slot) else {
+            return; // wie in `report`
+        };
+        if !(reading.pitch.is_finite() && reading.target.is_finite() && reading.cents.is_finite()) {
+            return;
+        }
+        let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
+        voice.store(pack_voice(stamp, reading), Ordering::Relaxed);
+        key.store(pack_key(stamp, reading), Ordering::Release);
     }
 }
 
@@ -125,6 +163,43 @@ impl ReductionReader {
     }
 }
 
+/// Ob ein Eintrag mit der Nummer `stamp` noch gilt, wenn `block` der letzte fertige `render` ist.
+fn fresh(stamp: u32, block: u32) -> bool {
+    stamp != 0 && stamp.wrapping_sub(block) <= 2
+}
+
+/// Schritte je Halbton im Wort der Stimme, 256 Halbtoene passen hinein.
+const SEMITONE: f32 = 256.0;
+/// Schritte je Cent der Korrektur, das reicht fuer mehr als zwei Oktaven.
+const CENT: f32 = 10.0;
+
+/// Nummer (untere 16 Bit), gesungene Tonhoehe, Ziel und Korrektur. `as` saettigt bei `f32`.
+fn pack_voice(stamp: u32, r: &PitchReading) -> u64 {
+    let semis = |v: f32| u64::from((v * SEMITONE).round() as u16);
+    let cents = (r.cents * CENT).round() as i16;
+    u64::from(stamp as u16) << 48
+        | semis(r.pitch) << 32
+        | semis(r.target) << 16
+        | u64::from(cents.cast_unsigned())
+}
+
+/// Nummer (32 Bit), erlaubte Noten, Tonart (0 keine, ab 1 Dur, ab 13 Moll) und Sicherheit.
+fn pack_key(stamp: u32, r: &PitchReading) -> u64 {
+    let key = r
+        .key
+        .map_or(0, |k| 1 + k.tonic % 12 + if k.minor { 12 } else { 0 });
+    let certainty = (r.certainty * 255.0).round() as u8;
+    u64::from(stamp) << 32
+        | u64::from(r.notes & 0xfff) << 16
+        | u64::from(key) << 8
+        | u64::from(certainty)
+}
+
+/// Die vier Teile eines Worts zu 16 Bit, der oberste zuerst.
+fn halves(word: u64) -> [u16; 4] {
+    [48, 32, 16, 0].map(|shift| (word >> shift) as u16)
+}
+
 fn unpack(word: u64) -> (u32, f32) {
     // Die oberen 32 Bit sind die Nummer, die unteren der Wert, beide Schnitte sind gewollt.
     ((word >> 32) as u32, f32::from_bits(word as u32))
@@ -136,6 +211,7 @@ pub(crate) fn reduction_bank(tracks: usize) -> ReductionReader {
     ReductionReader {
         bank: Arc::new(Bank {
             slots: (0..len).map(|_| AtomicU64::new(0)).collect(),
+            pitch: (0..len).map(|_| Default::default()).collect(),
             tracks,
             block: AtomicU32::new(0),
             playing: AtomicBool::new(false),
@@ -146,7 +222,6 @@ pub(crate) fn reduction_bank(tracks: usize) -> ReductionReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_dsp::rack::PitchKey;
     use crate::insert::{InsertChain, InsertFx, InsertKind};
     use rustdaw_dsp::effect::Effect;
     use rustdaw_dsp::rack::{Param, RackEffect, RackKind};
