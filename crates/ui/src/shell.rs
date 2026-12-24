@@ -762,6 +762,8 @@ impl ShellState {
 
 mod chains;
 #[cfg(test)]
+mod clip_place_tests;
+#[cfg(test)]
 mod clip_tempo_tests;
 mod export;
 #[cfg(test)]
