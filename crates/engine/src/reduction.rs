@@ -81,8 +81,14 @@ impl ReductionReader {
     /// Verzoegerung des Effekts im Platz in Millisekunden, wie er sie im letzten `render`
     /// gemeldet hat. `None` bei leerem Platz, schlafender Kette und unbekanntem Ziel.
     pub fn read_delay(&self, target: InsertTarget, slot: usize) -> Option<f32> {
-        let _ = (target, slot);
-        None
+        let bank = &self.bank;
+        if slot >= INSERT_SLOTS {
+            return None;
+        }
+        let entry = bank.delay.get(bank.base(target)? + slot)?;
+        let block = bank.block.load(Ordering::Acquire);
+        let (stamp, ms) = unpack(entry.load(Ordering::Relaxed));
+        fresh(stamp, block).then_some(ms)
     }
 
     /// Was die Tonhoehen Korrektur im Platz im letzten `render` gehoert hat, Ton und Tonart aus
