@@ -148,12 +148,17 @@ impl Effect for SoftClip {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        // Noch ohne Wirkung.
-        let _ = (left, right);
         self.peak = 0.0;
-        self.step();
-        for ch in &mut self.channels {
-            ch.tick(clean_input(0.0), sanitize(1.0));
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.steps.tick() {
+                self.step();
+            }
+            let (threshold, output) = (self.threshold.tick().min(1.0), self.output.tick());
+            for (io, ch) in [l, r].into_iter().zip(&mut self.channels) {
+                let x = clean_input(*io);
+                self.peak = self.peak.max(x.abs());
+                *io = sanitize(ch.tick(x, threshold) * output);
+            }
         }
     }
 }
