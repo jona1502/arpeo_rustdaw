@@ -246,6 +246,40 @@ mod tests {
     }
 
     #[test]
+    fn the_master_moves_its_slots_and_lanes_and_nothing_else() {
+        use rustdaw_model::{AutoLane, ParamId};
+        let mut p = lead();
+        p.master_inserts[0] = plugin("EQ");
+        p.master_inserts[1] = plugin("Limiter");
+        let param = ParamId(2);
+        let targets = [
+            AutoTarget::MasterInsert { slot: 0, param },
+            AutoTarget::MasterInsert { slot: 1, param },
+            AutoTarget::MasterVolume,
+        ];
+        p.master_lanes = targets
+            .map(|target| AutoLane::new(p.next_lane_id(), target))
+            .to_vec();
+        let before = p.clone();
+        let edit = reorder_edit(&p, InsertOwner::Master, 0, 2).expect("edit");
+        assert_eq!(edit.label(), "EQ in Master verschieben");
+        edit.apply_project(&mut p);
+        assert_eq!(p.master_inserts[0], plugin("Limiter"));
+        assert_eq!(p.master_inserts[2], plugin("EQ"));
+        let now: Vec<_> = p.master_lanes.iter().map(|l| l.target).collect();
+        let want = [
+            AutoTarget::MasterInsert { slot: 2, param },
+            AutoTarget::MasterInsert { slot: 0, param },
+            AutoTarget::MasterVolume,
+        ];
+        assert_eq!(now, want);
+        assert_eq!(p.tracks, before.tracks);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(reorder_edit(&p, InsertOwner::Master, 5, 0), None);
+    }
+
+    #[test]
     fn impossible_moves_give_no_edit() {
         let p = lead();
         assert_eq!(reorder_edit(&p, T, 1, 1), None);

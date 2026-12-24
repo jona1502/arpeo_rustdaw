@@ -534,6 +534,28 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_inside_the_master_reorders_like_on_a_track() {
+        let (mut p, _, _) = two_tracks();
+        p.master_inserts[0] = Slot::built_in("Comp");
+        let src = from_slot(FxOwner::Master, 0);
+        assert_eq!(
+            plan_drop(&p, &src, FxTarget::MasterSlot(4), true),
+            [MixerEvent::MoveInsert {
+                owner: FxOwner::Master,
+                from: 0,
+                to: 4
+            }]
+        );
+        assert!(plan_drop(&p, &src, FxTarget::Master, true).is_empty());
+        assert!(plan_drop(&p, &src, FxTarget::MasterSlot(0), true).is_empty());
+        // Ohne Strg bleibt es eine Kopie.
+        assert!(matches!(
+            plan_drop(&p, &src, FxTarget::MasterSlot(4), false)[..],
+            [MixerEvent::MasterInsert { slot: 4, .. }]
+        ));
+    }
+
+    #[test]
     fn copy_inside_one_track_fills_a_free_slot() {
         let (mut p, a, _) = two_tracks();
         put(&mut p, a, 0, "Comp");
