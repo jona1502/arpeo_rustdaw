@@ -563,9 +563,10 @@ mod tests {
             let rows = Folders::default().rows(true, query);
             rows.into_iter().map(|r| r.label).collect()
         };
-        // Genau so, dann am Anfang des Namens, am Anfang eines Worts, mitten darin, nur im Ordner.
+        // Genau so, dann am Anfang des Namens, als ganzes Wort, am Anfang eines Worts, mitten darin,
+        // nur im Ordner.
         let want = [
-            "hall", "Hallo", "Plate", "Reverb", "Raum", "Bandecho", "Delay",
+            "hall", "Hallo", "Reverb", "Plate", "Raum", "Bandecho", "Delay",
         ];
         assert_eq!(hits("Hall"), want);
         assert_eq!(hits("eq")[0], "EQ");
