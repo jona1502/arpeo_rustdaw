@@ -1226,6 +1226,29 @@ mod tests {
         }
     }
 
+    /// Wer nicht trifft, soll in "Hart" trotzdem auf der gemeinten Note landen.
+    #[test]
+    fn untrained_voices_land_on_the_meant_notes() {
+        for (name, most, flutter) in [
+            ("-30 Cent", 1.0, 1),
+            // Bis der Versatz bekannt ist, sind die ersten Toene falsch.
+            ("-80 Cent", 14.0, 3),
+            ("-120 Cent", 22.0, 4),
+            ("rutscht 100", 4.0, 2),
+            ("zittert 40", 5.0, 6),
+        ] {
+            let style = bench::untrained().iter().find(|s| s.0 == name).unwrap().1;
+            let take = bench::sing(&bench::tune(57.0), style, 4);
+            let mut fx = Tuner::new(SR);
+            for (index, v) in [HARD, (ROOT, 9.0), (SCALE, 1.0)] {
+                fx.set_param(index, v);
+            }
+            let s = bench::judge(&mut fx, &take).0;
+            println!("{name}: {s:.2?}");
+            assert!(s.wrong_note < most && s.flutter <= flutter, "{name}: {s:?}");
+        }
+    }
+
     #[test]
     #[ignore = "Messung"]
     fn bench_table() {

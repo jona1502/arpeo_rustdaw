@@ -532,4 +532,27 @@ mod tests {
             })
         );
     }
+
+    /// Alle Toene gleich weit daneben: der Weg zum festen Vorrat ist eindeutig.
+    #[test]
+    fn a_steady_miss_shows_against_a_fixed_scale() {
+        let tune = [60.0, 62.0, 64.0, 65.0, 64.0, 62.0, 67.0, 69.0, 67.0, 60.0];
+        for off in [-1.2, -0.8, -0.5, -0.3, 0.0, 0.3, 0.5, 0.8, 1.2] {
+            let mut finder = KeyFinder::new();
+            sing(&mut finder, &tune.map(|n| n + off), 0.4);
+            let lean = finder.lean(MAJOR);
+            assert!((lean - off).abs() < 0.06, "{off}: {lean}");
+            // Chromatisch bleibt offen, ob es mehr als ein halber Halbton ist.
+            assert!(finder.lean(ALL).abs() < 0.51);
+        }
+    }
+
+    /// Leiterfremde Toene einer sauberen Stimme sind keine Verstimmung.
+    #[test]
+    fn foreign_notes_are_no_miss() {
+        let tune = [60.0, 63.0, 65.0, 66.0, 67.0, 70.0, 72.0, 63.0, 60.0];
+        let mut finder = KeyFinder::new();
+        sing(&mut finder, &tune, 0.4);
+        assert!(finder.lean(MAJOR).abs() < 0.05, "{}", finder.lean(MAJOR));
+    }
 }

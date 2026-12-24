@@ -222,6 +222,17 @@ mod tests {
     }
 
     #[test]
+    fn a_slowly_slipping_tone_keeps_its_note() {
+        for way in [-0.9, 0.9] {
+            let all = changes(1.0, ALL, |t| 60.0 + way * (t / 0.9).min(1.0));
+            assert_eq!(all.len(), 1, "{all:?}");
+        }
+        // Wer dort bleibt, meint die andere Note.
+        let all = changes(2.0, ALL, |t| 60.0 + (t / 0.9).min(1.0));
+        assert_eq!(all.last().map(|c| c.1), Some(61));
+    }
+
+    #[test]
     fn only_allowed_notes_are_chosen() {
         let all = changes(0.2, 1 << 0 | 1 << 7, |_| 63.4);
         assert_eq!(all, [(0.0, 60)]);
