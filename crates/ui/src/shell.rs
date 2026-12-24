@@ -2846,7 +2846,7 @@ impl Shell {
             }
         }
         // Liegt im Platz ein anderer Effekt, passt die Liste seiner Presets nicht mehr.
-        if let Some((key, kind)) = self.effects.preset_target(cx)
+        if let Some((key, kind)) = self.effects.preset_target()
             && self.effect_at(key, cx).map(|(_, k)| k) != Some(kind)
         {
             self.effects.close_presets(window, cx);

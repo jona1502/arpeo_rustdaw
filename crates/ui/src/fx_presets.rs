@@ -5,7 +5,7 @@
 //! [`EffectPresets`], immer aus einem Hintergrund Task.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::fx_params::FxKind;
 use crate::fx_values::{defaults, normalize};
@@ -31,13 +31,22 @@ pub struct Preset {
     pub values: Vec<(String, f32)>,
 }
 
-/// Die eigenen Presets eines Effekts.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PresetList {
+/// Die eigenen Presets eines Effekts oder die eigenen Ketten.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetList<T = Preset> {
     /// Nach Name sortiert.
-    pub presets: Vec<Preset>,
+    pub presets: Vec<T>,
     /// Übersprungene Dateien, je eine Meldung mit Dateiname und Grund.
     pub skipped: Vec<String>,
+}
+
+impl<T> Default for PresetList<T> {
+    fn default() -> Self {
+        Self {
+            presets: Vec::new(),
+            skipped: Vec::new(),
+        }
+    }
 }
 
 /// Warum ein Preset nicht gespeichert wurde.
@@ -60,6 +69,41 @@ pub trait EffectPresets: Send + Sync {
 
     /// Löscht das Preset `name`. Fehlt es schon, ist das kein Fehler.
     fn delete(&self, effect: &str, name: &str) -> Result<(), String>;
+}
+
+/// Ablage einer Liste, etwa der eigenen Ketten. Für die Aufrufe gilt dasselbe wie bei
+/// [`EffectPresets`].
+pub trait PresetStore<T>: Send + Sync {
+    /// Alle Einträge.
+    fn list(&self) -> Result<PresetList<T>, String>;
+
+    /// Legt `entry` ab. Einen vorhandenen ersetzt nur, wer `overwrite` setzt.
+    fn save(&self, entry: &T, overwrite: bool) -> Result<(), SaveError>;
+
+    /// Löscht den Eintrag `name`. Fehlt er schon, ist das kein Fehler.
+    fn delete(&self, name: &str) -> Result<(), String>;
+}
+
+/// Die Presets eines Effekts als [`PresetStore`].
+pub struct OfEffect {
+    /// Kurzname des Effekts.
+    pub effect: String,
+    /// Die Ablage aller Effekte.
+    pub all: Arc<dyn EffectPresets>,
+}
+
+impl PresetStore<Preset> for OfEffect {
+    fn list(&self) -> Result<PresetList, String> {
+        self.all.list(&self.effect)
+    }
+
+    fn save(&self, preset: &Preset, overwrite: bool) -> Result<(), SaveError> {
+        self.all.save(&self.effect, preset, overwrite)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.all.delete(&self.effect, name)
+    }
 }
 
 /// Presets nur im Arbeitsspeicher, für Tests und die Oberfläche ohne app.
@@ -119,12 +163,12 @@ impl Edit for LoadPresetEdit {
 
     fn revert(&self, _out: &mut Commands) {}
 
-    fn insert_values(&self, redo: bool) -> Option<InsertState> {
-        Some(InsertState {
+    fn insert_values(&self, redo: bool) -> Vec<InsertState> {
+        vec![InsertState {
             key: self.key,
             kind: self.kind,
             values: if redo { &self.to } else { &self.from }.clone(),
-        })
+        }]
     }
 
     fn approx_bytes(&self) -> usize {
