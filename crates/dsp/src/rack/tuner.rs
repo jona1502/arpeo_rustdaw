@@ -368,11 +368,6 @@ pub struct Tuner {
     apart: f32,
     /// Dauerhafte Verstimmung der Stimme in Halbtoenen.
     lean: f32,
-    /// Dieselbe gegen die feste Tonleiter, sobald sie sicher ist. Sie gehoert zur Stimme und
-    /// uebersteht `reset`, damit ein neuer Durchlauf nicht wieder von vorn lernt.
-    known: Option<f32>,
-    /// Was vor dem letzten `reset` bekannt war.
-    learned: Option<f32>,
     /// Zusatz fuer das gesungene Vibrato.
     sung: f32,
     turn: f32,
@@ -441,8 +436,6 @@ impl Tuner {
             centre: (0.0, 0.0),
             apart: 0.0,
             lean: 0.0,
-            known: None,
-            learned: None,
             sung: 0.0,
             turn: 0.0,
             shift: 0.0,
@@ -532,12 +525,13 @@ impl Tuner {
                 let small = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
                 small.unwrap_or(0.0)
             } else {
-                self.known = self.finder.lean(self.notes, self.learned).or(self.known);
-                self.known.unwrap_or(0.0)
+                self.finder.lean(self.notes)
             };
-            // Gerade begonnen, aber mit falschem Versatz: neu waehlen.
-            if !new && early && (self.lean - was).abs() > LEAN {
-                self.melody.clear();
+            // Gerade begonnen, aber mit falschem Versatz: neu waehlen. Eine Melodie gibt die Noten
+            // selbst vor.
+            let moved = !new && early && (self.lean - was).abs() > LEAN;
+            if moved && self.path.is_none() && self.melody.correct(pitch - self.lean, self.notes) {
+                self.centre = (pitch + self.shift, pitch + self.shift);
             }
         }
         let lean = self.lean;
@@ -898,7 +892,6 @@ impl Tuner {
 
 impl Effect for Tuner {
     fn reset(&mut self) {
-        self.learned = self.known;
         self.tracker.reset();
         for line in &mut self.lines {
             line.clear();
@@ -909,7 +902,12 @@ impl Effect for Tuner {
         self.now = 0;
         self.live = f32::from(self.is_live());
         self.dry = Dry::On;
-        self.finder.reset();
+        // Wie weit die Stimme danebenliegt, bleibt bekannt.
+        if self.auto() {
+            self.finder.reset();
+        } else {
+            self.finder.rest();
+        }
         self.melody.clear();
         self.guide.clear();
         (self.target, self.tone, self.path) = (None, None, None);
@@ -981,10 +979,9 @@ impl RackEffect for Tuner {
         let Some(value) = PARAMS.get(index).and_then(|p| p.accept(value)) else {
             return;
         };
-        let scale = matches!(index, ROOT | SCALE | KEY | FINE) || (OWN..OWN + 12).contains(&index);
-        if scale && self.values[index] != value {
-            // Der Versatz galt gegen die alte Tonleiter.
-            (self.known, self.learned) = (None, None);
+        if index == FINE {
+            // Die gemerkten Noten galten gegen die alte Stimmung.
+            self.finder.shift((self.values[FINE] - value) / 100.0);
         }
         self.values[index] = value;
         match index {
