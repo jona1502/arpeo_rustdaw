@@ -108,12 +108,22 @@ fn plugin_target(project: &Project, instance: u64, id: u32) -> Option<AutoTarget
     })
 }
 
-/// Der aktuelle Wert des Parameters, den `target` in einem Plugin führt, normalisiert.
-pub(super) fn plugin_value(
+/// Der Regler eines Plugins mit seinem aktuellen Wert.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PluginValue {
+    instance: u64,
+    id: u32,
+    value: f64,
+    /// Der Wert normalisiert.
+    frac: f32,
+}
+
+/// Der aktuelle Wert des Parameters, den `target` in einem Plugin führt.
+fn plugin_value(
     project: &Project,
     instances: &dyn PluginInstances,
     target: AutoTarget,
-) -> Option<f32> {
+) -> Option<PluginValue> {
     let (slots, slot, param) = match target {
         AutoTarget::Insert { track, slot, param } => (&project.track(track)?.inserts, slot, param),
         AutoTarget::MasterInsert { slot, param } => (&project.master_inserts, slot, param),
@@ -122,7 +132,12 @@ pub(super) fn plugin_value(
     let instance = slots.get(usize::from(slot))?.external()?.instance;
     let view = instances.view(instance)?;
     let p = view.params.iter().find(|p| p.id == param.0)?;
-    Some(ParamRange::of(p).frac(p.value))
+    Some(PluginValue {
+        instance,
+        id: p.id,
+        value: p.value,
+        frac: ParamRange::of(p).frac(p.value),
+    })
 }
 
 impl Shell {
@@ -198,16 +213,27 @@ impl Shell {
     /// der Zeitleiste, wenn sich etwas geändert hat.
     pub(super) fn rec_tick(&mut self, cx: &mut Context<Self>) {
         let at = self.rec_frame(cx);
+        let starts = std::cell::RefCell::new(Vec::new());
         let step = {
             let project = self.song_page.read(cx).project();
             let (master_db, effects) = (self.chrome.master_db, &self.effects);
             let plugins = &*self.plugin_instances;
             self.rec.frame(project, at, &|target| {
-                current_value(project, master_db, effects.values(), target)
-                    .or_else(|| plugin_value(project, plugins, target))
+                current_value(project, master_db, effects.values(), target).or_else(|| {
+                    let start = plugin_value(project, plugins, target)?;
+                    starts
+                        .borrow_mut()
+                        .push((start.instance, start.id, start.value));
+                    Some(start.frac)
+                })
             })
         };
         self.rec_apply(step, cx);
+        // Bisher führte die Lane den Regler. Ab jetzt schweigt sie, und das Plugin bekommt den Wert,
+        // den der Lauf schreibt, sonst klänge die Aufnahme anders als ihre Wiedergabe.
+        for (instance, id, value) in starts.into_inner() {
+            self.plugin_instances.set_param(instance, id, value);
+        }
         if self.rec.take_dirty() {
             let lanes = self.rec.previews(self.song_page.read(cx).project());
             self.song_page
