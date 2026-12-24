@@ -29,7 +29,7 @@ impl From<&Effect> for Slot {
 
 /// Die eingebauten Effekte in der Reihenfolge der Auswahl. Dahinter kommen die installierten
 /// Plugins, siehe [`crate::song::plugin_choice`].
-pub const EFFECTS: [Effect; 47] = [
+pub const EFFECTS: [Effect; 48] = [
     Effect {
         short: "EQ",
         long: "Equalizer",
@@ -121,6 +121,10 @@ pub const EFFECTS: [Effect; 47] = [
     Effect {
         short: "Maxi",
         long: "Maximizer",
+    },
+    Effect {
+        short: "Soft Clip",
+        long: "Fängt Spitzen weich ab",
     },
     Effect {
         short: "Trans",
