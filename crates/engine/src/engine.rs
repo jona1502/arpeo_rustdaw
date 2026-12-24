@@ -501,7 +501,7 @@ impl Engine {
             })
             .collect();
         let master = 0.8;
-        let inserts = tracks
+        let mut inserts: Vec<InsertChain> = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
             .collect();
@@ -520,6 +520,17 @@ impl Engine {
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
         let reductions = reduction_bank(n_tracks);
+        for (i, chain) in inserts.iter_mut().enumerate() {
+            chain.report_reduction(reductions.writer(InsertTarget::Track(i)));
+        }
+        let mut master_inserts = InsertChain::new(sample_rate);
+        master_inserts.report_reduction(reductions.writer(InsertTarget::Master));
+        let mut playback = Playback::new(sample_rate);
+        for c in 0..PLAN_MIX_TRACKS {
+            if let Some(chain) = playback.chain_mut(c) {
+                chain.report_reduction(reductions.writer(InsertTarget::Plan(c)));
+            }
+        }
         Self {
             sample_rate,
             bpm: 120.0,
@@ -537,11 +548,11 @@ impl Engine {
             inserts,
             key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
-            master_inserts: InsertChain::new(sample_rate),
+            master_inserts,
             playhead: Arc::new(AtomicUsize::new(0)),
             position: PositionWriter::new(latency as u64),
             frames_rendered: 0,
-            playback: Playback::new(sample_rate),
+            playback,
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
@@ -1127,6 +1138,7 @@ impl Engine {
         let run = self.playback.run(self.frames_rendered);
         self.position
             .write(self.playback.position(), sounds_at, run);
+        self.reductions.finish_block(self.playing);
     }
 }
 

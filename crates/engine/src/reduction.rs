@@ -68,6 +68,49 @@ impl ReductionReader {
     }
 }
 
+/// Schreibseite einer Insert Kette, gehoert dem Audio Thread.
+#[derive(Debug, Clone)]
+pub(crate) struct ReductionWriter {
+    bank: Arc<Bank>,
+    base: usize,
+}
+
+impl ReductionWriter {
+    /// Meldet die Absenkung nach einem Stueck. Nur ein Load und ein Store je Atomic.
+    pub(crate) fn report(&self, slot: usize, db: f32) {
+        let Some(entry) = self.bank.slots.get(self.base + slot) else {
+            return; // kann nicht vorkommen, jede Kette hat INSERT_SLOTS Eintraege
+        };
+        let db = if db.is_finite() { db.max(0.0) } else { 0.0 };
+        let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
+        let (last, before) = unpack(entry.load(Ordering::Relaxed));
+        let db = if last == stamp { db.max(before) } else { db };
+        entry.store(
+            (u64::from(stamp) << 32) | u64::from(db.to_bits()),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+impl ReductionReader {
+    /// Die Schreibseite der Kette `target`, `None` ohne solche Kette.
+    pub(crate) fn writer(&self, target: InsertTarget) -> Option<ReductionWriter> {
+        Some(ReductionWriter {
+            bank: Arc::clone(&self.bank),
+            base: self.bank.base(target)?,
+        })
+    }
+
+    /// Schliesst ein `render` ab, im Audio Thread. Danach zaehlen aeltere Eintraege nicht mehr.
+    pub(crate) fn finish_block(&self, playing: bool) {
+        let block = self.bank.block.load(Ordering::Relaxed);
+        self.bank.playing.store(playing, Ordering::Relaxed);
+        self.bank
+            .block
+            .store(block.wrapping_add(1), Ordering::Release);
+    }
+}
+
 fn unpack(word: u64) -> (u32, f32) {
     // Die oberen 32 Bit sind die Nummer, die unteren der Wert, beide Schnitte sind gewollt.
     ((word >> 32) as u32, f32::from_bits(word as u32))
