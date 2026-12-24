@@ -548,6 +548,7 @@ impl Shell {
         for track in self.track_settings.tracks().to_vec() {
             self.track_settings.close(track, &focus, window, cx);
         }
+        self.close_chains(window, cx);
         self.bpm_request = None;
         self.stretch_request = None;
         let asked = self.bpm_dialog.take().is_some();

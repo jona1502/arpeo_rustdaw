@@ -11,7 +11,6 @@ use gpui::{
 
 use crate::design::{FONT_SMALL, POPUP_RADIUS};
 use crate::theme::Theme;
-use crate::widgets::field_bg;
 
 /// Zeitkonstante des Rückgangs in Sekunden.
 const RELEASE: f32 = 0.12;
@@ -133,10 +132,11 @@ impl Render for GrMeter {
                     .h(px(BAR_H))
                     .rounded(px(POPUP_RADIUS / 3.0))
                     .overflow_hidden()
-                    .bg(field_bg(t))
+                    .bg(Hsla::from(t.meter_bg))
                     .child(
                         div()
                             .h_full()
+                            .rounded(px(POPUP_RADIUS / 3.0))
                             .w(relative(self.reading.fraction(self.range)))
                             .bg(Hsla::from(t.accent)),
                     ),

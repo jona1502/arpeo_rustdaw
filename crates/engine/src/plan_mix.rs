@@ -853,6 +853,11 @@ impl PlanMixer {
         self.chains.get(chain)
     }
 
+    /// Alle Ketten, ohne sie zu wecken.
+    pub(crate) fn chains_mut(&mut self) -> impl Iterator<Item = &mut InsertChain> {
+        self.chains.iter_mut()
+    }
+
     /// Wie [`PlanMixer::chain`], veraenderlich. Weckt die Kette: jeder Befehl (Art, Parameter,
     /// Bypass) kann ihren Ausgang aendern.
     pub(crate) fn chain_mut(&mut self, chain: usize) -> Option<&mut InsertChain> {

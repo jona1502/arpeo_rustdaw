@@ -138,6 +138,14 @@
 //! Platz blendet auf das Trockensignal an der alten Stelle, dann bekommt der Effekt seinen Wert
 //! (`commit_switch`, der Ausgleich rechnet neu), und sobald der neue Weg gefuellt ist, blendet der
 //! Platz dorthin. Kommt dabei ein weiterer Wert, gilt der letzte nach dieser Blende.
+//!
+//! **Einsetzen, Ersetzen und Entfernen im Betrieb** knacken nicht. Ein neuer Effekt ohne Latenz
+//! bekommt seinen Eingang ueber dieselben 10 ms eingeblendet, waehrend das Trockensignal
+//! ausblendet: so beginnen auch ein Echo und ein Hall weich. Der alte Effekt rechnet so lange
+//! weiter und blendet aus (`Leaving`), erst dann holt ihn die Engine mit
+//! [`InsertChain::take_left`] ab. Fremde Instanzen gehen sofort zurueck, ihr Rack braucht sie,
+//! dort gleicht `Declick` den Pegelsprung aus. Laeuft beim Ersetzen noch eine andere Blende, etwa
+//! beim Umschalten der Latenz, nimmt der alte Effekt sie mit ([`Mix`]).
 
 use crate::analysis::Probe;
 use crate::delay_line::ease;
@@ -159,7 +167,7 @@ use rustdaw_dsp::flanger::Flanger;
 use rustdaw_dsp::gate::Gate;
 use rustdaw_dsp::limiter::Limiter;
 use rustdaw_dsp::phaser::Phaser;
-use rustdaw_dsp::rack::{RackEffect, RackKind};
+use rustdaw_dsp::rack::{PitchReading, RackEffect, RackKind};
 use rustdaw_dsp::reverb::Reverb;
 use rustdaw_dsp::saturation::{Saturation, SaturationMode};
 use rustdaw_dsp::smooth::{Ramp, ramp_len};
@@ -444,6 +452,14 @@ impl InsertFx {
         }
     }
 
+    /// Was eine Tonhoehen Korrektur gerade hoert, `None` bei allen anderen Arten.
+    pub fn pitch_reading(&self) -> Option<PitchReading> {
+        match self {
+            Self::Rack(_, fx, _) => fx.pitch_reading(),
+            _ => None,
+        }
+    }
+
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
             Self::Limiter(_, dry) | Self::Denoise(_, dry) | Self::Rack(_, _, dry) => Some(dry),
@@ -688,12 +704,12 @@ struct Switch {
     want: f32,
 }
 
-/// Ein Platz: keine oder eine Instanz.
-struct InsertSlot {
-    fx: Option<Box<InsertFx>>,
+/// Wie laut ein Effekt gerade gegen das Trockensignal steht.
+#[derive(Clone, Copy)]
+struct Mix {
     bypass: bool,
-    /// Spurindex der Schluesselquelle, nur fuer Kompressor und Gate.
-    sidechain: Option<usize>,
+    /// Ob `wet` gerade den Eingang eines neuen Effekts einblendet statt seinen Ausgang.
+    fresh: bool,
     /// Anteil des Effekts, 1 aktiv, 0 im Bypass, dazwischen laeuft die Ueberblendung.
     wet: Ramp,
     /// Frames, die ein latenter Effekt nach dem Bypass noch mitrechnet, bevor `wet` steigt.
@@ -705,28 +721,23 @@ struct InsertSlot {
     intro_wait: usize,
     /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
     intro_from: usize,
-    switch: Option<Switch>,
     /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
     duck: Ramp,
 }
 
-impl InsertSlot {
-    fn latency(&self) -> usize {
-        self.fx.as_deref().map_or(0, InsertFx::latency_samples)
-    }
-
-    /// Bricht Wartezeiten ab, die zur bisherigen Instanz gehoeren.
-    fn settle_waits(&mut self) {
-        if self.wet_wait > 0 {
-            self.wet_wait = 0;
-            self.wet.set_target(if self.bypass { 0.0 } else { 1.0 });
-            self.wet.snap();
+impl Mix {
+    /// Ohne laufende Blende, `fade` ist die Laenge der naechsten.
+    fn new(bypass: bool, fade: u32) -> Self {
+        Self {
+            bypass,
+            fresh: false,
+            wet: Ramp::new(if bypass { 0.0 } else { 1.0 }, fade),
+            wet_wait: 0,
+            intro: Ramp::new(1.0, fade),
+            intro_wait: 0,
+            intro_from: 0,
+            duck: Ramp::new(1.0, fade),
         }
-        self.intro_wait = 0;
-        self.intro.set_target(1.0);
-        self.intro.snap();
-        self.duck.set_target(1.0);
-        self.duck.snap();
     }
 
     /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
@@ -740,46 +751,84 @@ impl InsertSlot {
         }
     }
 
+    /// Ob das Signal an seiner Stelle angekommen ist.
+    fn arrived(&self) -> bool {
+        self.intro_wait == 0 && self.intro.is_settled()
+    }
+
+    /// Ob das Signal auch ohne Latenz den Weg durch die Leitung braucht.
+    fn in_transit(&self) -> bool {
+        let ducked = !self.duck.is_settled() || self.duck.get() < 1.0;
+        !self.arrived() || self.wet_wait > 0 || ducked
+    }
+
+    /// Ob der Effekt fertig im Bypass steht.
+    fn is_off(&self) -> bool {
+        self.bypass && self.wet.is_settled()
+    }
+
+    /// Zaehlt die Wartezeiten einen Frame weiter.
+    fn count(&mut self) {
+        for (wait, ramp) in [
+            (&mut self.wet_wait, &mut self.wet),
+            (&mut self.intro_wait, &mut self.intro),
+        ] {
+            if *wait > 0 {
+                *wait -= 1;
+                if *wait == 0 {
+                    ramp.set_target(1.0);
+                }
+            }
+        }
+    }
+}
+
+/// Ein Platz: keine oder eine Instanz.
+struct InsertSlot {
+    /// Der Vorgaenger, solange er ausblendet.
+    leaving: Option<Leaving>,
+    fx: Option<Box<InsertFx>>,
+    /// Spurindex der Schluesselquelle, nur fuer Kompressor und Gate.
+    sidechain: Option<usize>,
+    mix: Mix,
+    switch: Option<Switch>,
+}
+
+impl InsertSlot {
+    fn latency(&self) -> usize {
+        self.fx.as_deref().map_or(0, InsertFx::latency_samples)
+    }
+
     /// Ob ein Wert auf das Umschalten der Latenz wartet.
     fn is_switching(&self) -> bool {
         self.switch.is_some_and(|s| s.now != s.want)
     }
 
-    /// Ob der Platz an seiner Stelle angekommen ist.
-    fn arrived(&self) -> bool {
-        self.intro_wait == 0 && self.intro.is_settled()
-    }
-
-    /// Ob der Platz auch ohne Latenz den Weg durch die Leitung braucht.
-    fn in_transit(&self) -> bool {
-        let ducked = !self.duck.is_settled() || self.duck.get() < 1.0;
-        self.is_switching() || !self.arrived() || self.wet_wait > 0 || ducked
-    }
-
-    /// Blendet vor dem Umschalten auf den Trockenweg, ohne wartenden Wert wieder zurueck.
+    /// Blendet vor dem Umschalten auf den Trockenweg, ohne wartenden Wert wieder zurueck. Ein
+    /// neuer Effekt blendet erst fertig ein.
     fn aim_duck(&mut self) {
         if !self.is_switching() {
-            self.duck.set_target(1.0);
-        } else if self.arrived() {
-            self.duck.set_target(0.0);
+            self.mix.duck.set_target(1.0);
+        } else if self.mix.arrived() && !self.mix.fresh {
+            self.mix.duck.set_target(0.0);
         }
     }
 
     /// Gibt den wartenden Wert an den Effekt, wenn dieser nicht mehr zu hoeren ist.
     fn commit_switch(&mut self) -> bool {
-        let silent = self.duck.is_settled() && self.duck.get() == 0.0;
-        if !(silent && self.arrived() && self.is_switching()) {
+        let silent = self.mix.duck.is_settled() && self.mix.duck.get() == 0.0;
+        if !(silent && self.mix.arrived() && self.is_switching()) {
             return false;
         }
         let old = self.latency();
         self.apply_switch();
         let new = self.latency();
-        self.duck.set_target(1.0);
-        self.duck.snap();
-        if self.wet_wait > 0 {
-            self.wet_wait = new.max(1);
+        self.mix.duck.set_target(1.0);
+        self.mix.duck.snap();
+        if self.mix.wet_wait > 0 {
+            self.mix.wet_wait = new.max(1);
         }
-        self.hold_back(old, new.saturating_sub(old));
+        self.mix.hold_back(old, new.saturating_sub(old));
         true
     }
 
@@ -789,6 +838,77 @@ impl InsertSlot {
             s.now = s.want;
         }
     }
+
+    /// Nimmt den Effekt aus dem Platz, in einem laufenden (`primed`) blendet er mit seinem Stand
+    /// aus. Liefert, was sofort frei wird, und ob der Ausgang springen kann.
+    fn retire(&mut self, primed: bool, fade: u32) -> (Option<Box<InsertFx>>, bool) {
+        let mix = self.mix;
+        self.mix = Mix::new(mix.bypass, fade);
+        let sidechain = self.sidechain.take();
+        self.switch = None;
+        let Some(old) = self.fx.take() else {
+            return (None, false);
+        };
+        let silent = mix.is_off() && !mix.in_transit() && old.latency_samples() == 0;
+        if !primed || silent {
+            return (Some(old), false);
+        }
+        if matches!(*old, InsertFx::External(_)) {
+            return (Some(old), true);
+        }
+        // Blendet schon einer aus, hoert er jetzt auf.
+        let before = self.leaving.replace(Leaving {
+            fx: old,
+            sidechain,
+            mix,
+            left: fade as usize,
+            seen: usize::MAX,
+        });
+        let jumps = before.as_ref().is_some_and(|b| b.left > 0);
+        (before.map(|b| b.fx), jumps)
+    }
+}
+
+/// Ein ersetzter oder entfernter Effekt, der noch ausblendet.
+struct Leaving {
+    fx: Box<InsertFx>,
+    sidechain: Option<usize>,
+    /// Seine eigenen Blenden laufen weiter.
+    mix: Mix,
+    /// Frames, die er noch zu hoeren ist.
+    left: usize,
+    /// `left` beim letzten Abholen. Ohne Fortschritt laeuft die Kette nicht mehr.
+    seen: usize,
+}
+
+/// Blendet vom Ausgang des alten Effekts auf den des Platzes, `fade` ist die Laenge der Blende.
+fn fade_out_old(
+    leaving: &mut Option<Leaving>,
+    fade: usize,
+    (left, right): (&mut [f32], &mut [f32]),
+    (old_l, old_r): (&[f32], &[f32]),
+) {
+    let Some(old) = leaving.as_mut() else {
+        return;
+    };
+    let new = left.iter_mut().zip(right.iter_mut());
+    for ((l, r), (&ol, &or)) in new.zip(old_l.iter().zip(old_r)) {
+        if old.left == 0 {
+            break;
+        }
+        old.left -= 1;
+        let g = ease(1.0 - old.left as f32 / fade.max(1) as f32);
+        *l = crossfade(ol, *l, g);
+        *r = crossfade(or, *r, g);
+    }
+}
+
+/// Trockensignal und verzoegertes Trockensignal eines Stuecks.
+struct Scratch {
+    dry_l: [f32; FADE_BLOCK],
+    dry_r: [f32; FADE_BLOCK],
+    late_l: [f32; FADE_BLOCK],
+    late_r: [f32; FADE_BLOCK],
 }
 
 /// Feste Kette von `INSERT_SLOTS` Plaetzen. Die Plaetze sind leer angelegt, Instanzen kommen
@@ -796,18 +916,17 @@ impl InsertSlot {
 pub struct InsertChain {
     slots: [InsertSlot; INSERT_SLOTS],
     sample_rate: f32,
-    /// Trockensignal waehrend einer Ueberblendung.
-    dry_l: [f32; FADE_BLOCK],
-    dry_r: [f32; FADE_BLOCK],
-    /// Verzoegertes Trockensignal eines latenten Platzes.
-    late_l: [f32; FADE_BLOCK],
-    late_r: [f32; FADE_BLOCK],
+    /// Puffer der laufenden Ueberblendungen.
+    scratch: Scratch,
+    /// Ausgang eines ausblendenden Effekts, so lang wie die Blende.
+    old_l: Box<[f32]>,
+    old_r: Box<[f32]>,
     declick: Declick,
     /// Ob schon ein Frame verarbeitet wurde. Bis dahin schaltet der Bypass ohne Ueberblendung.
     primed: bool,
     /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
     probe: Option<Box<Probe>>,
-    /// Meldet die Absenkung der Plaetze, `None` ausserhalb einer Engine (ADR 0067).
+    /// Meldet Absenkung und Tonhoehe der Plaetze, `None` ausserhalb einer Engine (ADR 0067, 0070).
     reduction: Option<ReductionWriter>,
 }
 
@@ -817,22 +936,21 @@ impl InsertChain {
         let fade = ramp_len(crate::engine::PARAM_RAMP_MS / 1000.0, sample_rate);
         Self {
             slots: std::array::from_fn(|_| InsertSlot {
+                leaving: None,
                 fx: None,
-                bypass: false,
                 sidechain: None,
-                wet: Ramp::new(1.0, fade),
-                wet_wait: 0,
-                intro: Ramp::new(1.0, fade),
-                intro_wait: 0,
-                intro_from: 0,
+                mix: Mix::new(false, fade),
                 switch: None,
-                duck: Ramp::new(1.0, fade),
             }),
             sample_rate,
-            dry_l: [0.0; FADE_BLOCK],
-            dry_r: [0.0; FADE_BLOCK],
-            late_l: [0.0; FADE_BLOCK],
-            late_r: [0.0; FADE_BLOCK],
+            scratch: Scratch {
+                dry_l: [0.0; FADE_BLOCK],
+                dry_r: [0.0; FADE_BLOCK],
+                late_l: [0.0; FADE_BLOCK],
+                late_r: [0.0; FADE_BLOCK],
+            },
+            old_l: vec![0.0; fade as usize].into_boxed_slice(),
+            old_r: vec![0.0; fade as usize].into_boxed_slice(),
             declick: Declick {
                 len: fade,
                 ..Declick::default()
@@ -843,7 +961,7 @@ impl InsertChain {
         }
     }
 
-    /// Meldet ab jetzt die Absenkung der Plaetze an `writer`. Beim Bau der Engine.
+    /// Meldet ab jetzt Absenkung und Tonhoehe der Plaetze an `writer`. Beim Bau der Engine.
     pub(crate) fn report_reduction(&mut self, writer: Option<ReductionWriter>) {
         self.reduction = writer;
     }
@@ -872,8 +990,9 @@ impl InsertChain {
     pub fn is_idle(&self) -> bool {
         !self.declick.active()
             && self.slots.iter().all(|s| {
-                let latent = s.latency() > 0 || s.in_transit();
-                s.fx.is_none() || (s.bypass && s.wet.is_settled() && !latent)
+                let still = s.mix.is_off() && s.latency() == 0;
+                let still = still && !s.mix.in_transit() && !s.is_switching();
+                s.leaving.is_none() && (s.fx.is_none() || still)
             })
     }
 
@@ -912,7 +1031,7 @@ impl InsertChain {
         let gaps: f32 = self
             .slots
             .iter()
-            .filter(|s| !(s.bypass && s.wet.is_settled()))
+            .filter(|s| !s.mix.is_off())
             .filter_map(|s| s.fx.as_deref())
             .map(InsertFx::silent_gap_ms)
             .sum();
@@ -949,7 +1068,7 @@ impl InsertChain {
 
     /// Ob der Platz im Bypass steht.
     pub fn bypassed(&self, slot: usize) -> bool {
-        self.slots.get(slot).is_some_and(|s| s.bypass)
+        self.slots.get(slot).is_some_and(|s| s.mix.bypass)
     }
 
     /// Setzt eine fertig gebaute Instanz in den Platz, nur ein Zeigertausch ohne Allokation.
@@ -964,37 +1083,57 @@ impl InsertChain {
             return Some(fx);
         }
         // Eine neue Art ist eine frische Instanz, eine alte Quelle gilt nicht mehr.
-        s.sidechain = None;
-        s.settle_waits();
+        let (old, jumps) = s.retire(self.primed, self.declick.len);
+        self.declick.pending |= jumps;
         let latency = fx.latency_samples();
         s.switch = fx.latency_switch();
-        let old = s.fx.replace(fx);
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
-            self.declick.pending = true;
-        }
-        if latency > 0 {
-            s.wet.set_target(if s.bypass { 0.0 } else { 1.0 });
-            s.wet.snap();
-            // In einer laufenden Kette faengt die Leitung leer an: erst fuellen, dann blenden.
-            if self.primed {
-                s.hold_back(0, latency);
-            }
+        s.fx = Some(fx);
+        // In einer laufenden Kette faengt die Leitung leer an: erst fuellen, dann blenden.
+        if self.primed && latency > 0 {
+            s.mix.hold_back(0, latency);
+        } else if self.primed && !s.mix.bypass {
+            s.mix.wet.set_target(0.0);
+            s.mix.wet.snap();
+            s.mix.wet.set_target(1.0);
+            s.mix.fresh = true;
         }
         old
     }
 
-    /// Leert den Platz und gibt die alte Instanz zurueck, `None` bei leerem Platz.
+    /// Leert den Platz. Gibt zurueck, was sofort frei wird, eine hoerbare Instanz blendet erst aus
+    /// und kommt dann ueber [`Self::take_left`].
     pub fn clear(&mut self, slot: usize) -> Option<Box<InsertFx>> {
-        let old = self.slots.get_mut(slot).and_then(|s| {
-            s.sidechain = None;
-            s.settle_waits();
-            s.switch = None;
-            s.fx.take()
-        });
-        if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
-            self.declick.pending = true;
-        }
+        let s = self.slots.get_mut(slot)?;
+        let (old, jumps) = s.retire(self.primed, self.declick.len);
+        self.declick.pending |= jumps;
         old
+    }
+
+    /// Ob noch ein ersetzter oder entfernter Effekt auf [`Self::take_left`] wartet.
+    pub fn is_leaving(&self) -> bool {
+        self.slots.iter().any(|s| s.leaving.is_some())
+    }
+
+    /// Holt einen Effekt ab, der fertig ausgeblendet ist und ausserhalb des Audio Threads
+    /// freizugeben ist. Je Block nach der Rechnung rufen, bis `None` kommt. Rechnet die Kette
+    /// zwischen zwei Bloecken nicht, kommt er auch ohne Blende zurueck.
+    pub fn take_left(&mut self) -> Option<Box<InsertFx>> {
+        self.slots
+            .iter_mut()
+            .find(|s| {
+                s.leaving
+                    .as_ref()
+                    .is_some_and(|l| l.left == 0 || l.seen == l.left)
+            })
+            .and_then(|s| s.leaving.take())
+            .map(|l| l.fx)
+    }
+
+    /// Merkt fuer [`Self::take_left`], wie weit die Blenden in diesem Block kamen.
+    pub(crate) fn mark_leaving(&mut self) {
+        for l in self.slots.iter_mut().filter_map(|s| s.leaving.as_mut()) {
+            l.seen = l.left;
+        }
     }
 
     /// Setzt die Schluesselquelle eines Kompressor, Gate oder Plugin Platzes. `None` loest sie und gilt fuer jeden
@@ -1037,28 +1176,32 @@ impl InsertChain {
     pub fn set_bypass(&mut self, slot: usize, bypass: bool) {
         let primed = self.primed;
         if let Some(s) = self.slots.get_mut(slot) {
-            let resumes = s.bypass && !bypass && s.wet.is_settled();
-            s.bypass = bypass;
+            let resumes = s.mix.bypass && !bypass && s.mix.wet.is_settled();
+            if std::mem::take(&mut s.mix.fresh) {
+                // Ab hier blendet der Ausgang, eine Fahne darin koennte springen.
+                self.declick.pending = true;
+            }
+            s.mix.bypass = bypass;
             if bypass {
                 if let Some(InsertFx::External(fx)) = s.fx.as_deref_mut() {
                     fx.all_notes_off();
                 }
-                s.wet_wait = 0;
-                s.wet.set_target(0.0);
+                s.mix.wet_wait = 0;
+                s.mix.wet.set_target(0.0);
             } else if resumes && let Some(fx) = s.fx.as_deref_mut() {
                 fx.reset_effect();
                 let latency = fx.latency_samples();
                 if primed && latency > 0 {
                     // Erst so lange mitrechnen, wie der Effekt verzoegert, dann ueberblenden.
-                    s.wet_wait = latency;
+                    s.mix.wet_wait = latency;
                 } else {
-                    s.wet.set_target(1.0);
+                    s.mix.wet.set_target(1.0);
                 }
-            } else if s.wet_wait == 0 {
-                s.wet.set_target(1.0);
+            } else if s.mix.wet_wait == 0 {
+                s.mix.wet.set_target(1.0);
             }
             if !primed || s.fx.is_none() {
-                s.wet.snap();
+                s.mix.wet.snap();
             }
         }
     }
@@ -1067,7 +1210,7 @@ impl InsertChain {
         self.slots
             .iter_mut()
             .filter_map(|s| match s.fx.as_deref_mut() {
-                Some(InsertFx::External(fx)) => Some((fx, s.bypass)),
+                Some(InsertFx::External(fx)) => Some((fx, s.mix.bypass)),
                 _ => None,
             })
     }
@@ -1217,21 +1360,37 @@ impl InsertChain {
         if n > 0 {
             self.primed = true;
         }
+        let ms_per_sample = 1000.0 / self.sample_rate.max(1.0);
         let Self {
             slots,
-            dry_l,
-            dry_r,
-            late_l,
-            late_r,
+            scratch,
+            old_l,
+            old_r,
             declick,
             probe,
             reduction,
             ..
         } = self;
+        let fade = old_l.len();
         for (index, s) in slots.iter_mut().enumerate() {
             s.aim_duck();
-            let transit = s.in_transit();
+            // Der Vorgaenger rechnet auf dem Eingang des Platzes, solange er ausblendet.
+            let fading = s.leaving.as_ref().map_or(0, |old| old.left.min(n));
+            let (ol, _) = old_l.split_at_mut(fading.min(fade));
+            let (or, _) = old_r.split_at_mut(fading.min(fade));
+            if let Some(old) = s.leaving.as_mut().filter(|_| fading > 0) {
+                for ((ol, or), (&l, &r)) in ol
+                    .iter_mut()
+                    .zip(or.iter_mut())
+                    .zip(left.iter().zip(right.iter()))
+                {
+                    (*ol, *or) = (l, r);
+                }
+                let place = (index, old.sidechain);
+                run_mixed(&mut old.fx, &mut old.mix, place, [ol, or], scratch, cables);
+            }
             let Some(fx) = s.fx.as_deref_mut() else {
+                fade_out_old(&mut s.leaving, fade, (left, right), (ol, or));
                 continue;
             };
             // Die Sonde merkt sich den Eingang dieses Platzes und schreibt ihn nach dem Platz
@@ -1240,105 +1399,31 @@ impl InsertChain {
             if let Some(p) = probed.as_deref_mut() {
                 p.capture_pre(left, right);
             }
-            let latency = fx.latency_samples();
-            let latent = latency > 0 || transit;
-            let mut done = 0;
-            // Ein latenter Platz laeuft immer in Stuecken: sein Trockenweg haengt in der Leitung.
-            while latent && done < n {
-                let end = (done + FADE_BLOCK).min(n);
-                let (Some(l), Some(r)) = (left.get_mut(done..end), right.get_mut(done..end)) else {
-                    break; // kann nicht vorkommen, end ist hoechstens n
-                };
-                let len = l.len();
-                let (Some(dl), Some(dr), Some(wl), Some(wr)) = (
-                    dry_l.get_mut(..len),
-                    dry_r.get_mut(..len),
-                    late_l.get_mut(..len),
-                    late_r.get_mut(..len),
-                ) else {
-                    break; // wie oben, ein Stueck ist hoechstens FADE_BLOCK lang
-                };
-                dl.copy_from_slice(l);
-                dr.copy_from_slice(r);
-                if let Some(dry) = fx.dry_mut() {
-                    dry.process([dl, dr], s.intro_from, [wl, wr], latency);
-                }
-                // Fertig im Bypass steht der Effekt still.
-                if !s.bypass || !s.wet.is_settled() {
-                    run_fx(fx, (index, s.sidechain), l, r, cables, done);
-                }
-                let mut gains = [0.0f32; FADE_BLOCK];
-                for ((((l, r), (&dl, &dr)), (&wl, &wr)), gain) in l
-                    .iter_mut()
-                    .zip(r.iter_mut())
-                    .zip(dl.iter().zip(dr.iter()))
-                    .zip(wl.iter().zip(wr.iter()))
-                    .zip(gains.iter_mut())
-                {
-                    let g = s.wet.tick() * ease(s.duck.tick());
-                    let h = ease(s.intro.tick());
-                    *gain = g * h;
-                    *l = crossfade(dl, crossfade(wl, *l, g), h);
-                    *r = crossfade(dr, crossfade(wr, *r, g), h);
-                    if s.wet_wait > 0 {
-                        s.wet_wait -= 1;
-                        if s.wet_wait == 0 {
-                            s.wet.set_target(1.0);
-                        }
-                    }
-                    if s.intro_wait > 0 {
-                        s.intro_wait -= 1;
-                        if s.intro_wait == 0 {
-                            s.intro.set_target(1.0);
-                        }
-                    }
-                }
-                cables.fade_taps(index, done..end, &gains);
-                done = end;
-            }
-            // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
-            while done < n && !s.wet.is_settled() {
-                let end = (done + FADE_BLOCK).min(n);
-                let (Some(l), Some(r)) = (left.get_mut(done..end), right.get_mut(done..end)) else {
-                    break; // kann nicht vorkommen, end ist hoechstens n
-                };
-                let (Some(dl), Some(dr)) = (dry_l.get_mut(..l.len()), dry_r.get_mut(..r.len()))
-                else {
-                    break; // wie oben, ein Stueck ist hoechstens FADE_BLOCK lang
-                };
-                dl.copy_from_slice(l);
-                dr.copy_from_slice(r);
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
-                let mut gains = [0.0f32; FADE_BLOCK];
-                for (((l, r), (&dl, &dr)), gain) in l
-                    .iter_mut()
-                    .zip(r.iter_mut())
-                    .zip(dl.iter().zip(dr.iter()))
-                    .zip(gains.iter_mut())
-                {
-                    let g = s.wet.tick();
-                    *gain = g;
-                    *l = crossfade(dl, *l, g);
-                    *r = crossfade(dr, *r, g);
-                }
-                cables.fade_taps(index, done..end, &gains);
-                done = end;
-            }
-            // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
-            if done < n
-                && !s.bypass
-                && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
-            {
-                run_fx(fx, (index, s.sidechain), l, r, cables, done);
-            }
+            let place = (index, s.sidechain);
+            run_mixed(
+                fx,
+                &mut s.mix,
+                place,
+                [&mut *left, &mut *right],
+                scratch,
+                cables,
+            );
+            fade_out_old(&mut s.leaving, fade, (left, right), (ol, or));
             if let Some(p) = probed {
                 p.write_post(left, right);
             }
-            if !s.bypass
+            if let Some(writer) = reduction {
+                writer.report_delay(index, fx.latency_samples() as f32 * ms_per_sample);
+            }
+            if !s.mix.bypass
                 && let Some(writer) = reduction
-                && let Some(db) = fx.reduction_db()
             {
-                writer.report(index, db);
+                if let Some(db) = fx.reduction_db() {
+                    writer.report(index, db);
+                }
+                if let Some(reading) = fx.pitch_reading() {
+                    writer.report_pitch(index, &reading);
+                }
             }
         }
         declick.process(left, right);
@@ -1403,6 +1488,116 @@ fn run_fx(
             cables.take_taps(slot, range, x);
         }
         _ => fx.process(left, right),
+    }
+}
+
+/// Rechnet einen Effekt mit seinen laufenden Blenden gegen das Trockensignal.
+fn run_mixed(
+    fx: &mut InsertFx,
+    mix: &mut Mix,
+    place: (usize, Option<usize>),
+    [left, right]: [&mut [f32]; 2],
+    scratch: &mut Scratch,
+    cables: &mut impl Cables,
+) {
+    let n = left.len().min(right.len());
+    let latency = fx.latency_samples();
+    let latent = latency > 0 || mix.in_transit();
+    let mut done = 0;
+    // Ein latenter Platz laeuft immer in Stuecken: sein Trockenweg haengt in der Leitung.
+    while latent && done < n {
+        let end = (done + FADE_BLOCK).min(n);
+        let (Some(l), Some(r)) = (left.get_mut(done..end), right.get_mut(done..end)) else {
+            break; // kann nicht vorkommen, end ist hoechstens n
+        };
+        let len = l.len();
+        let (Some(dl), Some(dr), Some(wl), Some(wr)) = (
+            scratch.dry_l.get_mut(..len),
+            scratch.dry_r.get_mut(..len),
+            scratch.late_l.get_mut(..len),
+            scratch.late_r.get_mut(..len),
+        ) else {
+            break; // wie oben, ein Stueck ist hoechstens FADE_BLOCK lang
+        };
+        dl.copy_from_slice(l);
+        dr.copy_from_slice(r);
+        if let Some(dry) = fx.dry_mut() {
+            dry.process([dl, dr], mix.intro_from, [wl, wr], latency);
+        }
+        // Fertig im Bypass steht der Effekt still.
+        if !mix.is_off() {
+            run_fx(fx, place, l, r, cables, done);
+        }
+        let mut gains = [0.0f32; FADE_BLOCK];
+        for ((((l, r), (&dl, &dr)), (&wl, &wr)), gain) in l
+            .iter_mut()
+            .zip(r.iter_mut())
+            .zip(dl.iter().zip(dr.iter()))
+            .zip(wl.iter().zip(wr.iter()))
+            .zip(gains.iter_mut())
+        {
+            let g = mix.wet.tick() * ease(mix.duck.tick());
+            let h = ease(mix.intro.tick());
+            *gain = g * h;
+            *l = crossfade(dl, crossfade(wl, *l, g), h);
+            *r = crossfade(dr, crossfade(wr, *r, g), h);
+            mix.count();
+        }
+        cables.fade_taps(place.0, done..end, &gains);
+        done = end;
+    }
+    // Ueberblendung in Stuecken, so lang wie der Puffer fuer das Trockensignal.
+    while done < n && !mix.wet.is_settled() {
+        let end = (done + FADE_BLOCK).min(n);
+        let (Some(l), Some(r)) = (left.get_mut(done..end), right.get_mut(done..end)) else {
+            break; // kann nicht vorkommen, end ist hoechstens n
+        };
+        let (Some(dl), Some(dr)) = (
+            scratch.dry_l.get_mut(..l.len()),
+            scratch.dry_r.get_mut(..r.len()),
+        ) else {
+            break; // wie oben, ein Stueck ist hoechstens FADE_BLOCK lang
+        };
+        dl.copy_from_slice(l);
+        dr.copy_from_slice(r);
+        let mut gains = [0.0f32; FADE_BLOCK];
+        for gain in gains.iter_mut().take(l.len()) {
+            *gain = mix.wet.tick();
+            if mix.fresh {
+                *gain = ease(*gain);
+            }
+        }
+        if mix.fresh {
+            for ((l, r), g) in l.iter_mut().zip(r.iter_mut()).zip(&gains) {
+                *l *= g;
+                *r *= g;
+            }
+        }
+        run_fx(fx, place, l, r, cables, done);
+        for (((l, r), (&dl, &dr)), &g) in l
+            .iter_mut()
+            .zip(r.iter_mut())
+            .zip(dl.iter().zip(dr.iter()))
+            .zip(&gains)
+        {
+            if mix.fresh {
+                *l += dl * (1.0 - g);
+                *r += dr * (1.0 - g);
+            } else {
+                *l = crossfade(dl, *l, g);
+                *r = crossfade(dr, *r, g);
+            }
+        }
+        mix.fresh &= !mix.wet.is_settled();
+        cables.fade_taps(place.0, done..end, &gains);
+        done = end;
+    }
+    // Nach der Ueberblendung: im Bypass bleibt das Signal unberuehrt.
+    if done < n
+        && !mix.bypass
+        && let (Some(l), Some(r)) = (left.get_mut(done..), right.get_mut(done..))
+    {
+        run_fx(fx, place, l, r, cables, done);
     }
 }
 
@@ -1569,7 +1764,8 @@ mod tests {
         chain.set_kind(0, Some(InsertKind::Eq));
         chain.set_kind(0, Some(InsertKind::Delay));
         let out = run(&mut chain, &vec![0.0f32; 4800]);
-        assert!(out.iter().all(|v| v.abs() < 1e-6));
+        // Nur waehrend der Blende von 10 ms ist die alte noch zu hoeren.
+        assert!(out[480..].iter().all(|v| v.abs() < 1e-6));
         chain.set_bypass(0, true);
         chain.set_kind(0, None);
         assert!(chain.bypassed(0));
@@ -1585,6 +1781,36 @@ mod tests {
         let old = chain.install(0, Box::new(InsertFx::new(InsertKind::Eq, SR)));
         assert_eq!(old.map(|b| b.kind()), Some(InsertKind::Delay));
         assert_eq!(chain.kind(0), Some(InsertKind::Eq));
+    }
+
+    #[test]
+    fn a_running_effect_comes_back_after_its_fade() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Delay));
+        run(&mut chain, &sine(220.0, 1024));
+        assert!(chain.clear(0).is_none(), "blendet noch aus");
+        assert_eq!(chain.kind(0), None);
+        assert!(!chain.is_idle());
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        run(&mut chain, &sine(220.0, 256));
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        run(&mut chain, &sine(220.0, 256));
+        let old = chain.take_left().map(|fx| fx.kind());
+        assert_eq!(old, Some(InsertKind::Delay));
+        assert!(chain.is_idle() && !chain.is_leaving());
+    }
+
+    #[test]
+    fn a_chain_that_stands_still_gives_the_old_effect_back_too() {
+        let mut chain = InsertChain::new(SR);
+        chain.set_kind(0, Some(InsertKind::Delay));
+        run(&mut chain, &sine(220.0, 1024));
+        assert!(chain.clear(0).is_none());
+        assert!(chain.take_left().is_none());
+        chain.mark_leaving();
+        assert!(chain.take_left().is_some());
     }
 
     #[test]

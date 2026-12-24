@@ -21,6 +21,8 @@ pub mod eq_curve;
 pub mod eq_view;
 pub mod export_dialog;
 pub mod focus_guard;
+pub mod fx_chains;
+pub mod fx_look;
 pub mod fx_params;
 pub mod fx_presets;
 pub mod fx_values;
@@ -65,6 +67,7 @@ pub mod theme;
 pub mod timeline;
 pub mod transients;
 pub mod transport;
+pub mod tune;
 pub mod widgets;
 
 use std::rc::Rc;
@@ -250,6 +253,7 @@ pub fn run_with_detector(
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
             effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
+            chains: Arc::new(fx_presets::MemoryStore::default()),
         },
     );
 }
@@ -298,6 +302,8 @@ pub struct Ports {
     pub plugin_instances: Rc<dyn plugin_instances::PluginInstances>,
     /// Ablage der eigenen Presets der eingebauten Effekte (ADR 0068).
     pub effect_presets: Arc<dyn fx_presets::EffectPresets>,
+    /// Eigene Effektketten.
+    pub chains: Arc<dyn fx_presets::PresetStore<fx_chains::Chain>>,
 }
 
 impl Default for Ports {
@@ -324,6 +330,7 @@ impl Default for Ports {
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
             effect_presets: Arc::new(fx_presets::MemoryPresets::default()),
+            chains: Arc::new(fx_presets::MemoryStore::default()),
         }
     }
 }
@@ -355,6 +362,7 @@ pub fn run_with_ports(
         plugins,
         plugin_instances,
         effect_presets,
+        chains,
         store,
     } = ports;
     application()
@@ -400,6 +408,7 @@ pub fn run_with_ports(
                         shell.set_plugin_instances(plugin_instances);
                         shell.set_plugin_port(plugins);
                         shell.set_effect_presets(effect_presets);
+                        shell.set_chain_store(chains);
                         shell.set_project_store(store);
                         shell
                     });

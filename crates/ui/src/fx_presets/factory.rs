@@ -2,7 +2,7 @@
 //!
 //! Genannt sind nur Regler, die von der Vorgabe abweichen. Die Namen beschreiben den Zweck.
 
-use super::values_of;
+use super::resolve;
 use crate::fx_params::FxKind;
 
 /// Ein Werkspreset.
@@ -15,7 +15,16 @@ pub struct FactoryPreset {
 }
 
 /// Regler, die zum Song gehören (Tonart, Stimmlage): ein Werkspreset lässt sie stehen.
-const OF_THE_SONG: [&str; 4] = ["Grundton", "Tonleiter", "Feinstimmung", "Stimmlage"];
+pub(super) const OF_THE_SONG: [&str; 7] = [
+    "Tonart",
+    "Grundton",
+    "Tonleiter",
+    "Feinstimmung",
+    "Stimmung",
+    "Stimmlage",
+    // Eine Frage des Auftritts, nicht des Klangs.
+    "Live",
+];
 
 impl FactoryPreset {
     /// Alle Werte der Art `kind` nach dem Laden, wenn vorher `current` galt.
@@ -25,16 +34,7 @@ impl FactoryPreset {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), *value))
             .collect();
-        let mut out = values_of(kind, &named);
-        for (index, slot) in out.iter_mut().enumerate() {
-            let of_song = kind
-                .param(index)
-                .is_some_and(|p| OF_THE_SONG.contains(&p.name));
-            if let (true, Some(value)) = (of_song, current.get(index)) {
-                *slot = *value;
-            }
-        }
-        out
+        resolve(kind, &named, Some(current))
     }
 }
 

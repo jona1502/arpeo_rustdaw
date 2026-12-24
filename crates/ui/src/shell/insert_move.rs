@@ -59,14 +59,18 @@ impl Shell {
         self.move_effects(inserts.order, cx);
         let lost = self.prune_effects(cx);
         keep(&mut self.state.history, lost);
-        if !inserts.lost.is_empty() {
+        if !inserts.lost.is_empty() || !inserts.values.is_empty() {
             self.resend_params();
         }
         for state in inserts.lost.into_iter().chain(inserts.values) {
+            let (key, kind) = (state.key, state.kind);
             if let Some(panel) = self.effects.preset_panel(state.key) {
                 panel.update(cx, |p, cx| p.clear_loaded(cx));
             }
-            self.apply_insert_state(Some(state), cx);
+            self.apply_insert_state(state, cx);
+            if self.effect_at(key, cx).map(|(_, k)| k) == Some(kind) {
+                self.send_params(key, kind);
+            }
         }
     }
 
@@ -96,7 +100,7 @@ impl Shell {
                     kind,
                     values: self.effects.values().values((original, slot), kind),
                 };
-                self.apply_insert_state(Some(state), cx);
+                self.apply_insert_state(state, cx);
             }
         }
         self.resend_params();
@@ -122,7 +126,7 @@ impl Shell {
                 key,
                 ..copied.clone()
             };
-            self.apply_insert_state(Some(state), cx);
+            self.apply_insert_state(state, cx);
             self.resend_params();
         }
     }
