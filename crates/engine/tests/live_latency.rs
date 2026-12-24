@@ -616,12 +616,22 @@ fn the_old_effect_works_until_the_latent_one_is_ready() {
                 got < most * want,
                 "Block {block}, {back:?}: {got} statt {want}"
             );
-            // Die Kruemmung darf mit dem Pegel wachsen, ein Knacks stuende weit darueber.
-            let (calm, out) = (bend(&calm)[1], bend(&out)[1]);
+            // Die Kruemmung darf nur mit dem Pegel wachsen.
+            let limit = 1.1 * most * bend(&calm)[1];
+            let heard = bend(&out)[1];
             assert!(
-                out < 1.1 * most * calm,
-                "Block {block}, {back:?}: {out} statt {calm}"
+                heard < limit,
+                "Block {block}, {back:?}: {heard} statt {limit}"
             );
+            // Gegenprobe an jeder Stelle des Wechsels: ein Sprung von -50 und einer von -80 dBFS.
+            for jump in [3.2e-3, 1e-4] {
+                for at in (10..2_000).step_by(97) {
+                    let mut broken = out.clone();
+                    broken[at..].iter_mut().for_each(|f| f[1] += jump);
+                    let heard = bend(&broken)[1];
+                    assert!(heard > 4.0 * limit, "Sprung {jump} bei {at}: {heard}");
+                }
+            }
         }
     }
 }
