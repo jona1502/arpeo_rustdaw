@@ -9,6 +9,15 @@
 //! gleichmaessig und braucht nur eine halbe Periode Vorlauf. Die Latenz von 20 ms gleicht zugleich
 //! die Verspaetung der Erkennung aus.
 //!
+//! Mit "Live" meldet der Effekt 0 Samples Latenz und liest nur Vergangenes. Stimmloses und richtig
+//! begonnene Toene laufen ohne Verzoegerung durch. Solange korrigiert wird, liegt die Stimme aber
+//! im Mittel etwa eine Periode zurueck, bei 110 Hz also 8 bis 10 ms. Naeher am Jetzt gibt es den
+//! Puls noch nicht, der wiederholt werden muss. Ohne Vorausschau sitzen Marken weniger genau, der
+//! Klang ist etwas rauer als ohne "Live".
+//!
+//! Singt jemand alle Toene gleich weit daneben, zieht die Notenwahl diesen Versatz ab, sobald die
+//! feste Tonleiter ihn eindeutig macht. Wer langsam wegrutscht, behaelt seine Note eine Weile.
+//!
 //! Zwei Arten: "Hart" legt den Ausgang genau auf die Note, auch Vibrato verschwindet, und springt
 //! mit der naechsten Periode. "Natuerlich" verschiebt die Stimme nur um das, was der Mitte des Tons
 //! fehlt, getrennt schnell im Ton und beim Wechsel. Was unter "Toleranz" liegt, bleibt stehen, und
