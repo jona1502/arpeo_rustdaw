@@ -206,9 +206,35 @@ impl Folders {
     /// Treffer ohne Ordner. `instruments` nimmt Plugins dazu, die Noten brauchen.
     pub fn rows(&self, instruments: bool, query: &str) -> Vec<Row> {
         let all = entries(instruments);
-        // Noch alles in einer Liste.
-        let _ = (query, folder_row, Self::push_inside);
-        all.iter().map(|e| effect_row(e, 0)).collect()
+        let query = fold(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if !words.is_empty() {
+            return all
+                .iter()
+                .filter(|e| {
+                    let text = format!("{} {} {}", e.label, e.choice.detail(), e.folder);
+                    let text = fold(&text);
+                    words.iter().all(|word| text.contains(word))
+                })
+                .map(|e| effect_row(e, 0))
+                .collect();
+        }
+        let mut names: Vec<&'static str> = Folder::ALL.map(Folder::label).to_vec();
+        names.push(OWN_PLUGINS);
+        names.sort_by(|a, b| by_name(a, b));
+        let mut rows = Vec::new();
+        for name in names {
+            let inside: Vec<&Entry> = all.iter().filter(|e| e.folder == name).collect();
+            if inside.is_empty() {
+                continue;
+            }
+            let open = self.open.as_ref().is_some_and(|o| o.name == name);
+            rows.push(folder_row(FolderKey::top(name), inside.len(), open));
+            if open {
+                self.push_inside(name, &inside, &mut rows);
+            }
+        }
+        rows
     }
 
     /// Der Inhalt des offenen Ordners, bei vielen Plugins nach Hersteller.
