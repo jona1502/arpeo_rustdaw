@@ -182,7 +182,7 @@ fn audio_of_a_mixed_drop_follows_the_tempo_of_the_midi_file(cx: &mut TestAppCont
 fn the_export_writes_the_song_with_the_tempo_of_the_transport(cx: &mut TestAppContext) {
     let (shell, fake, cx) = open(cx);
     run(&shell, cx, FILE_LOAD_DEMO);
-    shell.update(cx, |shell, _| shell.state.set_bpm(101.0));
+    shell.update(cx, |shell, _| shell.state.set_bpm(101.0, |_| None));
     run(&shell, cx, FILE_EXPORT_MIDI);
     // Ein zweiter Dialog wartet, bis der erste zu ist.
     run(&shell, cx, FILE_IMPORT_MIDI);
