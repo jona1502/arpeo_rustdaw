@@ -83,11 +83,11 @@ pub const EFFECTS: [Effect; 41] = [
     },
     Effect {
         short: "Pre 73",
-        long: "Vorverstärker und EQ, Siebziger",
+        long: "Vorverstärker mit EQ",
     },
     Effect {
         short: "Kanal E",
-        long: "Kanalzug mit EQ und Dynamik",
+        long: "Kanalzug",
     },
     Effect {
         short: "P1 EQ",
@@ -99,27 +99,27 @@ pub const EFFECTS: [Effect; 41] = [
     },
     Effect {
         short: "Vintage",
-        long: "Kompressor Opto, FET, Bus, Röhre",
+        long: "Kompressor, vier Bauarten",
     },
     Effect {
         short: "V Comp",
-        long: "Stimm Kompressor, ein Regler",
+        long: "Kompressor für Stimme",
     },
     Effect {
         short: "Rider",
-        long: "Stimme auf gleichem Pegel",
+        long: "Pegel der Stimme halten",
     },
     Effect {
         short: "Multi 4",
-        long: "Kompressor mit vier Bändern",
+        long: "Kompressor, vier Bänder",
     },
     Effect {
         short: "MV Lift",
-        long: "Leises heben, Lautes senken",
+        long: "Leises anheben",
     },
     Effect {
         short: "Maxi",
-        long: "Maximizer für den Master",
+        long: "Maximizer",
     },
     Effect {
         short: "Trans",
@@ -127,7 +127,7 @@ pub const EFFECTS: [Effect; 41] = [
     },
     Effect {
         short: "NS Eins",
-        long: "Rauschen senken, ein Regler",
+        long: "Rauschen senken",
     },
     Effect {
         short: "X Brumm",
@@ -163,7 +163,7 @@ pub const EFFECTS: [Effect; 41] = [
     },
     Effect {
         short: "Amp",
-        long: "Gitarren und Bass Verstärker",
+        long: "Verstärker und Box",
     },
     Effect {
         short: "Exciter",
