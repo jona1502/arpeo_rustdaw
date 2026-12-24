@@ -62,10 +62,12 @@ impl Shell {
             .project()
             .key_at(page.playhead_at(now, cx))
             .map(|k| (k.tonic, k.mode));
+        let tracks = crate::tune_melody::sources(page.project());
         let state = &self.state;
         self.effects.tick_tune(
             |key| (state.insert_pitch(key), state.insert_delay(key)),
             project_key,
+            &tracks,
             dt,
             cx,
         );

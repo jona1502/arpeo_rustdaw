@@ -35,7 +35,7 @@
 use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
 use crate::sanitize::sanitize;
-use crate::smooth::{Smoothed, clamp_finite, coef};
+use crate::smooth::{Smoothed, Switched, clamp_finite, coef, ramp_len};
 use std::f32::consts::TAU;
 
 /// Guete der vier Biquads eines Butterworth Filters 8. Ordnung.
@@ -50,6 +50,8 @@ const DC_HZ: f32 = 10.0;
 const INPUT_LIMIT: f32 = 1000.0;
 /// Zeitkonstante der Parameterglaettung in Sekunden.
 const SMOOTH_SECS: f32 = 0.02;
+/// Dauer jeder Blende beim Wechsel eines Wahlwerts in Sekunden.
+const SWITCH_SECS: f32 = 0.008;
 const MIN_SR: f32 = 8_000.0;
 
 /// Kennlinie der Saettigung.
@@ -142,9 +144,9 @@ pub struct Saturation {
     smooth_k: f32,
     dc_r: f32,
     primed: bool,
-    mode: SaturationMode,
+    /// Kennlinie und ob das Oversampling laeuft.
+    choice: Switched<(SaturationMode, bool)>,
     limits: (f32, f32),
-    oversampling: bool,
     drive_db: f32,
     output_db: f32,
     tone_hz: f32,
@@ -176,9 +178,8 @@ impl Saturation {
             smooth_k: coef(SMOOTH_SECS, sr),
             dc_r: 0.0,
             primed: false,
-            mode: SaturationMode::Soft,
+            choice: Switched::new((SaturationMode::Soft, true), 1),
             limits: limits(SaturationMode::Soft),
-            oversampling: true,
             drive_db: 6.0,
             output_db: 0.0,
             tone_hz: 20_000.0,
@@ -193,10 +194,15 @@ impl Saturation {
         fx
     }
 
-    /// Waehlt die Kennlinie. Der Wechsel erfolgt sofort ohne Ueberblendung.
+    /// Waehlt die Kennlinie. Mitten im Ton blendet der Effekt dafuer kurz aus.
     pub fn set_mode(&mut self, mode: SaturationMode) {
-        self.mode = mode;
-        self.limits = limits(mode);
+        let (_, oversampling) = self.choice.wanted();
+        self.choose((mode, oversampling));
+    }
+
+    fn choose(&mut self, choice: (SaturationMode, bool)) {
+        self.choice.set(choice, !self.primed);
+        self.limits = limits(self.choice.get().0);
     }
 
     /// Vorverstaerkung in dB, 0 bis 40.
@@ -226,13 +232,8 @@ impl Saturation {
 
     /// Schaltet das 2x Oversampling ein oder aus.
     pub fn set_oversampling(&mut self, on: bool) {
-        if on != self.oversampling {
-            self.oversampling = on;
-            for ch in [&mut self.left, &mut self.right] {
-                ch.up.reset();
-                ch.down.reset();
-            }
-        }
+        let (mode, _) = self.choice.wanted();
+        self.choose((mode, on));
     }
 
     fn update_tone(&mut self) {
@@ -244,6 +245,7 @@ impl Saturation {
     fn update_rates(&mut self) {
         let sr = self.sample_rate;
         self.smooth_k = coef(SMOOTH_SECS, sr);
+        self.choice.set_len(ramp_len(SWITCH_SECS, sr));
         self.dc_r = 1.0 - TAU * DC_HZ / sr;
         self.left = Channel::new(sr);
         self.right = Channel::new(sr);
@@ -308,6 +310,8 @@ impl Effect for Saturation {
         self.tone.snap();
         self.output.snap();
         self.mix.snap();
+        self.choice.snap();
+        self.limits = limits(self.choice.get().0);
     }
 
     fn set_sample_rate(&mut self, sr: f32) {
@@ -327,13 +331,20 @@ impl Effect for Saturation {
             let gain = self.drive.next(k);
             let tone_k = self.tone.next(k);
             let out = self.output.next(k);
-            let mix = self.mix.next(k);
+            let (share, changed) = self.choice.tick();
+            let (mode, oversampling) = self.choice.get();
+            if changed {
+                self.limits = limits(mode);
+                self.left.reset();
+                self.right.reset();
+            }
+            let mix = self.mix.next(k) * share;
             let frame = Frame {
                 gain,
                 tone_k,
                 out,
-                mode: self.mode,
-                oversampling: self.oversampling,
+                mode,
+                oversampling,
                 dc_r: self.dc_r,
                 limits: self.limits,
             };

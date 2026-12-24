@@ -126,6 +126,7 @@ use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::viewport::Snap;
 use crate::transients::TransientDetector;
 use crate::transport::{TogglePlay, TransportState};
+use crate::tune_melody::Leads;
 use rustdaw_model::{AutoTarget, ClipId, TrackId};
 use rustdaw_model::{Project, Slot, Tick, TrackKind};
 use rustdaw_protocol::{Command, Event};
@@ -849,6 +850,8 @@ pub struct Shell {
     /// Stand der Effektwerte, gewählte Spur und Revision, mit dem der Inspektor des Vollbild
     /// Mixers zuletzt seine Kopie der Effektwerte bekam.
     full_mixer_fx: Option<(u64, Option<TrackId>, u64)>,
+    /// Stand von Effektwerten und Projekt beim letzten [`Shell::sync_leads`].
+    leads_key: Option<(u64, u64)>,
     /// Mixer im Vollbild, ersetzt den Hauptbereich samt unterem Dock, solange er offen ist.
     full_mixer: Entity<FullMixerView>,
     /// Metering Panel im unteren Dock.
@@ -1197,6 +1200,7 @@ impl Shell {
             mixer,
             mixer_revision: None,
             full_mixer_fx: None,
+            leads_key: None,
             full_mixer,
             full_mixer_open: false,
             monitor: crate::monitor::MonitorState::default(),
@@ -1543,6 +1547,7 @@ impl Shell {
                 }
             }
         }
+        self.sync_leads(cx);
         let bpm = self.state.transport.bpm;
         self.song_page
             .update(cx, |page, cx| page.start_freeze(track, params, bpm, cx));
@@ -1736,6 +1741,7 @@ impl Shell {
         let bpm = self.state.transport.bpm;
         let metronome = self.chrome.metronome;
         let click = self.chrome.click;
+        self.sync_leads(cx);
         // Eine eingefrorene Spur gilt nur bei dem Tempo, bei dem sie entstand.
         self.song_page
             .update(cx, |page, cx| page.set_tempo(bpm, cx));
@@ -2699,6 +2705,19 @@ impl Shell {
     fn open_piano_roll(&mut self, cx: &mut Context<Self>) {
         ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::PianoRoll);
         self.piano.update(cx, |piano, cx| piano.request_focus(cx));
+    }
+
+    /// Sagt der Song Seite, welchen Spuren Tune folgt, wenn sich Regler oder Projekt geändert haben.
+    fn sync_leads(&mut self, cx: &mut Context<Self>) {
+        let page = self.song_page.read(cx);
+        let key = (self.effects.values().revision(), page.revision());
+        if self.leads_key == Some(key) {
+            return;
+        }
+        self.leads_key = Some(key);
+        let leads = Leads::read(page.project(), self.effects.values());
+        self.song_page
+            .update(cx, |page, cx| page.set_leads(leads, cx));
     }
 
     /// Gibt dem Mixer den Stand der Song Seite, aber nur, wenn sich das Projekt geändert hat.

@@ -11,13 +11,15 @@
 //! die Hoehen etwas dunkler, wenig macht leise Stellen rau.
 //!
 //! Der Eingang bestimmt nur die Aussteuerung, der Pegel wird nachgefuehrt. Der Gleichlauf bewegt
-//! die Lesestelle einer Verzoegerung um eine feste Mitte, deren Laenge beim Bau festgelegt wird.
-//! Sie zaehlt zur Latenz, um die auch das Trockensignal verzoegert ist.
+//! die Lesestelle einer Verzoegerung um eine Mitte. Bis zu den Vorgaben von Wow und Flutter liegt
+//! die Mitte fest und zaehlt zur Latenz, um die auch das Trockensignal verzoegert ist. Staerkeres
+//! Eiern braucht mehr Weg, dann rueckt die Mitte nach hinten: bei vollem Regler liegt das Band im
+//! Mittel 1 ms hinter der gemeldeten Latenz. So kostet die seltene Stellung nicht immer Zeit.
 
 use super::amp::{
-    Halfband, REFERENCE, SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, soft_clip, store,
-    valid_rate,
+    REFERENCE, SMOOTH_SECS, clean_input, db_to_lin, defaults, pick, soft_clip, store, valid_rate,
 };
+use super::oversample::First;
 use super::preamp73::dc_coef;
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind};
@@ -69,10 +71,9 @@ const MAX_LOOP: f32 = 0.6;
 /// Wow aus zwei, Flutter aus zwei Schwingungen: Hz und Auslenkung in Sekunden bei vollem Regler.
 const WOW: [(f32, f32); 2] = [(0.6, 0.000_7), (0.97, 0.000_3)];
 const FLUTTER: [(f32, f32); 2] = [(6.3, 0.000_04), (11.7, 0.000_02)];
-/// Mitte der Verzoegerung in Sekunden, etwas mehr als alle Auslenkungen zusammen.
-const CENTER_SECS: f32 = 0.001_1;
-/// Abstand zu den Raendern, den die Interpolation braucht.
-const MARGIN: usize = 3;
+/// Kleinste Verzoegerung und Rand am anderen Ende, die Interpolation braucht beides.
+const NEAREST: f32 = 1.0;
+const MARGIN: usize = 4;
 /// Der Gleichlauf aendert sich traege, sonst eiert das Drehen am Regler selbst.
 const WOBBLE_SMOOTH_SECS: f32 = 0.2;
 
@@ -85,6 +86,12 @@ pub const PARAMS: [Param; 7] = [
     Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
     Param::percent("Mix", 1.0),
 ];
+
+/// Groesste Auslenkung in Sekunden bei den Reglerstellungen `wow` und `flutter`.
+fn reach([wow, flutter]: [f32; 2]) -> f32 {
+    let sum = |table: [(f32, f32); 2]| table[0].1 + table[1].1;
+    wow * sum(WOW) + flutter * sum(FLUTTER)
+}
 
 /// Werte der magnetischen Kennlinie fuer beide Kanaele.
 #[derive(Clone, Copy)]
@@ -165,7 +172,7 @@ impl Line {
 struct Channel {
     /// Vorverzerrung, Entzerrung, Tiefenhoecker, Hoehenabfall.
     filters: [Biquad; 4],
-    os: Halfband,
+    os: First,
     plays: [f32; 3],
     dc: f32,
     wet: Line,
@@ -173,9 +180,10 @@ struct Channel {
 }
 
 impl Channel {
-    fn new(sr: f32, center: usize) -> Self {
+    /// `center` ist die feste Mitte, `room` die laengste Verzoegerung des Gleichlaufs.
+    fn new(sr: f32, center: usize, room: usize) -> Self {
         let shelf = || Biquad::new(sr, FilterKind::HighShelf, EMPHASIS_HZ, EMPHASIS_Q, 0.0);
-        let os = Halfband::new(32);
+        let os = First::first();
         let latency = os.latency() + center;
         Self {
             filters: [
@@ -187,7 +195,7 @@ impl Channel {
             os,
             plays: [0.0; 3],
             dc: 0.0,
-            wet: Line::new(2 * center + MARGIN),
+            wet: Line::new(room + MARGIN),
             dry: Line::new(latency + 1),
         }
     }
@@ -239,8 +247,10 @@ impl Channel {
 /// Bandmaschine, siehe Moduldoku.
 pub struct Tape {
     sr: f32,
-    /// Mitte der Gleichlauf Verzoegerung in Samples, fest nach dem Bau.
+    /// Kleinste Mitte der Gleichlauf Verzoegerung und laengste Verzoegerung in Samples, beide
+    /// fest nach dem Bau.
     center: usize,
+    room: usize,
     values: [f32; PARAMS.len()],
     primed: bool,
     smooth_k: f32,
@@ -271,10 +281,13 @@ fn lfos(sr: f32) -> [[Lfo; 2]; 2] {
 impl Tape {
     pub fn new(sample_rate: f32) -> Self {
         let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
-        let center = (CENTER_SECS * sr).ceil() as usize + MARGIN;
+        let factory = [PARAMS[3].default, PARAMS[4].default];
+        let center = (NEAREST + reach(factory) * sr).ceil() as usize;
+        let room = (NEAREST + 2.0 * reach([1.0; 2]) * sr).ceil() as usize;
         let mut fx = Self {
             sr,
             center,
+            room,
             values: defaults(&PARAMS),
             primed: false,
             smooth_k: 1.0,
@@ -287,7 +300,7 @@ impl Tape {
             wobble: [Smoothed::new(0.0), Smoothed::new(0.0)],
             output: Smoothed::new(1.0),
             mix: Smoothed::new(1.0),
-            channels: [Channel::new(sr, center), Channel::new(sr, center)],
+            channels: [0, 1].map(|_| Channel::new(sr, center, room)),
         };
         fx.update();
         fx
@@ -336,20 +349,18 @@ impl Tape {
     /// Lesestelle des Gleichlaufs fuer das naechste Sample.
     fn delay(&mut self) -> f32 {
         let mut secs = 0.0;
-        for ((pair, table), amount) in self
-            .lfos
-            .iter_mut()
-            .zip([WOW, FLUTTER])
-            .zip(&mut self.wobble)
-        {
-            let amount = amount.next(self.wobble_k);
+        let amounts = {
+            let k = self.wobble_k;
+            self.wobble.each_mut().map(|amount| amount.next(k))
+        };
+        for ((pair, table), amount) in self.lfos.iter_mut().zip([WOW, FLUTTER]).zip(amounts) {
             for (lfo, (_, depth)) in pair.iter_mut().zip(table) {
                 secs += amount * depth * lfo.next_sample();
             }
         }
-        // Bei einer hoeheren Abtastrate als beim Bau begrenzt die feste Mitte den Weg.
-        let room = (self.center - MARGIN) as f32;
-        self.center as f32 + clamp_finite(0.0, secs * self.sr, -room, room)
+        let center = (NEAREST + reach(amounts) * self.sr).max(self.center as f32);
+        // Bei einer hoeheren Abtastrate als beim Bau begrenzt der Platz den Weg.
+        clamp_finite(center, center + secs * self.sr, NEAREST, self.room as f32)
     }
 }
 
@@ -460,6 +471,7 @@ mod tests {
     fn latency_is_measured_and_fixed_and_dry_is_untouched() {
         let mut fx = steady(&[(1, 2.0)]);
         let lag = fx.latency_samples();
+        assert_eq!(lag, 8 + 7);
         assert!(measured_latency(&mut fx).abs_diff(lag) <= 1);
         let mut dry = steady(&[(6, 0.0)]);
         let input = scaled(&noise(2_000, 5), 0.5);
@@ -513,7 +525,7 @@ mod tests {
     #[test]
     fn the_curve_shows_hysteresis() {
         // Auf dem Weg nach oben liegt der Ausgang tiefer als auf dem Weg nach unten.
-        let mut c = Channel::new(SR, 60);
+        let mut c = Channel::new(SR, 7, 110);
         let m = Magnet::new(1.0, MAX_LOOP);
         let loop_: Vec<f32> = sine(100.0, 960)
             .iter()

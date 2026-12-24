@@ -6,13 +6,13 @@
 //! Glocken und einem Tiefpass 4. Ordnung. Die Box ist ein Filtermodell und keine Faltung.
 //!
 //! Die Kennlinien laufen mit vierfacher Abtastrate, damit ihre Obertoene sich nicht als schiefe
-//! Toene ins Hoerbare spiegeln. Die Filter dafuer sind linearphasige Halbband Filter
-//! (`Halfband`), die Latenz ist daher eine feste, ganze Zahl Samples ohne Phasendrehung. Der
-//! Pegel wird so nachgefuehrt, dass ein Sinus mit -12 dB bei jedem Gain etwa gleich laut bleibt.
+//! Toene ins Hoerbare spiegeln. Die Filter dafuer (Modul `oversample`) verzoegern zusammen um
+//! 9 Samples und drehen im Hoerbaren keine Phase. Der Pegel wird so nachgefuehrt, dass ein Sinus mit -12 dB bei jedem Gain etwa gleich laut bleibt.
 //!
 //! Die Bausteine am Anfang (Halbband Filter, Kennlinie, Reglerspeicher) nutzen auch die anderen
 //! Effekte mit Kennlinie.
 
+use super::oversample::{First, Second};
 use super::{Param, RackEffect, Unit};
 use crate::biquad::{Biquad, FilterKind, StereoBiquad};
 use crate::effect::Effect;
@@ -197,11 +197,6 @@ impl Halfband {
         self.odd.push(odd);
         0.5 * (dot(&self.taps, self.even.window()) + delayed)
     }
-
-    /// Der Eingang von [`Halfband::up`], passend zum Ausgang von [`Halfband::down`] verzoegert.
-    pub(crate) fn dry(&self) -> f32 {
-        self.up.ago(self.taps.len() - 1)
-    }
 }
 
 /// Eine Spielart: Filter vor und zwischen den Stufen, Bereich des Gains und Kennlinie.
@@ -316,10 +311,8 @@ impl Drive {
 
 /// Die beiden Stufen eines Kanals mit vierfacher Abtastrate.
 struct Stages {
-    outer: Halfband,
-    inner: Halfband,
-    /// Macht die Latenz des inneren Filters zu einer ganzen Zahl Samples.
-    pad: f32,
+    outer: First,
+    inner: Second,
     low: f32,
     top: f32,
     low_out: f32,
@@ -328,9 +321,8 @@ struct Stages {
 impl Stages {
     fn new() -> Self {
         Self {
-            outer: Halfband::new(32),
-            inner: Halfband::new(16),
-            pad: 0.0,
+            outer: First::first(),
+            inner: Second::second(),
             low: 0.0,
             top: 0.0,
             low_out: 0.0,
@@ -338,13 +330,13 @@ impl Stages {
     }
 
     fn latency(&self) -> usize {
-        self.outer.latency() + self.inner.latency().div_ceil(2)
+        self.outer.latency() + self.inner.latency() / 2
     }
 
     fn reset(&mut self) {
         self.outer.reset();
         self.inner.reset();
-        (self.pad, self.low, self.top, self.low_out) = (0.0, 0.0, 0.0, 0.0);
+        (self.low, self.top, self.low_out) = (0.0, 0.0, 0.0);
     }
 
     /// Ein Sample der vierfachen Rate.
@@ -360,7 +352,7 @@ impl Stages {
             let fine = self.inner.up(x);
             let a = self.shape(fine[0], d);
             let b = self.shape(fine[1], d);
-            std::mem::replace(&mut self.pad, self.inner.down([a, b]))
+            self.inner.down([a, b])
         });
         let x = self.outer.down(wide);
         // Der Gleichanteil der zweiten Stufe faellt erst hier heraus, mit einfacher Abtastrate.
@@ -726,7 +718,6 @@ pub(crate) mod tests {
                 let y = h.down(pair);
                 if i > 200 {
                     assert!((y - input[i - h.latency()]).abs() < 2e-3, "{freq}");
-                    assert_eq!(h.dry(), input[i - h.latency()]);
                 }
             }
         }
@@ -741,7 +732,7 @@ pub(crate) mod tests {
             let measured = measured_latency(&mut fx);
             assert!(measured.abs_diff(fx.latency_samples()) <= 1, "{measured}");
         }
-        assert_eq!(amp(&CLEAN).latency_samples(), 39);
+        assert_eq!(amp(&CLEAN).latency_samples(), 9);
     }
 
     #[test]

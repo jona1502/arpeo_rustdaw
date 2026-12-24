@@ -6,7 +6,7 @@ use crate::testutil::{max_step, noise, sine};
 /// Prueft Tabelle, Regler an allen Grenzen, wilde Eingaben, `reset`, Latenz und alle Abtastraten.
 pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
     let params = build(48_000.0).params();
-    assert!(!params.is_empty() && params.len() <= 32);
+    assert!(!params.is_empty() && params.len() <= 40);
     assert!(params.iter().filter(|p| p.latency).count() <= 1);
     for p in params {
         assert!(

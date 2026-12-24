@@ -12,8 +12,9 @@ use std::time::Duration;
 use super::*;
 use crate::song::freeze::{
     FreezeProgress, FreezeRequest, FrozenFile, FrozenTrack, SlotValues, TrackFreezer,
-    freeze_blocker, frozen_file_name, progress_text, track_hash,
+    freeze_blocker, frozen_file_name, progress_text,
 };
+use crate::tune_melody::Leads;
 
 /// Wie oft der Hintergrund Task den Fortschritt in die Statuszeile schreibt.
 const PROGRESS_POLL: Duration = Duration::from_millis(250);
@@ -89,7 +90,7 @@ impl SongPage {
             self.loop_range(cx),
         );
         // Der Hash gilt für das Projekt der Seite, wie `refresh_frozen` ihn prüft.
-        let Some(hash) = track_hash(&self.project, track) else {
+        let Some(hash) = self.frozen.hash_of(&self.project, track) else {
             return;
         };
         let name = self
@@ -152,7 +153,7 @@ impl SongPage {
             Err(e) => format!("Einfrieren fehlgeschlagen: {e}"),
             Ok(file) => {
                 // Hat sich die Spur während des Renderns geändert, passt die Datei nicht mehr.
-                if track_hash(&self.project, track) != Some(hash) {
+                if self.frozen.hash_of(&self.project, track) != Some(hash) {
                     format!("Spur {name} wurde beim Einfrieren bearbeitet, bitte erneut einfrieren")
                 } else {
                     self.frozen.insert(
@@ -186,6 +187,30 @@ impl SongPage {
             .map_or_else(String::new, |t| t.name.clone());
         self.refresh_frozen(cx);
         cx.emit(SongEvent::Status(format!("Spur {name} aufgetaut")));
+    }
+
+    /// Merkt die Spur als eingefroren, wie sie ist, ohne zu rendern.
+    #[cfg(test)]
+    pub(crate) fn freeze_as_is(&mut self, track: TrackId, bpm: f32, cx: &mut Context<Self>) {
+        let hash = self.frozen.hash_of(&self.project, track).unwrap();
+        let frozen = FrozenTrack {
+            path: "/x/render.wav".into(),
+            hash,
+            bpm,
+            frames: 48_000,
+            sample_rate: 48_000,
+        };
+        self.frozen.insert(track, frozen);
+        self.tempo_bpm = bpm;
+        self.refresh_frozen(cx);
+    }
+
+    /// Übernimmt, welchen Spuren Tune folgt: ändern sich deren Noten, gilt eine eingefrorene
+    /// Stimme nicht mehr.
+    pub(crate) fn set_leads(&mut self, leads: Leads, cx: &mut Context<Self>) {
+        if self.frozen.set_leads(leads) {
+            self.refresh_frozen(cx);
+        }
     }
 
     /// Rechnet neu, welche Spuren eingefroren sind, nach einer Änderung des Projekts, des

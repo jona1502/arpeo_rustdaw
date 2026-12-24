@@ -18,7 +18,7 @@ pub enum FilterKind {
 }
 
 /// Zeitkonstante der Koeffizienten Glaettung in Sekunden.
-const SMOOTH_SECS: f64 = 0.005;
+const SMOOTH_SECS: f64 = 0.004;
 const MIN_FREQ: f64 = 10.0;
 const MIN_Q: f64 = 0.1;
 const MAX_Q: f64 = 20.0;
@@ -161,6 +161,8 @@ pub struct Biquad {
     q: f64,
     gain_db: f64,
     current: Coeffs,
+    /// Erste Stufe der Glaettung.
+    middle: Coeffs,
     target: Coeffs,
     settled: bool,
     smooth_k: f64,
@@ -179,6 +181,7 @@ impl Biquad {
             q: std::f64::consts::FRAC_1_SQRT_2,
             gain_db: 0.0,
             current: Coeffs::PASS,
+            middle: Coeffs::PASS,
             target: Coeffs::PASS,
             settled: true,
             smooth_k: 1.0 - (-1.0 / (SMOOTH_SECS * sr)).exp(),
@@ -220,6 +223,7 @@ impl Biquad {
     /// Springt ohne Glaettung auf die Zielkoeffizienten.
     pub fn snap(&mut self) {
         self.current = self.target;
+        self.middle = self.target;
         self.settled = true;
     }
 
@@ -243,7 +247,10 @@ impl Biquad {
     pub fn process_sample(&mut self, x: f32) -> f32 {
         if !self.settled {
             let t = self.target;
-            self.settled = self.current.approach(&t, self.smooth_k);
+            // Zwei Stufen: so beginnt auch der Uebergang ohne Knick.
+            let near = self.middle.approach(&t, self.smooth_k);
+            let middle = self.middle;
+            self.settled = self.current.approach(&middle, self.smooth_k) && near;
         }
         let c = self.current;
         let x = sanitize(x) as f64;
