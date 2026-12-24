@@ -238,7 +238,8 @@ impl EffectLayer {
         Some((*key, panel.read(cx).kind()))
     }
 
-    /// Zeigt `panel` im Fenster `key` und gibt ihm den Fokus. Eine andere offene Liste schließt.
+    /// Zeigt `panel` im Fenster `key`, holt das Fenster nach vorn und gibt der Liste den Fokus.
+    /// Eine andere offene Liste schließt.
     pub fn open_presets(
         &mut self,
         key: Key,
@@ -247,6 +248,7 @@ impl EffectLayer {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) {
+        self.raise(key, window, cx);
         window.focus(&panel.focus_handle(cx), cx);
         self.preset_panel = Some((key, panel, subscription));
         cx.notify();
