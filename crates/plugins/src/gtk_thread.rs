@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clack_extensions::gui::GuiSize;
 
@@ -71,11 +71,13 @@ impl GtkThread {
         })
     }
 
-    /// Öffnet die Oberfläche im Fenster `parent`.
+    /// Öffnet die Oberfläche im Fenster `parent`. Die vorige muss aufgeräumt sein
+    /// ([`GtkThread::closed`]). Nach einem Fehler schließt der Aufrufer mit [`GtkThread::close`].
     ///
     /// # Safety
     ///
-    /// Wie [`Ui::open`], `instance` muss bis zum Ende des Prozesses leben.
+    /// Wie [`Ui::open`]. `instance` muss bis zum Ende des Prozesses leben, `parent`, bis alles
+    /// Geschlossene aufgeräumt ist.
     pub(crate) unsafe fn open(
         &mut self,
         found: Found,
@@ -83,19 +85,12 @@ impl GtkThread {
         parent: u32,
         instance: *mut c_void,
     ) -> Result<Opened, String> {
-        if !self.closed(CLOSE) {
-            return Err("Im Plugin ist noch ein Dialog offen".into());
-        }
         let order = Order::Open(Box::new((found, link)), parent, Instance(instance));
         let gone = "GTK Thread beendet";
         self.orders.send(order).map_err(|_| gone)?;
         match self.answers.recv_timeout(OPEN) {
             Ok(Answer::Opened(opened)) => opened,
-            // Kommt die Oberfläche doch noch, schließt sie sich gleich wieder.
-            Err(RecvTimeoutError::Timeout) => {
-                self.close();
-                Err("Oberfläche startet nicht".into())
-            }
+            Err(RecvTimeoutError::Timeout) => Err("Oberfläche startet nicht".into()),
             _ => Err(gone.into()),
         }
     }
@@ -108,14 +103,19 @@ impl GtkThread {
     pub(crate) fn close(&mut self) {
         if self.orders.send(Order::Close).is_ok() {
             self.closing += 1;
-            self.closed(CLOSE);
+            self.closed();
         }
     }
 
-    /// Ob alles Geschlossene auch aufgeräumt ist.
-    fn closed(&mut self, patience: Duration) -> bool {
+    /// Ob gerade noch eine Oberfläche aufräumt, ohne zu warten.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing > 0
+    }
+
+    /// Ob alles Geschlossene auch aufgeräumt ist, wartet kurz darauf.
+    pub(crate) fn closed(&mut self) -> bool {
         while self.closing > 0 {
-            match self.answers.recv_timeout(patience) {
+            match self.answers.recv_timeout(CLOSE) {
                 Ok(Answer::Closed) => self.closing -= 1,
                 // Die späte Antwort auf ein Öffnen, das schon aufgegeben ist.
                 Ok(Answer::Opened(_)) => {}
@@ -128,9 +128,18 @@ impl GtkThread {
 
 fn run(orders: &Receiver<Order>, answers: &Sender<Answer>, signals: &Signals) {
     let mut ui: Option<Ui> = None;
+    let mut next_idle = Instant::now();
     loop {
+        // Auch zwischen vielen Aufträgen, etwa beim Ziehen am Rand des Fensters.
+        if ui.is_some() && Instant::now() >= next_idle {
+            next_idle = Instant::now() + PERIOD;
+            if ui.as_mut().is_some_and(|ui| !ui.idle()) {
+                ui = None;
+                signals.raise(&signals.gui_closed);
+            }
+        }
         let order = if ui.is_some() {
-            orders.recv_timeout(PERIOD)
+            orders.recv_timeout(next_idle.saturating_duration_since(Instant::now()))
         } else {
             orders.recv().map_err(RecvTimeoutError::from)
         };
@@ -158,13 +167,7 @@ fn run(orders: &Receiver<Order>, answers: &Sender<Answer>, signals: &Signals) {
                 ui = None;
                 Some(Answer::Closed)
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if ui.as_mut().is_some_and(|ui| !ui.idle()) {
-                    ui = None;
-                    signals.raise(&signals.gui_closed);
-                }
-                None
-            }
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if answer.is_some_and(|a| answers.send(a).is_err()) {
