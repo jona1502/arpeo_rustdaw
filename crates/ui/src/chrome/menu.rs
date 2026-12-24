@@ -341,6 +341,15 @@ mod tests {
     }
 
     #[test]
+    fn file_offers_midi_import_and_export() {
+        use crate::commands::{FILE_EXPORT_MIDI, FILE_IMPORT_MIDI};
+        let items = Menu::File.items();
+        let pos = |id| items.iter().position(|i| *i == MenuItem::Command(id));
+        assert!(pos(FILE_IMPORT_MIDI) < pos(FILE_EXPORT) && pos(FILE_IMPORT_MIDI).is_some());
+        assert_eq!(pos(FILE_EXPORT_MIDI), pos(FILE_EXPORT).map(|p| p + 1));
+    }
+
+    #[test]
     fn no_menu_starts_or_ends_with_a_separator_or_repeats_one() {
         for menu in Menu::ALL {
             let items = menu.items();

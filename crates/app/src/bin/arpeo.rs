@@ -298,6 +298,7 @@ fn main() {
             stretcher,
             freezer,
             exporter,
+            midi: Arc::new(rustdaw_ui::song::midi_files::NoMidiFiles),
             plugins,
             plugin_instances,
         },
