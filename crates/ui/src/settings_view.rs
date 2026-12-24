@@ -180,6 +180,7 @@ fn section(title: &str, t: &Theme) -> gpui::Div {
         .border_color(Hsla::from(t.border))
         .text_size(px(FONT_LABEL))
         .font_weight(FontWeight::SEMIBOLD)
+        .debug_selector(|| format!("settings-section-{title}"))
         .child(title.to_owned())
 }
 
@@ -193,6 +194,7 @@ fn labeled(label: &str, t: &Theme) -> gpui::Div {
         .text_size(px(FONT_CHIP))
         .child(
             div()
+                .debug_selector(|| format!("settings-label-{label}"))
                 .w(px(180.0))
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
@@ -207,7 +209,9 @@ fn chip(
     selected: bool,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
     let base = div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .flex_none()
         .flex()
@@ -244,6 +248,7 @@ fn list_row(t: &Theme) -> gpui::Div {
 /// Ein Pfad, der in der Zeile gekürzt wird.
 fn path_cell(text: String) -> gpui::Div {
     div()
+        .debug_selector(|| format!("settings-path-{text}"))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -472,14 +477,7 @@ impl Render for SettingsWindow {
                     .gap(px(10.0))
                     .min_h(px(32.0))
                     .text_size(px(FONT_CHIP))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(path.display().to_string()),
-                    )
+                    .child(path_cell(path.display().to_string()))
                     .child(
                         chip(("settings-fav-remove", ix), "Entfernen", false, &t).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -494,6 +492,7 @@ impl Render for SettingsWindow {
 
         let content = div()
             .id("settings-content")
+            .debug_selector(|| "settings-content".into())
             .flex()
             .flex_col()
             .max_h(px(CONTENT_MAX_H))
@@ -554,6 +553,7 @@ impl Render for SettingsWindow {
 
         let panel = div()
             .id("settings-window")
+            .debug_selector(|| "settings-window".into())
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -573,6 +573,7 @@ impl Render for SettingsWindow {
                 div()
                     .text_size(px(FONT_POPUP_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "settings-title".into())
                     .child("Einstellungen"),
             )
             .child(content)
@@ -608,6 +609,10 @@ impl Render for SettingsWindow {
             .child(panel)
     }
 }
+
+#[cfg(test)]
+#[path = "settings_view_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {
