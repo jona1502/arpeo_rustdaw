@@ -804,6 +804,62 @@ mod tests {
         );
     }
 
+    /// Ein Instrument auf Spur 0, das nur die Regler merkt, die aus dem Ring kommen.
+    struct Wheels(Arc<Mutex<Vec<(u8, u16)>>>);
+
+    impl rustdaw_engine::ExternalFx for Wheels {
+        fn token(&self) -> u64 {
+            7
+        }
+        fn latency_samples(&self) -> usize {
+            0
+        }
+        fn takes_notes(&self) -> bool {
+            true
+        }
+        fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {}
+        fn note(&mut self, _note: rustdaw_engine::ExternalNote) {}
+        fn control(&mut self, control: rustdaw_engine::ExternalControl) {
+            self.0.lock().unwrap().push((control.number, control.value));
+        }
+        fn all_notes_off(&mut self) {}
+        fn set_param(&mut self, _id: u32, _value: f32) -> bool {
+            false
+        }
+        fn set_transport(&mut self, _transport: rustdaw_engine::ExternalTransport) {}
+    }
+
+    #[test]
+    fn the_rest_position_reaches_the_instrument_through_the_ring() {
+        use rustdaw_engine::{InsertTarget, Plan, PlanTrack, TempoTable};
+        let mut plan = Plan::new(1, 48_000);
+        plan.tempo = TempoTable::constant(25.0);
+        plan.tracks = vec![PlanTrack {
+            inserts: Some(3),
+            ..PlanTrack::default()
+        }];
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let wheels = Box::new(Wheels(Arc::clone(&seen)));
+        let (mut engine, mut commands) = demo_engine(48_000.0);
+        assert!(commands.set_plan(Box::new(plan)).is_ok());
+        let target = InsertTarget::Plan(3);
+        assert!(commands.install_external(target, 0, wheels).is_ok());
+        engine.render(&mut []);
+        let mut out = vec![0.0f32; 2 * 64];
+        let slot: LiveSlot = Arc::default();
+        *slot.lock().unwrap() = engine.take_live_notes();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(16);
+        let surface = Arc::new(ControlSurface::default());
+        let mut r = MidiRouter::new(slot, Arc::new(AtomicUsize::new(0)), tx)
+            .with_surface(Arc::clone(&surface));
+        r.handle(&[0xB0, 64, 127]);
+        surface.claim(&[(0, 64)], false);
+        r.handle(&[0xB0, 64, 90]);
+        r.handle(&[0xB0, 64, 80]);
+        engine.render(&mut out);
+        assert_eq!(*seen.lock().unwrap(), [(64, 127), (64, 0)]);
+    }
+
     #[test]
     fn a_reconnected_port_keeps_the_assignments() {
         let fake = Fake::with_ports(&["Keys 20:0"]);
