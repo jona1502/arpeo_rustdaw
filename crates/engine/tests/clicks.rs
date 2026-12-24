@@ -401,9 +401,11 @@ fn the_check_finds_clicks_and_ignores_tones() {
     }
 }
 
-#[test]
-fn no_knob_clicks() {
+/// Dreht jeden Regler. Ohne `full` hoert jeder Lauf nur einen der drei Klaenge, reihum.
+fn turn_all(full: bool) {
+    let sounds = sounds();
     check_all(1.0, |kind, x| {
+        let sound = sounds.iter().position(|(_, y)| y == x).unwrap_or(0);
         let mut runs = Vec::new();
         for index in 0..knobs(kind).len() {
             let name = match kind {
@@ -411,6 +413,9 @@ fn no_knob_clicks() {
                 _ => "",
             };
             for busy in [false, true] {
+                if !full && (index + usize::from(busy)) % 3 != sound {
+                    continue;
+                }
                 for y in turned(kind, index as u8, busy, x) {
                     runs.push((format!("Regler {index} {name}, belegt {busy}"), y));
                 }
@@ -418,6 +423,17 @@ fn no_knob_clicks() {
         }
         runs
     });
+}
+
+#[test]
+fn no_knob_clicks() {
+    turn_all(false);
+}
+
+#[test]
+#[ignore = "dauert ohne Optimierung Minuten: cargo test --release --test clicks -- --ignored"]
+fn no_knob_clicks_with_any_sound() {
+    turn_all(true);
 }
 
 #[test]
