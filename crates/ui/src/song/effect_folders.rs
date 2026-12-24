@@ -532,6 +532,23 @@ mod tests {
     }
 
     #[test]
+    fn the_best_hits_come_first() {
+        set_plugins(&[by("Firma", "Hallo"), by("Firma", "hall")]);
+        let hits = |query| -> Vec<String> {
+            let rows = Folders::default().rows(true, query);
+            rows.into_iter().map(|r| r.label).collect()
+        };
+        // Genau so, dann am Anfang des Namens, am Anfang eines Worts, mitten darin, nur im Ordner.
+        let want = [
+            "hall", "Hallo", "Plate", "Reverb", "Raum", "Bandecho", "Delay",
+        ];
+        assert_eq!(hits("Hall"), want);
+        assert_eq!(hits("eq")[0], "EQ");
+        assert_eq!(hits("lin")[0], "Lin EQ");
+        assert_eq!(hits("eq  lin"), ["Lin EQ"], "Worte in jeder Reihenfolge");
+    }
+
+    #[test]
     fn instruments_show_only_where_notes_are() {
         set_plugins(&[entry("Synth", EntryKind::Instrument)]);
         let has = |instruments| {
