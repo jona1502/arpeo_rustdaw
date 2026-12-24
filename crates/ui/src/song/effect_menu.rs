@@ -19,6 +19,7 @@ use crate::design::{
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::song::effect_folders::{Folders, Row, RowId, RowKind};
 use crate::theme::Theme;
+use crate::widgets::caret::{Caret, typed};
 
 /// Tastatur Kontext: hier schreiben Buchstaben in die Suche.
 pub const KEY_CONTEXT: &str = "EffectMenu";
@@ -327,7 +328,8 @@ fn search_field(query: &str, t: &Theme) -> gpui::Div {
     let text = if query.is_empty() {
         div()
             .flex()
-            .child("\u{258F}")
+            .items_center()
+            .child(Caret)
             .child(div().text_color(Hsla::from(t.text_muted)).child("Suchen"))
     } else {
         // Bei langem Text bleibt das Ende sichtbar.
@@ -338,7 +340,7 @@ fn search_field(query: &str, t: &Theme) -> gpui::Div {
             .overflow_hidden()
             .whitespace_nowrap()
             .when(query.chars().count() > 30, |d| d.justify_end())
-            .child(format!("{query}\u{258F}"))
+            .child(typed(query.to_owned()))
     };
     div()
         .debug_selector(|| "effect-menu-search".into())

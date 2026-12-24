@@ -3,6 +3,7 @@
 //! Jedes Element trennt reine, testbare Logik (Umrechnungen, Zustände, Text) vom Zeichnen mit
 //! gpui. Farben kommen aus [`crate::theme::Theme`], Maße aus [`crate::design`].
 
+pub mod caret;
 pub mod checkbox;
 pub mod dropdown;
 pub mod floating;
