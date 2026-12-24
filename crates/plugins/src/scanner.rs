@@ -52,13 +52,14 @@ const GRACE: Duration = Duration::from_millis(500);
 /// Exit Code des Wachhundes im Scanner, gilt als Fristüberschreitung.
 const WATCHDOG_EXIT: i32 = 124;
 /// Umgebungsvariablen, die der Scanner erbt. Alles andere (Tokens, Sitzungsdaten, `LD_*`) nicht.
-const ENV_ALLOW: [&str; 7] = [
+const ENV_ALLOW: [&str; 8] = [
     "PATH",
     "HOME",
     "USER",
     "LANG",
     "XDG_RUNTIME_DIR",
     "DISPLAY",
+    "XAUTHORITY",
     "WAYLAND_DISPLAY",
 ];
 /// Abstand der Prüfungen, ob der Prozess fertig ist.
@@ -236,20 +237,29 @@ pub fn run_scan(
     }
 }
 
-/// Die Umgebungsvariablen aus [`ENV_ALLOW`], dazu `LC_*`, `XDG_*` Ordner und Co. nur wenn gesetzt.
+/// Die Umgebungsvariablen des Scanners, nur wenn gesetzt.
 fn minimal_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
-        .filter(|(name, _)| {
-            name.to_str().is_some_and(|n| {
-                ENV_ALLOW.contains(&n)
-                    || n.starts_with("LC_")
-                    || matches!(
-                        n,
-                        "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_CACHE_HOME" | "XDG_DATA_DIRS"
-                    )
-            })
-        })
+        .filter(|(name, _)| name.to_str().is_some_and(inherits))
         .collect()
+}
+
+/// Ob der Scanner diese Variable erbt: die aus [`ENV_ALLOW`], dazu `LC_*`, die Ordner aus `XDG_*`
+/// und die von Wine und yabridge. Ohne die letzten startet ein Windows Plugin mit der falschen
+/// Wine Umgebung oder gar nicht.
+fn inherits(name: &str) -> bool {
+    ENV_ALLOW.contains(&name)
+        || ["LC_", "WINE", "YABRIDGE_"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        || matches!(
+            name,
+            "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "XDG_CACHE_HOME"
+                | "XDG_DATA_DIRS"
+                | "NIX_PROFILES"
+        )
 }
 
 enum Waited {
@@ -568,6 +578,28 @@ mod tests {
             "Umgebung nicht bereinigt: {names:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scanner_inherits_the_settings_of_wine_but_no_secrets() {
+        for name in [
+            "WINEPREFIX",
+            "WINELOADER",
+            "YABRIDGE_TEMP_DIR",
+            "XAUTHORITY",
+            "PATH",
+            "LC_ALL",
+        ] {
+            assert!(inherits(name), "{name}");
+        }
+        for name in [
+            "GITHUB_TOKEN",
+            "LD_PRELOAD",
+            "SSH_AUTH_SOCK",
+            "XDG_SESSION_ID",
+        ] {
+            assert!(!inherits(name), "{name}");
+        }
     }
 
     #[test]
