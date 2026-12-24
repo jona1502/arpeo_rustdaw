@@ -174,7 +174,7 @@ impl Effect for ParametricEq {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, gain_db_at, rms, sine};
+    use crate::testutil::{SR, gain_db_at, rms, sine, turn_click};
 
     #[test]
     fn flat_by_default() {
@@ -292,5 +292,65 @@ mod tests {
         let mut r = [0.1; 3];
         eq.process(&mut l, &mut r);
         eq.process(&mut [], &mut r);
+    }
+
+    /// Spruenge der Frequenz oder des Pegels duerfen auch bei steilen, lauten Baendern nicht durch
+    /// alles dazwischen zwitschern.
+    #[test]
+    fn big_changes_do_not_chirp() {
+        let loud = |band: usize, freq: f32, gain: f32| {
+            let mut eq = ParametricEq::new(SR);
+            eq.set_band(band, BandParams::new(freq, 4.0, gain));
+            eq
+        };
+        for hz in [41.3, 223.7] {
+            for band in 0..NUM_BANDS {
+                let freq = turn_click(
+                    || loud(band, 20.0, 14.0),
+                    |eq, t| eq.set_band(band, BandParams::new(20.0 * 1_000f32.powf(t), 4.0, 14.0)),
+                    hz,
+                );
+                assert!(freq < 1.0, "{hz} Hz, Band {band}, Frequenz: {freq}");
+                let gain = turn_click(
+                    || loud(band, 100.0, -36.0),
+                    |eq, t| eq.set_band(band, BandParams::new(100.0, 4.0, 72.0 * t - 36.0)),
+                    hz,
+                );
+                assert!(gain < 1.0, "{hz} Hz, Band {band}, Pegel: {gain}");
+            }
+        }
+    }
+
+    #[test]
+    fn switching_a_band_before_loud_ones_does_not_click() {
+        // Die Baender dahinter heben genau das an, was ein Knick beim Schalten anregt.
+        let make = || {
+            let mut eq = ParametricEq::new(SR);
+            for band in 0..NUM_BANDS {
+                eq.set_band(band, BandParams::new(2_520.0, 4.0, 14.4));
+            }
+            eq
+        };
+        for band in 0..NUM_BANDS {
+            let click = turn_click(make, |eq, t| eq.set_enabled(band, t >= 0.5), 41.3);
+            assert!(click < 1.0, "Band {band}: {click}");
+        }
+    }
+
+    #[test]
+    fn a_big_change_ends_on_the_last_value() {
+        let last = BandParams::new(200.0, 2.0, 9.0);
+        let mut eq = ParametricEq::new(SR);
+        eq.process(&mut [0.0; 64], &mut [0.0; 64]);
+        for freq in [5_000.0, 60.0, 12_000.0] {
+            eq.set_band(PEAK_1, BandParams::new(freq, 2.0, -9.0));
+            eq.process(&mut [0.0; 64], &mut [0.0; 64]);
+        }
+        eq.set_band(PEAK_1, last);
+        eq.process(&mut [0.0; 9_600], &mut [0.0; 9_600]);
+        let mut fresh = ParametricEq::new(SR);
+        fresh.set_band(PEAK_1, last);
+        let (a, b) = (gain_db_at(&mut eq, 200.0), gain_db_at(&mut fresh, 200.0));
+        assert!((a - b).abs() < 1e-3, "{a} {b}");
     }
 }
