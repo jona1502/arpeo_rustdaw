@@ -58,7 +58,7 @@ fn all(sr: f32) -> Vec<(String, usize, Box<dyn Effect>)> {
         let told = kind.build(sr).latency_samples();
         list.push((kind.name().into(), told, Box::new(Boxed(kind.build(sr)))));
     }
-    let limiter = Limiter::new(sr, sr, 1.0);
+    let limiter = Limiter::new(sr, sr, 0.5);
     list.push((
         "Limiter".into(),
         limiter.latency_samples(),

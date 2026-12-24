@@ -1,7 +1,7 @@
 //! Latenzausgleich der Inserts (ADR 0055).
 //!
 //! Als latente Effekte dienen die Rauschunterdrueckung mit Staerke 0 (gibt den Eingang genau um
-//! 1024 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 1 ms). So
+//! 1024 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
 //! laesst sich die Lage jedes Signals sample genau vergleichen.
 
 use rustdaw_engine::{

@@ -41,7 +41,7 @@ const STEP_NOTE: u8 = 60;
 /// Obergrenze des Master Begrenzers in dBFS.
 const LIMITER_CEILING_DB: f32 = -0.3;
 /// Vorausschau des Master Begrenzers in Millisekunden, zugleich seine Latenz.
-const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Frames, die `render` auf einmal durch den Begrenzer schickt.
 const LIMITER_BLOCK: usize = 256;
 

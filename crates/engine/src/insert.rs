@@ -122,7 +122,7 @@
 //! Ein `param` jenseits der Tabelle, ein Platz ausserhalb der Kette, ein leerer Platz und
 //! ein nicht endlicher Wert werden ignoriert. Parameter gelten fuer die Instanz im Platz.
 //!
-//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 1 ms) und die Rauschunterdrueckung (FFT
+//! **Latenz (ADR 0055).** Der Limiter (Vorausschau 0,5 ms) und die Rauschunterdrueckung (FFT
 //! Groesse, 1024 Frames) verzoegern. Jede Instanz meldet das ([`InsertFx::latency_samples`]),
 //! die Kette die Summe ([`InsertChain::latency`]), der Mixer gleicht die anderen Wege danach aus.
 //! Ein latenter Platz behaelt seine Verzoegerung auch im Bypass: das Trockensignal laeuft dann
@@ -170,7 +170,7 @@ const MOD_DELAY_MAX_MS: f32 = 30.0;
 /// vier Sekunden decken lange Echos.
 const EXTERNAL_GAP_MS: f32 = 4000.0;
 /// Vorausschau des Insert Limiters in Millisekunden.
-const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Groesstes Stueck einer Bypass Ueberblendung in Frames, so lang ist der Puffer fuer das
 /// Trockensignal.
 const FADE_BLOCK: usize = 256;
