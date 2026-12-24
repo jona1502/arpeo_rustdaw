@@ -7,11 +7,12 @@
 //!
 //! Mischung und Breite gleiten (Einpol, 5 ms), vor dem ersten Block springen sie direkt.
 //! Raumgroesse und Daempfung wirken nur in der Rueckkopplung der Kammfilter, ein Sprung dort
-//! erscheint nicht am Ausgang, sie gelten sofort. Die Vorverzoegerung springt.
+//! erscheint nicht am Ausgang, sie gelten sofort. Die Vorverzoegerung blendet in 30 ms zwischen
+//! alter und neuer Leseposition.
 
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
-use crate::smooth::{Smoothed, coef};
+use crate::smooth::{Ramp, Smoothed, coef, ramp_len};
 
 /// Laengen der Kammfilter in Samples bei 44,1 kHz.
 const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
@@ -29,6 +30,8 @@ const ALLPASS_FEEDBACK: f32 = 0.5;
 const MAX_PREDELAY_MS: f32 = 200.0;
 /// Zeitkonstante der Glaettung von Mischung und Breite in Sekunden.
 const SMOOTH_SECONDS: f32 = 0.005;
+/// Dauer der Blende beim Wechsel der Vorverzoegerung.
+const PREDELAY_FADE_SECONDS: f32 = 0.03;
 /// Bezugsabtastrate der Tabellen.
 const BASE_RATE: f32 = 44_100.0;
 
@@ -133,7 +136,10 @@ pub struct Reverb {
     allpass_r: Vec<Allpass>,
     predelay: Vec<f32>,
     predelay_write: usize,
-    predelay_samples: usize,
+    /// Vorverzoegerung in Samples: vor und nach dem laufenden Wechsel.
+    taps: [usize; 2],
+    /// Anteil der neuen Leseposition, 1 ausserhalb eines Wechsels.
+    fade: Ramp,
     sample_rate: f32,
     max_sample_rate: f32,
     room: f32,
@@ -167,7 +173,8 @@ impl Reverb {
                 .collect(),
             predelay: prefaulted_line(predelay_cap),
             predelay_write: 0,
-            predelay_samples: 0,
+            taps: [0; 2],
+            fade: Ramp::new(1.0, 1),
             sample_rate: 48_000.0,
             max_sample_rate: max,
             room: 0.5,
@@ -202,16 +209,31 @@ impl Reverb {
         self.mix.set(mix, 0.0, 1.0, !self.primed);
     }
 
-    /// Vorverzoegerung in Millisekunden, bis 200.
+    /// Vorverzoegerung in Millisekunden, bis 200. Im Betrieb blendet der Hall von der alten zur
+    /// neuen Leseposition, Aenderungen waehrend der Blende folgen danach.
     pub fn set_predelay_ms(&mut self, ms: f32) {
         self.predelay_ms = clean(ms, self.predelay_ms, 0.0, MAX_PREDELAY_MS);
-        self.update_predelay();
+        if !self.primed {
+            self.snap_predelay();
+        }
     }
 
-    fn update_predelay(&mut self) {
-        let max = self.predelay.len().saturating_sub(1);
-        self.predelay_samples =
-            ((self.predelay_ms * self.sample_rate / 1000.0).round() as usize).min(max);
+    fn wanted_tap(&self) -> usize {
+        let samples = (self.predelay_ms * self.sample_rate / 1000.0).round() as usize;
+        samples.min(self.predelay.len().saturating_sub(1))
+    }
+
+    fn snap_predelay(&mut self) {
+        self.taps = [self.wanted_tap(); 2];
+        self.fade.set_target(1.0);
+        self.fade.snap();
+    }
+
+    /// Eingang der Kaemme, `tap` Samples vor der Schreibposition.
+    fn delayed(&self, tap: usize) -> f32 {
+        let cap = self.predelay.len();
+        let read = (self.predelay_write + cap - tap) % cap.max(1);
+        self.predelay.get(read).copied().unwrap_or(0.0)
     }
 }
 
@@ -228,6 +250,7 @@ impl Effect for Reverb {
         self.primed = false;
         self.width.snap();
         self.mix.snap();
+        self.snap_predelay();
     }
 
     /// Stellt die Laengen um und loescht dabei die Fahne.
@@ -246,7 +269,7 @@ impl Effect for Reverb {
         for (a, &t) in self.allpass_r.iter_mut().zip(&ALLPASS_TUNING) {
             a.resize(t + STEREO_SPREAD, rate);
         }
-        self.update_predelay();
+        self.fade = Ramp::new(1.0, ramp_len(PREDELAY_FADE_SECONDS, rate));
         self.smooth_coef = coef(SMOOTH_SECONDS, rate);
         self.reset();
     }
@@ -257,6 +280,7 @@ impl Effect for Reverb {
         let k = self.smooth_coef;
         self.primed = true;
         let cap = self.predelay.len();
+        let wanted = self.wanted_tap();
 
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
@@ -267,8 +291,18 @@ impl Effect for Reverb {
             if let Some(slot) = self.predelay.get_mut(self.predelay_write) {
                 *slot = mono;
             }
-            let read = (self.predelay_write + cap - self.predelay_samples) % cap.max(1);
-            let input = self.predelay.get(read).copied().unwrap_or(0.0);
+            if self.fade.is_settled() && wanted != self.taps[1] {
+                self.taps = [self.taps[1], wanted];
+                self.fade.set_target(0.0);
+                self.fade.snap();
+                self.fade.set_target(1.0);
+            }
+            let mut input = self.delayed(self.taps[1]);
+            if !self.fade.is_settled() {
+                let g = self.fade.tick();
+                let old = self.delayed(self.taps[0]);
+                input = old + (input - old) * g * g * (3.0 - 2.0 * g);
+            }
             self.predelay_write = (self.predelay_write + 1) % cap.max(1);
 
             let mut sum_l = 0.0;
@@ -527,6 +561,32 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// Wer waehrend der Blende weiterdreht, landet auf dem letzten Wert, ein `reset` mittendrin
+    /// ebenso.
+    #[test]
+    fn the_last_predelay_wins() {
+        for reset in [false, true] {
+            let mut turned = wet_reverb();
+            for ms in [50.0, 200.0, 120.0, 30.0] {
+                turned.process(&mut [0.0; 300], &mut [0.0; 300]);
+                turned.set_predelay_ms(ms);
+            }
+            if reset {
+                turned.process(&mut [0.0; 300], &mut [0.0; 300]);
+                turned.reset();
+            } else {
+                turned.process(&mut [0.0; 4_800], &mut [0.0; 4_800]);
+            }
+            let mut fresh = wet_reverb();
+            fresh.set_predelay_ms(30.0);
+            let (got, want) = (
+                run_impulse(&mut turned, 9_600),
+                run_impulse(&mut fresh, 9_600),
+            );
+            assert!(got == want, "reset {reset}");
+        }
     }
 
     #[test]
