@@ -226,6 +226,34 @@ fn moved_formants_do_not_kink_in_live() {
     }
 }
 
+/// Beim Springen um zwei Oktaven liegen kurz viele laute Stuecke uebereinander.
+#[test]
+fn no_pulse_gets_louder_than_the_voice() {
+    let take = sing(&phrase(50.0)[..5], cases()[1].1, 3);
+    for (live, late) in [(false, 960), (true, 0)] {
+        let mut fx = hard(live);
+        let (mut l, mut r) = (take.x.clone(), take.x.clone());
+        for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+            if n % 60 == 0 {
+                let up = if n / 60 % 2 == 0 { 12.0 } else { -12.0 };
+                fx.set_param(super::TRANSPOSE, up);
+            }
+            fx.process(l, r);
+        }
+        let mut most = 0.0f32;
+        for (at, y) in l[late..].iter().enumerate().skip(4_800) {
+            if at % 40 == 0 {
+                let near = &take.x[at - 1_200..(at + 1_200).min(take.x.len())];
+                let top = near.iter().fold(0.02, |m, v| f32::max(m, v.abs()));
+                let here = l[late + at..].iter().take(40);
+                most = most.max(here.fold(y.abs(), |m, v| m.max(v.abs())) / top);
+            }
+        }
+        println!("Live {live}: lautester Puls {most:.2} mal der Eingang");
+        assert!(most < 1.2, "{live}: {most}");
+    }
+}
+
 /// Schneller gelesene Hoehen lagen sonst gespiegelt im Hoerbaren.
 #[test]
 fn higher_formants_do_not_fold_treble_back() {

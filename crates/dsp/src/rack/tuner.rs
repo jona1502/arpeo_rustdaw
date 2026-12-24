@@ -219,6 +219,9 @@ const SHORT_SECS: f64 = 0.002;
 /// Dann liegt eine Marke mindestens so viele Perioden zurueck. Naeher am Jetzt waere sie nur
 /// geschaetzt.
 const BEHIND: f64 = 0.5;
+/// Mehr als das zaehlen Kopie und Stuecke zusammen nie. So wird kein Puls lauter als dieses
+/// Vielfache des Eingangs, auch wenn sich beim Umschalten oder Transponieren mehrere ueberlagern.
+const MOST: f32 = 1.15;
 const GRAINS: usize = 10;
 
 /// Was der Effekt gerade hoert und tut, fuer die Anzeige.
@@ -794,6 +797,7 @@ impl Tuner {
             Dry::In(end, len) => hann((end - now) / len),
         } as f32;
         let mut wet = dry.map(|v| v * level);
+        let mut total = level;
         for g in self.grains.iter_mut().filter(|g| g.on) {
             let away = now - g.centre;
             let gone = now - g.fall.0;
@@ -811,6 +815,7 @@ impl Tuner {
             if gone > 0.0 {
                 w *= hann(gone / g.fall.1) as f32;
             }
+            total += w;
             if g.speed == 1.0 {
                 let at = self.now.wrapping_sub(g.back);
                 for (out, line) in wet.iter_mut().zip(&self.lines) {
@@ -827,7 +832,8 @@ impl Tuner {
                 *out += w * line.read(at, &kernel);
             }
         }
-        (dry, wet)
+        let trim = MOST / total.max(MOST);
+        (dry, wet.map(|v| v * trim))
     }
 }
 
