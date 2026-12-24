@@ -160,3 +160,56 @@ fn title_and_close_stay_visible_and_the_end_can_be_reached(cx: &mut TestAppConte
         assert_inside(cx, "settings-audio", view);
     }
 }
+
+const CHECKS: [&str; 3] = [
+    "settings-auto-bpm",
+    "settings-warp-import",
+    "settings-snap-on",
+];
+
+#[gpui::test]
+fn check_rows_look_like_the_other_rows(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    let label = bounds(cx, "settings-label-Theme");
+    // Eine Zeile Text in der Schrift eines Knopfs, der ohne Rand so hoch ist wie sie.
+    let line = cx.update(|window, _| {
+        let style = window.text_style();
+        style.line_height_in_pixels(window.rem_size()) * (FONT_CHIP / 16.0)
+    });
+    for id in CHECKS {
+        assert_eq!(
+            bounds(cx, &format!("{id}-box")).left(),
+            label.left(),
+            "{id}"
+        );
+        let text = bounds(cx, &format!("{id}-label")).size.height;
+        assert!(
+            (text - line).abs() < px(1.0),
+            "{id}: {text:?} statt {line:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn wrapped_buttons_stay_in_their_column(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    let column = bounds(cx, "settings-theme-0").left();
+    let label = bounds(cx, "settings-label-Theme");
+    assert!(column > label.right());
+    for (name, count) in [
+        ("theme", 2),
+        ("answer", bpm_answer_choices().len()),
+        ("grid", grid_choices().len()),
+        ("audio-log", AUDIO_LOG_CHOICES.len()),
+    ] {
+        let mut line = None;
+        for ix in 0..count {
+            let b = bounds(cx, &format!("settings-{name}-{ix}"));
+            // Der erste Knopf jeder Zeile steht am Anfang der Spalte.
+            if line != Some(b.top()) {
+                assert_eq!(b.left(), column, "settings-{name}-{ix}");
+                line = Some(b.top());
+            }
+        }
+    }
+}
