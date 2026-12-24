@@ -760,6 +760,8 @@ impl ShellState {
 
 mod chains;
 mod export;
+#[cfg(test)]
+mod font_tests;
 mod insert_move;
 #[cfg(test)]
 mod loop_record_tests;
