@@ -1,4 +1,296 @@
-//! Platzhalter.
+//! Filter mit LFO und Huellkurve.
+//!
+//! Verfahren: Ein Zustandsfilter je Kanal ([`crate::svf::Svf`]) als Tiefpass, Hochpass oder
+//! Bandpass. Die Grenzfrequenz wandert in Oktaven: ein Sinus LFO bewegt sie um bis zu drei
+//! Oktaven auf und ab, die Huellkurve des Eingangs um bis zu fuenf Oktaven nach oben oder, bei
+//! negativem Anteil, nach unten. Beide Kanaele teilen sich LFO und Huellkurve, das Stereobild
+//! bleibt stehen.
+//!
+//! Hohe Resonanz hebt die Grenzfrequenz stark an. Zum Ausgleich sinkt der Pegel mit steigender
+//! Resonanz, der Bandpass bleibt in der Bandmitte bei 0 dB. Ein Wechsel der Art blendet in 10 ms
+//! zwischen altem und neuem Filter ueber.
+
+use super::{Param, RackEffect, Unit};
+use crate::effect::Effect;
+use crate::lfo::Lfo;
+use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Ramp, coef, ramp_len};
+use crate::svf::{FilterMode, Svf};
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 9] = [
+    Param::choice("Art", &["Tiefpass", "Hochpass", "Bandpass"], 0),
+    Param::log("Frequenz", (30.0, 18_000.0), 2_500.0, Unit::Hz),
+    Param::percent("Resonanz", 0.35),
+    Param::log("LFO Rate", (0.05, 20.0), 0.5, Unit::Hz),
+    Param::percent("LFO Tiefe", 0.3),
+    Param::linear("Hüllkurve", (-1.0, 1.0), 0.3, Unit::Percent),
+    Param::log("Attack", (0.1, 100.0), 5.0, Unit::Ms),
+    Param::log("Release", (5.0, 1_000.0), 150.0, Unit::Ms),
+    Param::percent("Mix", 1.0),
+];
+
+const GLIDE_SECS: f32 = 0.02;
+const FADE_SECS: f32 = 0.01;
+/// Oktaven bei vollem LFO und voller Huellkurve.
+const LFO_OCTAVES: f32 = 3.0;
+const ENVELOPE_OCTAVES: f32 = 5.0;
+/// Hoechste Resonanz des Filters, bleibt unter der Selbstschwingung.
+const MAX_RESONANCE: f32 = 0.85;
+/// Alle so viele Samples wandert die Grenzfrequenz.
+const UPDATE_EVERY: u32 = 4;
+const INPUT_LIMIT: f32 = 1_000.0;
+
+/// Filter beider Kanaele mit fester Art.
+#[derive(Clone)]
+struct Pair {
+    mode: FilterMode,
+    filters: [Svf; 2],
+}
+
+impl Pair {
+    fn new(sr: f32, mode: FilterMode) -> Self {
+        let mut pair = Self {
+            mode,
+            filters: [0, 1].map(|_| Svf::new(sr)),
+        };
+        pair.set_mode(mode);
+        pair
+    }
+
+    fn set_mode(&mut self, mode: FilterMode) {
+        self.mode = mode;
+        self.filters.iter_mut().for_each(|f| f.set_mode(mode));
+    }
+
+    fn tune(&mut self, hz: f32, resonance: f32) {
+        self.filters
+            .iter_mut()
+            .for_each(|f| f.set_params(hz, resonance));
+    }
+
+    /// Filtert ein Sample je Kanal und gleicht die Resonanz aus.
+    fn tick(&mut self, input: [f32; 2], damping: f32) -> [f32; 2] {
+        let level = match self.mode {
+            FilterMode::BandPass => damping,
+            FilterMode::LowPass | FilterMode::HighPass => damping.min(1.0).sqrt().sqrt(),
+        };
+        let [l, r] = &mut self.filters;
+        [l.process(input[0]) * level, r.process(input[1]) * level]
+    }
+
+    fn reset(&mut self) {
+        self.filters.iter_mut().for_each(Svf::reset);
+    }
+}
+
+fn mode_of(value: f32) -> FilterMode {
+    match value as u32 {
+        0 => FilterMode::LowPass,
+        1 => FilterMode::HighPass,
+        _ => FilterMode::BandPass,
+    }
+}
+
+/// Bewegtes Filter.
+pub struct AutoFilter {
+    values: [f32; PARAMS.len()],
+    sample_rate: f32,
+    primed: bool,
+    lfo: Lfo,
+    /// Grundfrequenz als Zweierlogarithmus.
+    pitch: Ramp,
+    resonance: Ramp,
+    rate: Ramp,
+    depth: Ramp,
+    amount: Ramp,
+    mix: Ramp,
+    attack: f32,
+    release: f32,
+    envelope: f32,
+    until_update: u32,
+    damping: f32,
+    now: Pair,
+    old: Pair,
+    /// Anteil des neuen Filters beim Wechsel der Art.
+    fade: Ramp,
+}
+
+impl AutoFilter {
+    /// Baut den Effekt mit den Vorgaben der Tabelle.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let values = PARAMS.map(|p| p.default);
+        let ramp = Ramp::new(0.0, ramp_len(GLIDE_SECS, sample_rate));
+        let pair = Pair::new(sample_rate, mode_of(values[0]));
+        let mut fx = Self {
+            values,
+            sample_rate,
+            primed: false,
+            lfo: Lfo::new(sample_rate),
+            pitch: ramp,
+            resonance: ramp,
+            rate: ramp,
+            depth: ramp,
+            amount: ramp,
+            mix: ramp,
+            attack: 1.0,
+            release: 1.0,
+            envelope: 0.0,
+            until_update: 0,
+            damping: 1.0,
+            now: pair.clone(),
+            old: pair,
+            fade: Ramp::new(1.0, ramp_len(FADE_SECS, sample_rate)),
+        };
+        fx.apply();
+        fx
+    }
+
+    fn apply(&mut self) {
+        let [
+            _,
+            freq,
+            resonance,
+            rate,
+            depth,
+            amount,
+            attack,
+            release,
+            mix,
+        ] = self.values;
+        self.pitch.set_target(freq.log2());
+        self.resonance.set_target(resonance * MAX_RESONANCE);
+        self.rate.set_target(rate);
+        self.depth.set_target(depth * LFO_OCTAVES);
+        self.amount.set_target(amount * ENVELOPE_OCTAVES);
+        self.mix.set_target(mix);
+        self.attack = coef(attack * 0.001, self.sample_rate);
+        self.release = coef(release * 0.001, self.sample_rate);
+        if !self.primed {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        for r in [
+            &mut self.pitch,
+            &mut self.resonance,
+            &mut self.rate,
+            &mut self.depth,
+            &mut self.amount,
+            &mut self.mix,
+        ] {
+            r.snap();
+        }
+        self.now.set_mode(mode_of(self.values[0]));
+        self.fade.set_target(1.0);
+        self.fade.snap();
+    }
+
+    /// Beginnt eine Ueberblendung, sobald die letzte fertig ist.
+    fn switch_mode(&mut self) {
+        let mode = mode_of(self.values[0]);
+        if self.fade.is_settled() && mode != self.now.mode {
+            // Der Zustand beider Filter ist gleich, nur der Abgriff wechselt.
+            self.old = self.now.clone();
+            self.now.set_mode(mode);
+            self.fade.set_target(0.0);
+            self.fade.snap();
+            self.fade.set_target(1.0);
+        }
+    }
+
+    fn tune(&mut self, wave: f32) {
+        let octaves = wave * self.depth.get() + self.envelope.min(1.0) * self.amount.get();
+        let hz = (self.pitch.get() + octaves)
+            .exp2()
+            .clamp(20.0, self.sample_rate * 0.45);
+        let resonance = self.resonance.get();
+        // Daempfung wie im Filter, dort nicht abfragbar.
+        self.damping = 2.0 * (1.0 - resonance) * (1.0 - resonance);
+        self.now.tune(hz, resonance);
+        self.old.tune(hz, resonance);
+    }
+}
+
+impl Effect for AutoFilter {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.snap();
+        self.lfo.set_phase(0.0);
+        self.envelope = 0.0;
+        self.until_update = 0;
+        self.now.reset();
+        self.old.reset();
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 1_000.0 {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            self.switch_mode();
+            let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT));
+            let peak = input[0].abs().max(input[1].abs());
+            let k = if peak > self.envelope {
+                self.attack
+            } else {
+                self.release
+            };
+            self.envelope = flush_denormal(self.envelope + (peak - self.envelope) * k);
+            for ramp in [
+                &mut self.pitch,
+                &mut self.resonance,
+                &mut self.depth,
+                &mut self.amount,
+            ] {
+                ramp.tick();
+            }
+            self.lfo.set_rate_hz(self.rate.tick());
+            let wave = self.lfo.next_sample();
+            if self.until_update == 0 {
+                self.until_update = UPDATE_EVERY;
+                self.tune(wave);
+            }
+            self.until_update -= 1;
+
+            let mut wet = self.now.tick(input, self.damping);
+            if !self.fade.is_settled() {
+                let new = self.fade.tick();
+                let old = self.old.tick(input, self.damping);
+                for (w, o) in wet.iter_mut().zip(old) {
+                    *w = o + (*w - o) * new;
+                }
+            }
+            let mix = self.mix.tick();
+            *l = sanitize(input[0] * (1.0 - mix) + wet[0] * mix);
+            *r = sanitize(input[1] * (1.0 - mix) + wet[1] * mix);
+        }
+    }
+}
+
+impl RackEffect for AutoFilter {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
