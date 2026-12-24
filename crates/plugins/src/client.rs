@@ -169,7 +169,10 @@ struct Shared {
 impl Shared {
     /// Lässt alle Noten des Plugins los, spätestens mit dem nächsten Block.
     fn panic(&self) {
-        self.shm.header().note_panic.fetch_add(1, Ordering::AcqRel);
+        let header = self.shm.header();
+        let write = header.note_write.load(Ordering::Acquire);
+        header.note_panic_at.store(write, Ordering::Relaxed);
+        header.note_panic.fetch_add(1, Ordering::AcqRel);
     }
 
     fn mark_dead(&self) {

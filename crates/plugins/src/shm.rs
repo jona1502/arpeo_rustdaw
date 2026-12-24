@@ -19,7 +19,7 @@
 //! Schreibnummer `note_write` (nur Client) und Lesenummer `note_read` (nur Host). Er ist nicht an
 //! einen Block gebunden: fällt ein Block aus, kommen seine Noten mit dem nächsten, ein Loslassen
 //! geht also nie verloren. Läuft er voll, erhöht der Client `note_panic` und der Host lässt alles
-//! los. Position, Tempo und Laufen des Transports stehen als einzelne Wörter im Kopf.
+//! los und überspringt die Noten vor `note_panic_at`. Position, Tempo und Laufen des Transports stehen als einzelne Wörter im Kopf.
 //!
 //! Die Größe des `memfd` ist versiegelt (`F_SEAL_SHRINK`, `F_SEAL_GROW`, `F_SEAL_SEAL`): ein
 //! Plugin Prozess, der die Datei verkleinert, würde sonst beim nächsten Zugriff der DAW ein
@@ -35,7 +35,7 @@ use rustix::mm::{MapFlags, ProtFlags};
 /// Kennung am Anfang des Blocks, `RDPH` als Little Endian.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"RDPH");
 /// Version des Aufbaus. Eine Änderung am Kopf erhöht sie.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Höchstens so viele Kanäle je Richtung. Stufe 2 kennt nur Stereo.
 pub const MAX_CHANNELS: u32 = 2;
 /// Höchste Blockgröße in Frames.
@@ -127,8 +127,8 @@ pub struct Header {
     pub playing: AtomicU32,
     /// Kennung des Audio Threads im Host (`gettid`), 0 solange er nicht läuft.
     pub host_tid: AtomicU32,
-    /// Füllung, damit die 64 Bit Wörter ohne Lücke folgen.
-    pub reserved: AtomicU32,
+    /// Stand von `note_write` beim letzten `note_panic`: Noten davor spielt der Host nicht mehr.
+    pub note_panic_at: AtomicU32,
     /// Tempo in Schlägen je Minute, Bits eines `f64`.
     pub tempo: AtomicU64,
     /// Songposition in Schlägen am Anfang des Blocks, Bits eines `f64`.

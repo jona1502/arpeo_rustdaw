@@ -1043,7 +1043,8 @@ impl AudioLoop {
             tv_nsec: IDLE_WAIT_NS,
         };
         let mut steady: u64 = 0;
-        let mut panic = header.note_panic.load(Ordering::Acquire);
+        // Nicht der aktuelle Stand: ein Loslassen von vor dem Start dieses Threads gilt auch hier.
+        let mut panic = 0;
 
         let mut processor = match processor.start_processing() {
             Ok(started) => started,
@@ -1179,9 +1180,17 @@ impl AudioLoop {
         let header = self.shm.header();
         let wanted = header.note_panic.load(Ordering::Acquire);
         let write = header.note_write.load(Ordering::Acquire);
-        let read = header.note_read.load(Ordering::Relaxed);
+        let mut read = header.note_read.load(Ordering::Relaxed);
         if wanted != *panic {
             *panic = wanted;
+            // Noten von vor dem Loslassen klängen sonst danach weiter.
+            let skip = header
+                .note_panic_at
+                .load(Ordering::Relaxed)
+                .wrapping_sub(read);
+            if skip <= write.wrapping_sub(read) {
+                read = read.wrapping_add(skip);
+            }
             if let Some(notes) = self.notes {
                 push_panic(events, notes);
             }
