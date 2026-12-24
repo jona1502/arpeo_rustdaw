@@ -57,6 +57,7 @@ fn entry(info: PluginInfo) -> PluginEntry {
         format: match info.format {
             PluginFormat::Clap => EntryFormat::Clap,
             PluginFormat::Lv2 => EntryFormat::Lv2,
+            PluginFormat::Vst3 => EntryFormat::Vst3,
         },
         id: info.id,
         name: info.name,

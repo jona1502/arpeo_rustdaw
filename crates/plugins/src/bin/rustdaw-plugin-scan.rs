@@ -1,7 +1,7 @@
 //! Scanner Prozess: lädt genau eine Plugin Datei, schreibt ihre Plugins in eine Datei und endet.
 //!
 //! Aufruf `rustdaw-plugin-scan [--timeout-ms <ms>] --out <ausgabe> <plugin>`, das Plugin ist eine
-//! `*.clap` Datei oder ein `*.lv2` Ordner. Die Ausgabe ist
+//! `*.clap` Datei oder ein `*.lv2` oder `*.vst3` Ordner. Die Ausgabe ist
 //! das Format aus `rustdaw_plugins::record` (Kopfzeile, Plugin Blöcke, `done`). Sie geht nie über
 //! stdout, weil ein Plugin dort selbst schreiben darf.
 //!
@@ -20,10 +20,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rustdaw_plugins::PluginFormat;
 use rustdaw_plugins::clap_scan::scan_clap_file;
-use rustdaw_plugins::lv2::scan_bundle;
 use rustdaw_plugins::record::encode_scan;
+use rustdaw_plugins::{PluginFormat, lv2, vst3};
 
 struct Args {
     timeout: Option<Duration>,
@@ -82,7 +81,9 @@ fn run() -> ExitCode {
         // SAFETY: Dieses Programm ist der eigene Scanner Prozess, den `scan_clap_file` verlangt:
         // es lädt genau eine Datei, schreibt das Ergebnis und endet.
         PluginFormat::Clap => unsafe { scan_clap_file(&args.plugin) },
-        PluginFormat::Lv2 => scan_bundle(&args.plugin),
+        PluginFormat::Lv2 => lv2::scan_bundle(&args.plugin),
+        // SAFETY: Wie bei CLAP.
+        PluginFormat::Vst3 => unsafe { vst3::scan_bundle(&args.plugin) },
     };
     match scanned {
         Ok(plugins) => {

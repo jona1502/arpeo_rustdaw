@@ -36,7 +36,7 @@ Das Paket bringt `arpeo`, den Plugin Scanner, den Plugin Host und einen Eintrag 
 
 ## Plugins
 
-Arpeo lädt Plugins in den Formaten CLAP und LV2, Effekte und Instrumente. Gesucht wird für CLAP in `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap` und `/usr/local/lib/clap`, für LV2 in `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2` und `/usr/local/lib/lv2`. Weitere Ordner stehen in den Einstellungen unter "Plugins". Die Suche läuft bei jedem Start im Hintergrund. Gefundene Plugins stehen in jedem Menü eines Insert Platzes und links im Browser, Instrumente nur auf MIDI Spuren. VST3 lädt Arpeo noch nicht.
+Arpeo lädt Plugins in den Formaten CLAP, LV2 und VST3, Effekte und Instrumente. Gesucht wird für CLAP in `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap` und `/usr/local/lib/clap`, für LV2 in `$LV2_PATH`, `~/.lv2`, `/usr/lib/lv2` und `/usr/local/lib/lv2`, für VST3 in `$VST3_PATH`, `~/.vst3`, `/usr/lib/vst3` und `/usr/local/lib/vst3`. Weitere Ordner stehen in den Einstellungen unter "Plugins". Die Suche läuft bei jedem Start im Hintergrund. Gefundene Plugins stehen in jedem Menü eines Insert Platzes und links im Browser, Instrumente nur auf MIDI Spuren.
 
 ## Dokumentation
 

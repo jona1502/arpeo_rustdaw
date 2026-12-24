@@ -1,7 +1,7 @@
 //! Hosting fuer CLAP, VST3 und LV2 und der Plugin Prozess.
 //!
 //! Stufe 1 aus ADR 0023: Suche nach Plugin Dateien ([`discover`]), Scan in einem eigenen Prozess
-//! mit Frist ([`scanner`], Kind Seite in [`clap_scan`], [`lv2`] und `rustdaw-plugin-scan`), Cache und
+//! mit Frist ([`scanner`], Kind Seite in [`clap_scan`], [`lv2`], [`vst3`] und `rustdaw-plugin-scan`), Cache und
 //! Sperrliste ([`cache`]) und eine Suche über alles ([`catalog`]). Nichts davon läuft im Audio
 //! Thread.
 //!
@@ -26,6 +26,8 @@ pub mod private_fs;
 pub mod record;
 pub mod scanner;
 pub mod shm;
+pub mod vst3;
+mod vst3_com;
 pub mod x11;
 mod x11_errors;
 

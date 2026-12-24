@@ -16,6 +16,8 @@ pub enum EntryFormat {
     Clap,
     /// LV2.
     Lv2,
+    /// VST3.
+    Vst3,
 }
 
 impl EntryFormat {
@@ -24,6 +26,7 @@ impl EntryFormat {
         match self {
             Self::Clap => "CLAP",
             Self::Lv2 => "LV2",
+            Self::Vst3 => "VST3",
         }
     }
 }

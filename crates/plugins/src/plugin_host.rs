@@ -25,6 +25,7 @@
 
 mod clap;
 pub(crate) mod lv2;
+mod vst3;
 
 use std::io::{BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
@@ -201,6 +202,7 @@ pub unsafe fn run(args: HostArgs) -> ExitCode {
         match PluginFormat::of(&args.plugin) {
             PluginFormat::Clap => clap::start(&args, max_frames),
             PluginFormat::Lv2 => lv2::start(&args, max_frames),
+            PluginFormat::Vst3 => vst3::start(&args, max_frames),
         }
     };
     let mut plugin: Box<dyn Instance> = match started {

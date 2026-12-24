@@ -9,6 +9,8 @@ pub enum PluginFormat {
     Clap,
     /// LV2, ein Ordner `*.lv2`.
     Lv2,
+    /// VST3, ein Ordner `*.vst3`.
+    Vst3,
 }
 
 impl PluginFormat {
@@ -16,6 +18,7 @@ impl PluginFormat {
     pub fn of(path: &Path) -> Self {
         match path.extension().and_then(|e| e.to_str()) {
             Some("lv2") => Self::Lv2,
+            Some("vst3") => Self::Vst3,
             _ => Self::Clap,
         }
     }
@@ -25,6 +28,7 @@ impl PluginFormat {
         match self {
             Self::Clap => "clap",
             Self::Lv2 => "lv2",
+            Self::Vst3 => "vst3",
         }
     }
 
@@ -33,6 +37,7 @@ impl PluginFormat {
         match text {
             "clap" => Some(Self::Clap),
             "lv2" => Some(Self::Lv2),
+            "vst3" => Some(Self::Vst3),
             _ => None,
         }
     }
@@ -164,7 +169,7 @@ mod tests {
 
     #[test]
     fn format_round_trips() {
-        for format in [PluginFormat::Clap, PluginFormat::Lv2] {
+        for format in [PluginFormat::Clap, PluginFormat::Lv2, PluginFormat::Vst3] {
             assert_eq!(PluginFormat::parse(format.as_str()), Some(format));
             let path = format!("/p/x.{}", format.as_str());
             assert_eq!(PluginFormat::of(Path::new(&path)), format);
