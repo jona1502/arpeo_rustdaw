@@ -1,25 +1,27 @@
 //! Atemgeraeusche zwischen den Worten einer Stimme senken.
 //!
-//! Das Signal laeuft 30 ms verzoegert durch, die Erkennung hoert den unverzoegerten Eingang und
-//! weiss deshalb rechtzeitig, was kommt. Alle 5 ms prueft sie drei Merkmale:
+//! Das Signal laeuft 150 ms verzoegert durch, die Erkennung hoert den unverzoegerten Eingang und
+//! weiss deshalb rechtzeitig, was kommt. Alle 5 ms prueft sie:
 //!
-//! * Pegel: Atem liegt deutlich unter der Stimme, aber ueber dem Grundrauschen. Bezug ist der
-//!   Pegel der letzten stimmhaften Stellen, am Anfang ein ueblicher Wert.
+//! * Pegel: Atem liegt deutlich unter der Stimme. Bezug ist der Pegel der letzten stimmhaften
+//!   Stellen. Bevor eine Stimme zu hoeren war, geschieht nichts.
+//! * Einsatz: Seit dem letzten Vokal war es schon einmal deutlich leiser. Gleichmaessiges
+//!   Rauschen eines Raums und ausklingender Hall erfuellen das nicht.
 //! * Rauschanteil: Die normierte Autokorrelation im Bereich der Stimmlagen (80 bis 400 Hz) ist
 //!   bei Vokalen nahe 1 und bei Atem klein.
-//! * Spektrum: Atem hat seine Leistung unter etwa 4 kHz. Zischlaute wie s, sch und f liegen
-//!   darueber oder reichen gleichmaessig bis ganz nach oben.
+//! * Spektrum: Atem hat seine Leistung unter etwa 4 kHz. Zischlaute wie s und f liegen darueber
+//!   oder reichen gleichmaessig bis ganz nach oben.
 //!
-//! Erst wenn alle drei 35 ms lang zutreffen, gilt die Stelle als Atem und wird im Tempo des Reglers
-//! Fade gesenkt. Kurze Hauchlaute (h) bleiben so unberuehrt. Trifft eines nicht mehr zu, oeffnet
-//! der Effekt in hoechstens 15 ms und ist damit offen, bevor der Laut am Ausgang ankommt.
+//! Erst was all das 160 ms lang erfuellt, gilt als Atem. Laute wie h, ch und sch sind kuerzer und
+//! bleiben deshalb ganz. Dank der Vorausschau beginnt der Fade trotzdem fast am Anfang des Atems,
+//! und er ist wieder offen, bevor der naechste Laut am Ausgang ankommt. Was laenger als 1,2 s
+//! anhaelt, ist kein Atem, sondern der Raum, und wird wieder geoeffnet.
 //!
 //! Empfindl. weitet den Bereich des Pegels und die Grenze des Rauschanteils, Schutz verschiebt die
 //! Grenze zu den Zischlauten. Nur Atem gibt aus, was sonst wegfaellt, zum Einstellen.
 //!
-//! Grenzen: gedacht fuer eine einzelne, trockene Stimme. Gefluesterte Worte und lange gehauchte
-//! Laute sind von Atem nicht zu unterscheiden. Atem, in den die Stimme gleitet, wird nur bis zum
-//! ersten stimmhaften Anteil gesenkt.
+//! Grenzen: gedacht fuer eine einzelne, trockene Stimme. Atem vor dem ersten Ton und kurzes
+//! Schnappen unter 160 ms bleiben stehen, ebenso Atem, der ohne jede Luecke am Vokal klebt. Gefluesterte Worte sind von Atem nicht zu unterscheiden.
 
 use super::amp::clean_input;
 use super::util::{Knobs, Steps, aim, db_gain, smoothstep, valid_rate};
@@ -45,12 +47,23 @@ pub const PARAMS: [Param; 5] = [
     Param::toggle("Nur Atem", false),
 ];
 
-/// Vorausschau und damit Latenz in Sekunden.
-const LOOK_SECS: f32 = 0.030;
 /// Abstand zweier Pruefungen in Sekunden.
 const HOP_SECS: f32 = 0.005;
-/// So viele Pruefungen in Folge muessen Atem ergeben.
-const CONFIRM: u32 = 7;
+/// Vorausschau in Pruefungen und damit Latenz, 150 ms.
+const LOOK: usize = 30;
+/// So viele Pruefungen muss ein Atem dauern, 160 ms, und so viele hoechstens, 1,2 s.
+const CONFIRM: u32 = 32;
+const LONGEST: u32 = 240;
+/// So viele Pruefungen in Folge duerfen in einem Atem danebenliegen.
+const SLIPS: u32 = 2;
+/// So viele Pruefungen vor dem naechsten Laut beginnt das Oeffnen.
+const LEAD: usize = 6;
+/// So viel muss ein Atem ueber der leisesten Stelle seit dem letzten Vokal liegen, in dB.
+const RISE_DB: f32 = 9.0;
+/// So viel muss er ueber einem erkannten Raumrauschen liegen, und so schnell sinkt dessen
+/// gemerkter Pegel je Pruefung.
+const OVER_ROOM_DB: f32 = 6.0;
+const ROOM_FALL_DB: f32 = 0.005;
 /// Laengste Dauer des Oeffnens in Sekunden.
 const OPEN_SECS: f32 = 0.015;
 /// Bandgrenzen fuer den Vergleich im Spektrum in Hz.
@@ -61,13 +74,13 @@ const SLOW_RATE: f32 = 8_000.0;
 const SLOW_CUTOFF: f32 = 2_500.0;
 const WINDOW_SECS: f32 = 0.020;
 const PITCH_HZ: (f32, f32) = (80.0, 400.0);
-/// Bezugspegel, bis die erste Stimme kommt, als Effektivwert in dB.
-const START_DB: f32 = -20.0;
 /// Ab dieser Korrelation zaehlt eine Stelle als Stimme und stellt den Bezug.
 const VOICED: f32 = 0.75;
 const LEARN_SECS: f32 = 0.150;
+/// So viele stimmhafte Pruefungen in Folge braucht es fuer die erste Stimme.
+const FIRST_VOICE: u32 = 8;
 /// Leiser ist kein Atem, sondern Grundrauschen oder Stille.
-const SILENCE_DB: f32 = -75.0;
+const SILENCE_DB: f32 = -95.0;
 
 fn power_db(power: f32) -> f32 {
     10.0 * power.max(1e-12).log10()
@@ -215,10 +228,19 @@ pub struct Breath {
     until_keep: u32,
     hop: u32,
     count: u32,
-    /// Pegel der Stimme in dB.
-    voice_db: f32,
+    /// Pegel der Stimme in dB, sobald eine zu hoeren war.
+    voice_db: Option<f32>,
+    voiced_run: u32,
+    /// Pegel der letzten Pruefungen und der leiseste seit dem letzten Vokal.
+    recent_db: [f32; 4],
+    dip_db: f32,
+    /// Pegel eines erkannten Raumrauschens.
+    room_db: f32,
+    /// Laenge der Stelle, die Atem sein kann, und Fehlgriffe zuletzt.
     streak: u32,
-    /// Atem erkannt.
+    slips: u32,
+    /// Atem je Pruefung, die aelteste zuerst. Sie kommt gerade am Ausgang an.
+    marks: [bool; LOOK],
     breathing: bool,
     /// Weg des Fades, 0 offen und 1 gesenkt.
     fade: f32,
@@ -236,7 +258,8 @@ impl Breath {
         let slow = sr / keep_every as f32;
         let window = (WINDOW_SECS * slow) as usize;
         let recent = window + (slow / PITCH_HZ.0).ceil() as usize;
-        let look = ramp_len(LOOK_SECS, sr) as usize;
+        let hop = ramp_len(HOP_SECS, sr);
+        let look = hop as usize * LOOK;
         Self {
             sr,
             steps,
@@ -248,10 +271,16 @@ impl Breath {
             min_lag: (slow / PITCH_HZ.1) as usize,
             keep_every,
             until_keep: 0,
-            hop: ramp_len(HOP_SECS, sr),
+            hop,
             count: 0,
-            voice_db: START_DB,
+            voice_db: None,
+            voiced_run: 0,
+            recent_db: [SILENCE_DB; 4],
+            dip_db: 0.0,
+            room_db: SILENCE_DB,
             streak: 0,
+            slips: 0,
+            marks: [false; LOOK],
             breathing: false,
             fade: 0.0,
             gain: steps.ramp(1.0),
@@ -259,7 +288,7 @@ impl Breath {
         }
     }
 
-    /// Prueft die letzten 5 ms.
+    /// Prueft die letzten 5 ms und stellt ein, was gerade am Ausgang ankommt.
     fn detect(&mut self) {
         let count = std::mem::take(&mut self.count).max(1) as f32;
         let mut power = [0.0; 3];
@@ -268,6 +297,7 @@ impl Breath {
                 *p += 0.5 * sum / count;
             }
         }
+        // Verglichen werden die Mitten, dort stoeren Brummen und Rumpeln nicht.
         let [level, mid, high] = power.map(power_db);
         // Der Kanal mit mehr Energie, sonst koennte sich Gegenphasiges ausloeschen.
         let mut voiced = 0.0f32;
@@ -277,22 +307,73 @@ impl Breath {
                 voiced = voiced.max(periodicity(&self.scratch, self.window, self.min_lag));
             }
         }
-        if voiced > VOICED && level > self.voice_db - 25.0 {
-            let k = coef(LEARN_SECS, 1.0 / HOP_SECS);
-            self.voice_db += k * (level - self.voice_db);
-        }
-        let open = self.knobs.get(SENSITIVITY);
-        let below = level - self.voice_db;
-        let quiet_enough = below < -16.0 + 12.0 * open;
-        let loud_enough = below > -25.0 - 30.0 * open && level > SILENCE_DB;
-        let noisy = voiced < 0.45 + 0.3 * open;
-        let dull = high - mid < 4.0 - 10.0 * self.knobs.get(PROTECT);
-        self.streak = if quiet_enough && loud_enough && noisy && dull {
-            self.streak.saturating_add(1)
+        self.learn(mid, voiced);
+        let good = self.sounds_like_breath(mid, high, voiced);
+        self.mark(good, mid);
+        self.breathing = self.marks.iter().take(LEAD).all(|m| *m);
+    }
+
+    /// Fuehrt den Bezug und die leiseste Stelle nach.
+    fn learn(&mut self, mid: f32, voiced: f32) {
+        self.recent_db.rotate_left(1);
+        self.recent_db[3] = mid;
+        self.room_db = (self.room_db - ROOM_FALL_DB).max(SILENCE_DB);
+        let sings = voiced > VOICED && mid > SILENCE_DB;
+        self.voiced_run = if sings {
+            self.voiced_run.saturating_add(1)
         } else {
             0
         };
-        self.breathing = self.streak >= CONFIRM;
+        match &mut self.voice_db {
+            Some(voice) if sings && mid > *voice - 25.0 => {
+                *voice += coef(LEARN_SECS, 1.0 / HOP_SECS) * (mid - *voice);
+            }
+            None if self.voiced_run >= FIRST_VOICE => self.voice_db = Some(mid),
+            _ => {}
+        }
+        let loud = self.voice_db.is_none_or(|voice| mid > voice - 12.0);
+        self.dip_db = if sings && loud {
+            mid
+        } else {
+            self.dip_db.min(mid)
+        };
+    }
+
+    fn sounds_like_breath(&self, mid: f32, high: f32, voiced: f32) -> bool {
+        let Some(voice) = self.voice_db else {
+            return false;
+        };
+        let open = self.knobs.get(SENSITIVITY);
+        let below = mid - voice;
+        let calm = self.recent_db.iter().sum::<f32>() / self.recent_db.len() as f32;
+        let quiet_enough = below < -16.0 + 12.0 * open;
+        let loud_enough = below > -25.0 - 30.0 * open && mid > SILENCE_DB;
+        let begins = calm > self.dip_db + RISE_DB && calm > self.room_db + OVER_ROOM_DB;
+        let noisy = voiced < 0.45 + 0.3 * open;
+        let dull = high - mid < 4.0 - 10.0 * self.knobs.get(PROTECT);
+        quiet_enough && loud_enough && begins && noisy && dull
+    }
+
+    /// Schiebt die Zeitleiste weiter und traegt eine bestaetigte Stelle auch rueckwirkend ein.
+    fn mark(&mut self, good: bool, mid: f32) {
+        self.marks.rotate_left(1);
+        self.marks[LOOK - 1] = false;
+        if !good {
+            self.slips += 1;
+            if self.slips > SLIPS || self.streak == 0 {
+                (self.streak, self.slips) = (0, 0);
+            }
+            return;
+        }
+        self.streak = self.streak.saturating_add(1 + self.slips);
+        self.slips = 0;
+        if self.streak > LONGEST {
+            self.room_db = self.room_db.max(mid);
+            self.streak = 0;
+        } else if self.streak >= CONFIRM {
+            let len = (self.streak as usize).min(LOOK);
+            self.marks[LOOK - len..].fill(true);
+        }
     }
 
     /// Ein Rechenschritt: Regler und Fade.
@@ -316,8 +397,11 @@ impl Effect for Breath {
     fn reset(&mut self) {
         self.ears.iter_mut().for_each(Ear::reset);
         self.lines.iter_mut().for_each(Line::reset);
-        (self.until_keep, self.count, self.streak) = (0, 0, 0);
-        self.voice_db = START_DB;
+        (self.until_keep, self.count, self.streak, self.slips) = (0, 0, 0, 0);
+        (self.voice_db, self.voiced_run) = (None, 0);
+        self.recent_db = [SILENCE_DB; 4];
+        (self.dip_db, self.room_db) = (0.0, SILENCE_DB);
+        self.marks = [false; LOOK];
         self.breathing = false;
         self.fade = 0.0;
         self.steps = Steps::new(self.sr);
@@ -378,7 +462,7 @@ impl RackEffect for Breath {
     }
 
     fn silent_gap_ms(&self) -> f32 {
-        1_000.0 * LOOK_SECS
+        1_000.0 * self.latency_samples() as f32 / self.sr
     }
 }
 
@@ -399,19 +483,26 @@ mod tests {
         fx
     }
 
+    /// Filter: Art, Hz, Guete.
+    type Shape = (FilterKind, f32, f32);
+
     /// Rauschen durch Filter, mit weichen Raendern und dem Effektivwert `db`.
-    fn hiss(sr: f32, secs: f32, db: f32, seed: u32, shape: &[(FilterKind, f32, f32)]) -> Vec<f32> {
+    fn hiss(sr: f32, secs: f32, db: f32, seed: u32, shape: &[Shape]) -> Vec<f32> {
         let n = (secs * sr) as usize;
         let mut x = noise(n, seed);
         for (kind, hz, q) in shape {
             Biquad::new(sr, *kind, *hz, *q, 0.0).process(&mut x);
         }
         let x = scaled(&x, db - to_db(rms(&x)));
-        let edge = 0.012 * sr;
-        let fade = |i: usize| smoothstep(i as f32 / edge);
+        edges(&x, 0.012 * sr)
+    }
+
+    /// Weiche Raender von `len` Samples.
+    fn edges(x: &[f32], len: f32) -> Vec<f32> {
+        let fade = |i: usize| smoothstep(i as f32 / len);
         x.iter()
             .enumerate()
-            .map(|(i, v)| v * fade(i) * fade(n - 1 - i))
+            .map(|(i, v)| v * fade(i) * fade(x.len() - 1 - i))
             .collect()
     }
 
@@ -433,9 +524,10 @@ mod tests {
         hiss(sr, secs, db, 31, &[(FilterKind::HighPass, 1_000.0, 0.7)])
     }
 
+    /// Ein Vokal, der wie jeder gesungene Ton kurz ein und ausschwingt.
     fn vowel(sr: f32, secs: f32, db: f32) -> Vec<f32> {
         let x = probe::voice(sr, secs, |t| 170.0 + 25.0 * t);
-        scaled(&x, db - to_db(rms(&x)))
+        edges(&scaled(&x, db - to_db(rms(&x))), 0.008 * sr)
     }
 
     /// Spielt `parts` hintereinander und liefert je Teil die Aenderung des Pegels in dB.
@@ -544,8 +636,9 @@ mod tests {
     #[test]
     fn knobs_do_what_they_say() {
         let fall = |settings: &[(usize, f32)], db| {
-            let parts = [vowel(SR, 0.3, -18.0), inhale(SR, 0.4, db)];
-            changes(breath(settings), SR, &parts)[1]
+            let gap = vec![0.0; secs(0.05)];
+            let parts = [vowel(SR, 0.3, -18.0), gap, inhale(SR, 0.4, db)];
+            changes(breath(settings), SR, &parts)[2]
         };
         // Mehr Tiefe senkt weiter, 0 dB gar nicht.
         assert!(fall(&[(DEPTH, 30.0)], -42.0) < fall(&[(DEPTH, 6.0)], -42.0) - 4.0);
@@ -556,6 +649,7 @@ mod tests {
                 fall(&[(SENSITIVITY, 0.0)], db),
                 fall(&[(SENSITIVITY, 1.0)], db),
             );
+            println!("{db}: {low:.1} {high:.1}");
             assert!(low > -1.0 && high < -7.0, "{db}: {low} {high}");
         }
         // Ein langer Fade laesst mehr vom Anfang stehen.
@@ -591,7 +685,7 @@ mod tests {
     #[test]
     fn long_breathy_consonants_between_vowels_stay_untouched() {
         use FilterKind::{HighPass, LowPass};
-        let sounds: [(&str, f32, [(FilterKind, f32, f32); 2]); 5] = [
+        let sounds: [(&str, f32, [Shape; 2]); 5] = [
             (
                 "ach",
                 0.12,
