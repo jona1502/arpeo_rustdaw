@@ -43,9 +43,13 @@ pub fn check(build: impl Fn(f32) -> Box<dyn RackEffect>) {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{sr} {extreme}");
             // Nach dem Loeschen klingt der Effekt wie ein neuer mit denselben Reglern.
             fx.reset();
-            let mut quiet = ([0.0; 512], [0.0; 512]);
-            fx.process(&mut quiet.0, &mut quiet.1);
-            let loud = quiet.0.iter().chain(&quiet.1).any(|v| v.abs() > 1e-3);
+            // Laenger als die Latenz, sonst bliebe ein alter Puffer unbemerkt.
+            let mut loud = false;
+            for _ in 0..(fx.latency_samples() + 4_800).div_ceil(512) {
+                let mut quiet = ([0.0; 512], [0.0; 512]);
+                fx.process(&mut quiet.0, &mut quiet.1);
+                loud |= quiet.0.iter().chain(&quiet.1).any(|v| v.abs() > 1e-3);
+            }
             assert!(!loud, "{sr} {extreme}: Rest nach reset");
         }
     }
