@@ -116,7 +116,7 @@ fn read_pair([tone, key]: &[AtomicU64; 2]) -> Option<(u64, u64)> {
     // Unveraenderte Tonart heisst: der Ton ist von derselben Meldung oder genau eine weiter, und
     // das zeigt seine Nummer.
     let same = key.load(Ordering::Relaxed) == first;
-    (same || tone_number(voice) == key_number(first)).then_some((voice, first))
+    (same && tone_number(voice) == key_number(first)).then_some((voice, first))
 }
 
 /// Schreibseite einer Insert Kette, gehoert dem Audio Thread.
@@ -147,9 +147,6 @@ impl ReductionWriter {
         let Some([tone, key]) = self.bank.pitch.get(self.base + slot) else {
             return; // wie in `report`
         };
-        if reading.tone.is_none() {
-            return;
-        }
         let stamp = self.bank.block.load(Ordering::Relaxed).wrapping_add(1);
         let number = tone_number(tone.load(Ordering::Relaxed)).wrapping_add(1);
         tone.store(pack_tone(number, reading.tone), Ordering::Release);

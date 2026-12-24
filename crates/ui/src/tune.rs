@@ -357,7 +357,7 @@ impl Live {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let before = (self.voice, self.detected);
         // Ohne Messwert ruht der Effekt nur, dann bleibt die Tonart. Meldet er keine, ist sie weg.
-        if let Some(frame) = frame.as_ref().filter(|f| f.tone.is_some()) {
+        if let Some(frame) = &frame {
             self.detected = frame.key.map(|(tonic, mode)| Detected {
                 tonic: tonic % 12,
                 mode,
