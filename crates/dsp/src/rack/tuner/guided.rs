@@ -316,6 +316,22 @@ fn a_wide_leap_goes_the_way_the_melody_goes() {
     }
 }
 
+/// Fuer das Fenster: Ton, Zielnote und nur die Note der Melodie als erlaubt.
+#[test]
+fn the_display_shows_the_note_of_the_melody() {
+    let x = voice(SR, 0.6, |_| note_hz(52.6));
+    for (melody, notes, target) in [(true, 1 << 7, 55.0), (false, 0b1010_1011_0101, 53.0)] {
+        let mut fx = build(true, false, melody);
+        assert_eq!(fx.pitch_reading().unwrap().tone, None);
+        play(&mut fx, &x, &steps(&[(0, x.len(), 55)]));
+        let r = fx.pitch_reading().unwrap();
+        let tone = r.tone.unwrap();
+        assert_eq!((r.notes, tone.target), (notes, target));
+        assert!((tone.pitch - 52.6).abs() < 0.05, "{tone:?}");
+        assert!((tone.pitch + tone.cents / 100.0 - target).abs() < 0.05);
+    }
+}
+
 #[test]
 fn of_several_notes_the_one_nearest_to_the_voice_counts() {
     let chord = [NoteStep {
