@@ -587,6 +587,23 @@ impl PlanMixer {
                         push_param(chain, last, (slot, param, kind), value);
                     }
                 }
+                // Der Live Wert eines Plugins gehoert dem Plugin, die Engine kennt ihn nicht. Nach
+                // dem Override gilt deshalb sofort die Lane.
+                PlanTarget::External { track, slot, param } => {
+                    let chain = plan
+                        .tracks
+                        .get(track)
+                        .and_then(|t| t.inserts)
+                        .and_then(|c| self.chains.get_mut(c));
+                    if let Some(chain) = chain {
+                        push_external(chain, last, (slot, param), v1);
+                    }
+                }
+                PlanTarget::MasterExternal { slot, param } => {
+                    if let Some(chain) = master.as_deref_mut() {
+                        push_external(chain, last, (slot, param), v1);
+                    }
+                }
             }
         }
         self.advance_overrides(chunk);
@@ -1621,6 +1638,14 @@ fn push_param(
         return;
     }
     if chain.set_param(usize::from(slot), param, value) {
+        *last = value;
+    }
+}
+
+/// Schickt `value` an den Parameter der fremden Instanz im Platz, wenn er nicht schon gesendet
+/// ist. Nimmt sie ihn nicht an, kommt er mit dem naechsten Stueck wieder.
+fn push_external(chain: &mut InsertChain, last: &mut f32, (slot, param): (u8, u32), value: f32) {
+    if *last != value && chain.set_external_param(usize::from(slot), param, value) {
         *last = value;
     }
 }
