@@ -687,4 +687,40 @@ mod tests {
         let out = run(DEFAULT, &x);
         assert!(out[1_500..] == x[1_500..]);
     }
+
+    #[test]
+    fn long_clicks_vanish_at_every_sample_rate() {
+        let shape = noise(20_000, 8);
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let tone = |f: f32, i: usize| (std::f32::consts::TAU * f * i as f32 / sr).sin();
+            let clean: Vec<f32> = (0..(sr * 0.8) as usize)
+                .map(|i| 0.2 * tone(220.0, i) + 0.1 * tone(1_330.0, i) + 0.03 * tone(5_000.0, i))
+                .collect();
+            for ms in [0.3, 4.0] {
+                let mut x = clean.clone();
+                let length = (ms * 0.001 * sr) as usize;
+                let at: Vec<usize> = (0..10)
+                    .map(|n| (sr * (0.05 + 0.07 * n as f32)) as usize + n * n * 13)
+                    .collect();
+                for (n, at) in at.iter().enumerate() {
+                    for i in 0..length {
+                        x[at + i] += 0.6 * shape[n * 800 + i];
+                    }
+                }
+                let mut fx = Declick::new(sr);
+                fx.set_param(1, 5.0);
+                let latency = fx.latency_samples();
+                x.resize(clean.len() + latency, 0.0);
+                let mut r = vec![0.0; x.len()];
+                fx.process(&mut x, &mut r);
+                let left = at
+                    .iter()
+                    .filter(|at| {
+                        (0..length).any(|i| (x[latency + *at + i] - clean[*at + i]).abs() > 0.1)
+                    })
+                    .count();
+                assert!(left <= 1, "{sr} Hz, {ms} ms: {left} von 10 bleiben");
+            }
+        }
+    }
 }
