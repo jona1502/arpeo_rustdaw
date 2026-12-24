@@ -9,6 +9,10 @@
 //! gleichmaessig und braucht nur eine halbe Periode Vorlauf. Die Latenz von 20 ms gleicht zugleich
 //! die Verspaetung der Erkennung aus.
 //!
+//! Eine Stimme, die hoechstens 3 Cent neben der Note liegt, bleibt so. Der Effekt rueckt dann in
+//! etwa einer halben Sekunde zeitgleich auf das Original, damit "Mix" keinen Kammfilter ergibt.
+//! Solange korrigiert wird, schweben beide Signale beim Mischen gegeneinander.
+//!
 //! Stimmlose Laute und Stille laufen unveraendert durch, nur um die Latenz verzoegert. Der Wechsel
 //! passiert in der Flanke eines Stuecks und ist dort phasengleich.
 //!
@@ -57,6 +61,12 @@ const STICKY: f32 = 0.2;
 const SETTLE_SECS: f32 = 0.06;
 /// Zeit, ueber die "Natuerlich" die mittlere Tonhoehe bildet.
 const DRIFT_SECS: f32 = 0.15;
+/// Bis zur ersten Zahl (Cent) gilt eine Stimme als richtig, ab der zweiten wird voll korrigiert.
+const IN_TUNE: (f32, f32) = (3.0, 6.0);
+/// So lange muss die Korrektur klein bleiben, damit Vibrato nicht als richtig gilt.
+const CALM_SECS: f32 = 0.08;
+/// Groesste Aenderung der Periode, mit der ein Versatz zum Original abgebaut wird (10 Cent).
+const CATCH_UP: f64 = 0.006;
 const GRAINS: usize = 8;
 
 /// Tonhoehe in Halbtoenen (MIDI) aus der Frequenz und zurueck.
@@ -118,6 +128,8 @@ pub struct Tuner {
     age: f32,
     drift: f32,
     shift: f32,
+    /// Groesste Korrektur der letzten Zeit in Halbtoenen.
+    effort: f32,
     /// Ziel in Hz, solange ein Ton erkannt ist.
     target: Option<f32>,
 }
@@ -163,6 +175,7 @@ impl Tuner {
             age: 0.0,
             drift: 0.0,
             shift: 0.0,
+            effort: 0.0,
             target: None,
         };
         t.set_sample_rate(sr);
@@ -197,7 +210,8 @@ impl Tuner {
         let hop = self.tracker.hop_secs();
         let fine = self.fine.next(coef(0.02, 1.0 / hop)) / 100.0;
         let Some(period) = self.tracker.period() else {
-            (self.note, self.target, self.shift) = (None, None, 0.0);
+            (self.note, self.target) = (None, None);
+            (self.shift, self.effort) = (0.0, 0.0);
             return;
         };
         let pitch = to_semis(self.sr / period);
@@ -222,6 +236,8 @@ impl Tuner {
             coef(glide, 1.0 / hop)
         };
         self.shift += (wanted - self.shift) * k;
+        let calm = self.effort * (1.0 - coef(CALM_SECS, 1.0 / hop));
+        self.effort = calm.max(self.shift.abs());
         self.target = Some(to_hz(pitch + self.shift));
     }
 
@@ -267,8 +283,21 @@ impl Tuner {
         }
     }
 
+    /// Abstand zum naechsten Stueck. Ist die Stimme schon richtig, folgt er ihrer eigenen Periode
+    /// und zieht den Versatz zum Original langsam auf 0. Sonst loeschen sich beide beim Mischen
+    /// teilweise aus.
+    fn spacing(&self, back: f64, period: f64, wanted: f64) -> f64 {
+        let (still, full) = IN_TUNE;
+        let ease = ((full - 100.0 * self.effort) / (full - still)).clamp(0.0, 1.0);
+        let ahead = back - self.latency as f64;
+        let ahead = ahead - (ahead / period).round() * period;
+        let most = CATCH_UP * period;
+        let follow = period - (0.1 * ahead).clamp(-most, most);
+        wanted + (follow - wanted) * f64::from(ease)
+    }
+
     fn launch(&mut self, mark: f64, centre: f64, period: f64, target: f32) {
-        let spacing = f64::from(self.sr / target);
+        let spacing = self.spacing(centre - mark, period, f64::from(self.sr / target));
         self.next = centre + spacing;
         self.width = period;
         let now = self.now as f64;
@@ -333,7 +362,8 @@ impl Effect for Tuner {
         }
         self.now = 0;
         self.dry = Dry::On;
-        (self.note, self.target, self.shift) = (None, None, 0.0);
+        (self.note, self.target) = (None, None);
+        (self.shift, self.effort) = (0.0, 0.0);
         self.mix.snap();
         self.fine.snap();
         self.primed = false;
@@ -1289,7 +1319,7 @@ mod tests {
         ] {
             let x = voice(SR, 1.0, |_| note_hz(note + off));
             let mut fx = Tuner::new(SR);
-            for (i, v) in [(2, 0.0), (5, 0.0), (6, 0.5)] {
+            for (i, v) in [(2, 0.0), (5, if note < 45.0 { 0.0 } else { 1.0 }), (6, 0.5)] {
                 fx.set_param(i, v);
             }
             let (l, _) = run(&mut fx, &x);
