@@ -14,8 +14,16 @@ fn tune() -> FxKind {
     FxKind::from_name("Tune").unwrap()
 }
 
-/// Eine Shell mit Tune im ersten Platz der ersten Spur, das Fenster ist offen.
+/// Eine Shell mit Tune im ersten Platz der ersten Spur, das Fenster zeigt alle Regler.
 fn open(cx: &mut TestAppContext) -> (Entity<Shell>, RecordingLink, &mut VisualTestContext) {
+    let (shell, probe, cx) = open_simple(cx);
+    shell.update(cx, |shell, cx| shell.set_advanced_effects(true, cx));
+    cx.run_until_parked();
+    (shell, probe, cx)
+}
+
+/// Dieselbe Shell mit der einfachen Ansicht, wie beim ersten Start.
+fn open_simple(cx: &mut TestAppContext) -> (Entity<Shell>, RecordingLink, &mut VisualTestContext) {
     let probe = RecordingLink::new();
     let link = Box::new(probe.clone());
     let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(link, demo_rows(), cx));
@@ -93,6 +101,63 @@ fn the_window_fits_on_a_small_screen(cx: &mut TestAppContext) {
         let b = cx.debug_bounds(id).expect(id);
         assert!(b.right() < px(1280.0) && b.bottom() < px(800.0), "{b:?}");
     }
+}
+
+/// Klickt im Umschalter der Titelleiste auf "Einfach" oder "Erweitert".
+fn choose_view(cx: &mut VisualTestContext, advanced: bool) {
+    let b = cx.debug_bounds("effect-view").unwrap();
+    let part = b.size.width * if advanced { 0.75 } else { 0.25 };
+    let at = gpui::point(b.origin.x + part, b.center().y);
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_window_starts_simple_and_the_switch_changes_no_value(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open_simple(cx);
+    let all = |cx: &mut VisualTestContext| cx.debug_bounds("tune-note-0").is_some();
+    assert!(!all(cx) && cx.debug_bounds("tune-root").is_some());
+    let sent = probe.insert_params().len();
+    choose_view(cx, true);
+    assert!(all(cx) && cx.debug_bounds("tune-root").is_none());
+    let remembered = |shell: &Shell| shell.prefs.advanced_effects();
+    assert!(shell.read_with(cx, |s, _| remembered(s)));
+    choose_view(cx, false);
+    assert!(!all(cx));
+    assert!(!shell.read_with(cx, |s, _| remembered(s)));
+    assert_eq!(probe.insert_params().len(), sent);
+}
+
+#[gpui::test]
+fn a_hidden_knob_that_is_heard_marks_the_switch(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_simple(cx);
+    let marked = |cx: &mut VisualTestContext| cx.debug_bounds("effect-view-mark").is_some();
+    assert!(!marked(cx));
+    let mix = (0..tune().param_count())
+        .find(|&i| tune().param(i).unwrap().name == "Mix")
+        .unwrap();
+    shell.update(cx, |shell, cx| {
+        shell.set_inspector_param(KEY, tune(), mix, 0.25, cx);
+    });
+    cx.run_until_parked();
+    assert!(marked(cx));
+    choose_view(cx, true);
+    assert!(!marked(cx), "in Erweitert ist der Regler zu sehen");
+}
+
+#[gpui::test]
+fn the_simple_view_sets_the_key_by_hand(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open_simple(cx);
+    // Dritter Eintrag beider Listen: D und Moll.
+    for id in ["tune-root", "tune-scale"] {
+        click(cx, id);
+        let field = cx.debug_bounds(id).unwrap();
+        let row = field.bottom() + px(4.0 + 5.0 + 2.5 * 26.0);
+        let at = gpui::point(field.center().x, row);
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert_eq!(key_values(&shell, cx), wanted(2, KeyMode::Minor));
 }
 
 #[gpui::test]
