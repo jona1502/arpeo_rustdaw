@@ -1,4 +1,519 @@
 //! Raumhall in einer Aufnahme senken.
+//!
+//! Verfahren: STFT mit rund 21 ms Fenster, 75 % Ueberlappung und Wurzel Hann Fenstern. Hall klingt
+//! gleichmaessig aus, sein spaeter Teil laesst sich deshalb aus der Vergangenheit schaetzen: Je Bin
+//! laeuft die um 32 ms verzoegerte Leistung des Direktschalls durch eine Glaettung, die so schnell
+//! abfaellt, wie es die Hallzeit vorgibt. Das ist die Form des Halls, noch nicht seine Staerke.
+//!
+//! Die Staerke lernt der Effekt in gut 20 Baendern selbst: Endet ein Ton, bleibt vom Pegel nur der
+//! Hall. Eine Spur je Band klingt ab da frei mit der Hallzeit aus, und das Verhaeltnis der Leistung
+//! zu dieser Spur kurz nach dem Ende sagt, wie viel Hall da ist. Es gilt der kleinste Wert der
+//! letzten Sekunden. In einer trockenen Aufnahme geht er gegen 0 und der Effekt laesst das Signal
+//! in Ruhe. Bis der erste Ton ausgeklungen ist, geschieht nichts.
+//!
+//! Die Gewichtung je Bin haengt vom Anteil des Halls ab: Unter einem Ton wird kaum gesenkt, reine
+//! Fahnen bis zur Untergrenze. Sie ist ueber die Frequenz geglaettet und fuer beide Kanaele gleich,
+//! das Stereobild bleibt also stehen. Staerke stellt Menge und Untergrenze (bis -24 dB), 0 laesst
+//! das Signal bis auf Rundung unveraendert. Einsaetze oeffnet ein Band kurz, wenn seine Leistung
+//! ploetzlich steigt.
+//!
+//! Grenzen: Der Gewinn liegt vor allem in den Pausen. Gemessen mit kuenstlichem Hall (0,8 s, 6 dB
+//! unter der Stimme) fallen die Fahnen bei voller Staerke um rund 11 dB, ueber alles gerechnet
+//! steigt das Verhaeltnis von Direktschall zu Hall um rund 3 dB und die Stimme verliert 1 bis 2 dB.
+//! Eine zu lange Hallzeit schadet wenig, eine viel zu kurze laesst die Fahnen fast stehen und
+//! faerbt trotzdem. Fruehe Reflexionen bis etwa 30 ms bleiben. Dauertoene ohne Pausen geben nichts
+//! zu lernen.
+//!
+//! Die Fensterlaenge waechst mit der Abtastrate (1024 bis 72 kHz, 2048 bis 144 kHz, dann 4096),
+//! sie ist die Latenz. Alle Speicher entstehen beim Bau, ein Wechsel der Abtastrate baut neu.
+
+use super::amp::clean_input;
+use super::util::{Knobs, db_gain, smoothstep, valid_rate};
+use super::{Param, RackEffect, Unit};
+use crate::effect::{Effect, prefaulted_line};
+use crate::sanitize::{flush_denormal, sanitize};
+use realfft::num_complex::Complex32;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use std::f32::consts::PI;
+use std::sync::Arc;
+
+const AMOUNT: usize = 0;
+const DECAY: usize = 1;
+const ONSETS: usize = 2;
+const OUTPUT: usize = 3;
+
+/// Regler von [`Dereverb`], die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 4] = [
+    Param::percent("Stärke", 0.6),
+    // Zeit, in der der Hall um 60 dB faellt.
+    Param::log("Hallzeit", (150.0, 4_000.0), 800.0, Unit::Ms),
+    Param::percent("Einsätze", 0.5),
+    Param::linear("Ausgang", (-12.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Rahmen je Fenster.
+const OVERLAP: usize = 4;
+/// Abstand zwischen Direktschall und dem Beginn des spaeten Halls in Rahmen (je etwa 5 ms).
+const LATE_FRAMES: usize = 6;
+/// Breite der Baender: so viele Bins mindestens und dieser Anteil der Frequenz.
+const MIN_BINS: usize = 6;
+const BAND_RATIO: f32 = 0.18;
+/// Zeit der Glaettung der Leistung in Sekunden.
+const POWER_SECS: f32 = 0.012;
+/// Das kleinste Verhaeltnis gilt fuer so viele Teilfenster dieser Laenge.
+const WINDOWS: usize = 6;
+const WINDOW_SECS: f32 = 0.6;
+/// Ueber diesem Anteil der Hallform klingt der Ton noch, darunter klingt der Raum aus.
+const SOUNDING: f32 = 0.7;
+/// Rahmen nach dem Ende des Tons, in denen gelernt wird. Spaeter waere eine falsch eingestellte
+/// Hallzeit stark im Ergebnis.
+const LEARN: std::ops::Range<u32> = 5..25;
+/// So viele Rahmen braucht ein Teilfenster, bis es zaehlt.
+const MIN_FRAMES: u32 = 8;
+/// Das Minimum liegt unter dem Mittel, dieser Faktor gleicht es aus.
+const BIAS: f32 = 1.2;
+/// Mehr als dieser Anteil Hall an der ganzen Leistung wird nicht angenommen.
+const MAX_PART: f32 = 0.67;
+/// Zeit, in der die gelernte Staerke folgt.
+const SHARE_SECS: f32 = 0.05;
+/// Steilheit der Subtraktion und Untergrenze bei voller Staerke.
+const STEEP: f32 = 10.0;
+const MAX_CUT_DB: f32 = 24.0;
+/// Anstieg eines Bandes in dB, ab dem ein Einsatz zaehlt, und Weg bis voll.
+const ONSET_DB: (f32, f32) = (4.0, 8.0);
+/// Zeit, in der ein Einsatz nachwirkt.
+const ONSET_SECS: f32 = 0.030;
+/// Leistung je Bin, unter der nichts gelernt wird (rund -100 dB).
+const SILENCE: f32 = 1e-10;
+
+/// Ein Band aus mehreren Bins.
+struct Band {
+    from: usize,
+    to: usize,
+    /// Leistung des vorigen Rahmens.
+    last: f32,
+    /// Geglaettete Leistung der letzten Rahmen.
+    levels: [f32; LATE_FRAMES],
+    /// Hallform des ganzen Bandes aus der rohen Leistung, nur zum Lernen.
+    trace: f32,
+    /// Rahmen, seit denen sie frei ausklingt.
+    falling: u32,
+    /// Summen von Leistung und Hallform beim Ausklingen, je Teilfenster, und Zahl der Rahmen.
+    parts: [(f32, f32, u32); WINDOWS],
+    /// Anteil des Halls, mit dem gerechnet wird.
+    share: f32,
+    onset: f32,
+}
+
+/// Teilt die Bins in Baender, die mit der Frequenz breiter werden.
+fn bands(bins: usize) -> Vec<Band> {
+    let mut list = Vec::new();
+    let mut from = 0;
+    while from < bins {
+        let width = ((from as f32 * BAND_RATIO) as usize).max(MIN_BINS);
+        let mut to = (from + width).min(bins);
+        if bins - to < width / 2 {
+            to = bins;
+        }
+        list.push(Band {
+            from,
+            to,
+            last: 0.0,
+            levels: [0.0; LATE_FRAMES],
+            trace: 0.0,
+            falling: 0,
+            parts: [(0.0, 0.0, 0); WINDOWS],
+            share: 0.0,
+            onset: 0.0,
+        });
+        from = to;
+    }
+    list
+}
+
+/// Ein und Ausgang eines Kanals.
+struct Channel {
+    input: Vec<f32>,
+    output: Vec<f32>,
+    spectrum: Vec<Complex32>,
+}
+
+/// Senkt spaeten Hall, siehe Moduldoku.
+pub struct Dereverb {
+    sr: f32,
+    size: usize,
+    hop: usize,
+    knobs: Knobs<4>,
+    forward: Arc<dyn RealToComplex<f32>>,
+    inverse: Arc<dyn ComplexToReal<f32>>,
+    scratch: Vec<Complex32>,
+    window: Vec<f32>,
+    frame: Vec<f32>,
+    channels: [Channel; 2],
+    pos: usize,
+    until_frame: usize,
+    /// Rahmen seit dem Start, bis das erste Fenster voll ist.
+    warmup: usize,
+    /// Geglaettete Leistung, Hallform und Gewichtung je Bin.
+    power: Vec<f32>,
+    shape: Vec<f32>,
+    raw: Vec<f32>,
+    gain: Vec<f32>,
+    /// Leistung des Direktschalls der letzten Rahmen, Rahmen fuer Rahmen.
+    past: Vec<f32>,
+    past_at: usize,
+    bands: Vec<Band>,
+    /// Aktuelles Teilfenster und verbleibende Rahmen mit neuen Werten.
+    part: usize,
+    part_left: usize,
+    output: f32,
+    output_step: f32,
+}
+
+impl Dereverb {
+    /// Baut den Effekt, hier wird allokiert.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = valid_rate(sample_rate).unwrap_or(48_000.0);
+        let size = match sr {
+            sr if sr < 36_000.0 => 512,
+            sr if sr < 72_000.0 => 1_024,
+            sr if sr < 144_000.0 => 2_048,
+            _ => 4_096,
+        };
+        let hop = size / OVERLAP;
+        let bins = size / 2 + 1;
+        let mut planner = RealFftPlanner::<f32>::new();
+        let forward = planner.plan_fft_forward(size);
+        let inverse = planner.plan_fft_inverse(size);
+        let scratch = forward.get_scratch_len().max(inverse.get_scratch_len());
+        let channel = || Channel {
+            input: prefaulted_line(size),
+            output: prefaulted_line(size),
+            spectrum: vec![Complex32::default(); bins],
+        };
+        let rate = sr / hop as f32;
+        let mut fx = Self {
+            sr,
+            size,
+            hop,
+            knobs: Knobs::new(&PARAMS, rate),
+            forward,
+            inverse,
+            scratch: vec![Complex32::default(); scratch],
+            // Die Wurzel aus dem Hann Fenster ist eine halbe Sinusschwingung.
+            window: (0..size)
+                .map(|i| (PI * i as f32 / size as f32).sin())
+                .collect(),
+            frame: prefaulted_line(size),
+            channels: [channel(), channel()],
+            pos: 0,
+            until_frame: hop,
+            warmup: OVERLAP,
+            power: prefaulted_line(bins),
+            shape: prefaulted_line(bins),
+            raw: vec![1.0; bins],
+            gain: vec![1.0; bins],
+            past: prefaulted_line(bins * LATE_FRAMES),
+            past_at: 0,
+            bands: bands(bins),
+            part: 0,
+            part_left: 1,
+            output: 1.0,
+            output_step: 0.0,
+        };
+        fx.clear();
+        fx
+    }
+
+    /// Loescht den Zustand ohne die Regler.
+    fn clear(&mut self) {
+        for ch in &mut self.channels {
+            ch.input.fill(0.0);
+            ch.output.fill(0.0);
+        }
+        for v in [&mut self.power, &mut self.shape, &mut self.past] {
+            v.fill(0.0);
+        }
+        self.gain.fill(1.0);
+        for b in &mut self.bands {
+            (b.last, b.trace, b.share, b.onset) = (0.0, 0.0, 0.0, 0.0);
+            b.falling = 0;
+            b.levels = [0.0; LATE_FRAMES];
+            b.parts = [(0.0, 0.0, 0); WINDOWS];
+        }
+        (self.pos, self.past_at, self.part) = (0, 0, 0);
+        self.until_frame = self.hop;
+        self.warmup = OVERLAP;
+        self.part_left = self.part_len();
+    }
+
+    /// Rahmen je Sekunde.
+    fn rate(&self) -> f32 {
+        self.sr / self.hop as f32
+    }
+
+    fn part_len(&self) -> usize {
+        (WINDOW_SECS * self.rate()).max(1.0) as usize
+    }
+
+    /// Faktor je Rahmen fuer einen Abfall auf 1/e in `secs`.
+    fn keep(&self, secs: f32) -> f32 {
+        (-1.0 / (secs * self.rate())).exp()
+    }
+
+    /// Schaetzt den Hall und fuellt `gain`.
+    fn weigh(&mut self) {
+        let bins = self.power.len();
+        // In der Hallzeit faellt die Leistung auf ein Millionstel.
+        let fall = self.keep(self.knobs.get(DECAY) * 0.001 / 1e6f32.ln());
+        let smooth = self.keep(POWER_SECS);
+        let onset_keep = self.keep(ONSET_SECS);
+        let share_k = 1.0 - self.keep(SHARE_SECS);
+        let amount = self.knobs.get(AMOUNT);
+        let floor = db_gain(-MAX_CUT_DB * amount);
+        let guard = self.knobs.get(ONSETS);
+        // Der Normfaktor macht aus der Leistung eines Bins etwa die des Signals.
+        let silence = SILENCE * (self.size * self.size) as f32 * 0.25;
+
+        let ready = self.warmup == 0;
+        self.warmup = self.warmup.saturating_sub(1);
+        self.part_left = self.part_left.saturating_sub(1);
+        let next_part = self.part_left == 0;
+        if next_part {
+            self.part = (self.part + 1) % WINDOWS;
+            self.part_left = self.part_len();
+        }
+
+        let slot = self.past_at;
+        let start = slot * bins;
+        self.past_at = (self.past_at + 1) % LATE_FRAMES;
+        let Some(past) = self.past.get_mut(start..start + bins) else {
+            return;
+        };
+        let [left, right] = &self.channels;
+        for band in &mut self.bands {
+            let span = band.from..band.to;
+            let (Some(power), Some(shape), Some(past), Some(raw), Some(left), Some(right)) = (
+                self.power.get_mut(span.clone()),
+                self.shape.get_mut(span.clone()),
+                past.get_mut(span.clone()),
+                self.raw.get_mut(span.clone()),
+                left.spectrum.get(span.clone()),
+                right.spectrum.get(span.clone()),
+            ) else {
+                continue;
+            };
+            let (mut now, mut level) = (0.0, 0.0);
+            for (((p, s), old), (l, r)) in power
+                .iter_mut()
+                .zip(shape.iter_mut())
+                .zip(past.iter())
+                .zip(left.iter().zip(right))
+            {
+                let fresh = 0.5 * (l.norm_sqr() + r.norm_sqr());
+                *p = flush_denormal(fresh + smooth * (*p - fresh));
+                *s = flush_denormal(old + fall * (*s - old));
+                now += fresh;
+                level += *p;
+            }
+            let count = (band.to - band.from) as f32;
+
+            // Einsatz: das Band steigt gegen den vorigen Rahmen stark an.
+            let rise = 10.0 * ((now + 1e-9) / (band.last + 1e-9)).log10();
+            let onset = smoothstep((rise - ONSET_DB.0) / ONSET_DB.1);
+            band.onset = flush_denormal(onset.max(band.onset * onset_keep));
+            band.last = now;
+
+            // Staerke des Halls lernen. Die Spur steigt mit dem Klang und faellt danach frei.
+            let old = band
+                .levels
+                .get_mut(slot)
+                .map_or(0.0, |l| std::mem::replace(l, level));
+            if old > SOUNDING * band.trace {
+                band.trace = old + fall * (band.trace - old);
+                band.falling = 0;
+            } else {
+                band.trace = flush_denormal(band.trace * fall);
+                band.falling = band.falling.saturating_add(1);
+            }
+            if let Some(part) = band.parts.get_mut(self.part) {
+                if next_part {
+                    *part = (0.0, 0.0, 0);
+                }
+                // Der naechste Ton ist frueher hier als in der verzoegerten Spur.
+                let quiet = level < SOUNDING * band.trace;
+                if ready && quiet && LEARN.contains(&band.falling) && band.trace > silence * count {
+                    *part = (part.0 + level, part.1 + band.trace, part.2 + 1);
+                }
+            }
+            let least = band
+                .parts
+                .iter()
+                .filter(|part| part.2 >= MIN_FRAMES)
+                .fold(f32::MAX, |m, (level, trace, _)| m.min(level / trace));
+            // Nichts Neues zu hoeren: der letzte Stand gilt weiter.
+            if least < f32::MAX {
+                // Die Spur enthaelt Direktschall und Hall, gesucht ist das Verhaeltnis der beiden.
+                let part = (least * BIAS).min(MAX_PART);
+                let share = part / (1.0 - part);
+                band.share = flush_denormal(band.share + share_k * (share - band.share));
+            }
+
+            let open = guard * band.onset;
+            for (((p, s), old), g) in power.iter().zip(shape.iter()).zip(past).zip(raw) {
+                let late = band.share * s;
+                let clean = (p - late).max(0.0);
+                // Ersetzt den aeltesten Rahmen, gelesen wird er erst nach einer Runde.
+                *old = clean;
+                let cut = if *p > 1e-20 {
+                    // Dritte Potenz: Hall unter einem Ton verdeckt der Ton, er bleibt fast ganz.
+                    // Wo fast nur Hall ist, wird mehr als er abgezogen.
+                    let part = (late / p).min(1.0);
+                    (1.0 - amount * STEEP * part * part * part)
+                        .max(0.0)
+                        .sqrt()
+                        .max(floor)
+                } else {
+                    1.0
+                };
+                *g = cut + open * (1.0 - cut);
+            }
+        }
+
+        // Ueber drei Bins geglaettet, das nimmt einzelnen Bins das Zwitschern.
+        let mut before = self.raw.first().copied().unwrap_or(1.0);
+        for (i, g) in self.gain.iter_mut().enumerate() {
+            let here = self.raw.get(i).copied().unwrap_or(1.0);
+            let after = self.raw.get(i + 1).copied().unwrap_or(here);
+            let target = 0.25 * (before + after) + 0.5 * here;
+            // Auf in einem Rahmen, zu etwas traeger.
+            *g = if target > *g {
+                target
+            } else {
+                0.5 * (*g + target)
+            };
+            before = here;
+        }
+    }
+
+    /// Ein Rahmen: Analyse, Gewichtung, Synthese.
+    fn advance(&mut self) {
+        let (_, jump) = self.knobs.advance();
+        let target = db_gain(self.knobs.get(OUTPUT));
+        if jump {
+            self.output = target;
+        }
+        self.output_step = (target - self.output) / self.hop as f32;
+
+        let split = self.pos.min(self.size);
+        for ch in &mut self.channels {
+            let (new, old) = ch.input.split_at(split);
+            let ordered = old.iter().chain(new);
+            for ((f, x), w) in self.frame.iter_mut().zip(ordered).zip(&self.window) {
+                *f = x * w;
+            }
+            let done = self.forward.process_with_scratch(
+                &mut self.frame,
+                &mut ch.spectrum,
+                &mut self.scratch,
+            );
+            if done.is_err() {
+                ch.spectrum.fill(Complex32::default());
+            }
+        }
+        self.weigh();
+        // Fenster im Quadrat ergibt ueberlagert die halbe Zahl der Rahmen je Fenster.
+        let scale = 2.0 / (OVERLAP * self.size) as f32;
+        for ch in &mut self.channels {
+            for (x, g) in ch.spectrum.iter_mut().zip(&self.gain) {
+                *x *= *g;
+            }
+            // Gleichanteil und halbe Abtastrate sind reell, sonst lehnt die Ruecktransformation ab.
+            if let Some(x) = ch.spectrum.first_mut() {
+                x.im = 0.0;
+            }
+            if let Some(x) = ch.spectrum.last_mut() {
+                x.im = 0.0;
+            }
+            let done = self.inverse.process_with_scratch(
+                &mut ch.spectrum,
+                &mut self.frame,
+                &mut self.scratch,
+            );
+            if done.is_err() {
+                continue;
+            }
+            let (new, old) = ch.output.split_at_mut(split);
+            let ordered = old.iter_mut().chain(new);
+            for ((y, f), w) in ordered.zip(&self.frame).zip(&self.window) {
+                *y += f * w * scale;
+            }
+        }
+    }
+}
+
+impl Effect for Dereverb {
+    fn reset(&mut self) {
+        self.clear();
+        let mut knobs = Knobs::new(&PARAMS, self.rate());
+        knobs.restart(&self.knobs);
+        self.knobs = knobs;
+        (self.output, self.output_step) = (1.0, 0.0);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if let Some(sr) = valid_rate(sr) {
+            let mut next = Self::new(sr);
+            next.knobs.restart(&self.knobs);
+            *self = next;
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            self.output += self.output_step;
+            for (io, ch) in [l, r].into_iter().zip(&mut self.channels) {
+                let (Some(input), Some(output)) =
+                    (ch.input.get_mut(self.pos), ch.output.get_mut(self.pos))
+                else {
+                    continue;
+                };
+                *input = clean_input(*io);
+                *io = sanitize(std::mem::take(output) * self.output);
+            }
+            self.pos = if self.pos + 1 < self.size {
+                self.pos + 1
+            } else {
+                0
+            };
+            self.until_frame = self.until_frame.saturating_sub(1);
+            if self.until_frame == 0 {
+                self.until_frame = self.hop;
+                self.advance();
+            }
+        }
+    }
+}
+
+impl RackEffect for Dereverb {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        self.knobs.set(index, value);
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.size
+    }
+
+    fn silent_gap_ms(&self) -> f32 {
+        // Latenz und ein ganzes Fenster danach.
+        2_000.0 * self.size as f32 / self.sr
+    }
+}
 
 #[cfg(test)]
 mod tests {
