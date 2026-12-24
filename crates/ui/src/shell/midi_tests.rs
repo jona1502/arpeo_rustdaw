@@ -2,11 +2,12 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use gpui::{TestAppContext, VisualTestContext};
-use rustdaw_model::{ClipContent, Note};
+use rustdaw_model::{ClipContent, Note, TimeSig};
 
 use super::*;
 use crate::commands::{FILE_EXPORT_MIDI, FILE_IMPORT_MIDI, FILE_LOAD_DEMO};
 use crate::mock::{MockEngine, demo_rows};
+use crate::song::import::{AudioInfo, AudioProbe, ProbeError};
 use crate::song::midi_files::{MidiPart, MidiSong, MidiWritten};
 
 /// Jede Datei hat eine Note und 90 BPM, außer `kaputt.mid`. Merkt sich, was geschrieben wird.
@@ -30,6 +31,7 @@ impl MidiFiles for Fake {
                 notes: vec![note],
             }],
             tempos: vec![(Tick(0), 90.0)],
+            time_sigs: vec![(Tick(0), TimeSig::new(3, 4).unwrap())],
             ..MidiSong::default()
         })
     }
@@ -129,6 +131,51 @@ fn audio_and_midi_of_one_drop_share_the_message(cx: &mut TestAppContext) {
     let text = status(&shell, cx);
     assert!(text.contains("Bass") && text.contains("1 Datei"), "{text}");
     assert_eq!(tracks(&shell, cx), 1);
+}
+
+/// Jede Audio Datei ist zwei Sekunden lang.
+struct TwoSeconds;
+
+impl AudioProbe for TwoSeconds {
+    fn probe(&self, _: &Path) -> Result<AudioInfo, ProbeError> {
+        Ok(AudioInfo {
+            duration_seconds: 2.0,
+            peaks: vec![0.5],
+            detail: None,
+        })
+    }
+}
+
+#[gpui::test]
+fn audio_of_a_mixed_drop_follows_the_tempo_of_the_midi_file(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(cx);
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.set_audio_probe(Arc::new(TwoSeconds));
+            let paths = vec!["/x/a.wav".into(), "/x/b.mid".into()];
+            // Takt 2 im leeren 4/4 Projekt.
+            page.import_files(paths, DropTarget::new_track(Tick(3840)), cx);
+        });
+    });
+    cx.run_until_parked();
+    let text = status(&shell, cx);
+    assert!(text.contains("Tempo 90 BPM und 3/4 übernommen"), "{text}");
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(shell.state.transport.bpm, 90.0);
+        assert_eq!(shell.state.history().undo_len(), 2);
+        let page = shell.song_page.read(cx);
+        assert_eq!(page.start_tempo(), 90.0);
+        let project = page.project();
+        assert_eq!(project.tracks.len(), 2);
+        for clip in project.tracks.iter().flat_map(|t| &t.clips) {
+            // Takt 2 liegt im 3/4 der Datei bei 2880, zwei Sekunden sind bei 90 BPM drei Viertel.
+            assert_eq!((clip.start, clip.length), (Tick(2880), Tick(2880)));
+        }
+    });
+    run(&shell, cx, EDIT_UNDO);
+    run(&shell, cx, EDIT_UNDO);
+    assert_eq!(tracks(&shell, cx), 0);
+    shell.read_with(cx, |s, _| assert_eq!(s.state.transport.bpm, 120.0));
 }
 
 #[gpui::test]
