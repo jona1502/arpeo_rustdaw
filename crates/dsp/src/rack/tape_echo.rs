@@ -518,4 +518,26 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn moving_the_filters_does_not_burst() {
+        for freq in [50.0, 100.0, 440.0, 1_000.0] {
+            for (knob, from, to) in [
+                (2, 2_000.0, 20.0),
+                (2, 20.0, 2_000.0),
+                (3, 500.0, 18_000.0),
+                (3, 18_000.0, 500.0),
+            ] {
+                let mut fx = build(plain(20.0, 0.0));
+                fx.set_param(knob, from);
+                let input: Vec<f32> = sine(freq, 24_000).iter().map(|v| v * 0.3).collect();
+                let out = run_with_change(&mut fx, &input, 9_600, |fx| fx.set_param(knob, to));
+                let peak = out[9_600..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!(
+                    peak < 0.36,
+                    "{freq} Hz, Regler {knob} {from} auf {to}: {peak}"
+                );
+            }
+        }
+    }
 }
