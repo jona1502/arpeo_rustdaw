@@ -5,7 +5,8 @@
 //!
 //! **Zu frueh und zu spaet.** Beginnt ein Ton hoechstens [`EARLY`] vor der naechsten Note, meint er
 //! schon sie. Beginnt er hoechstens [`LATE`] nach dem Ende der letzten, meint er noch sie. Haelt
-//! jemand den Ton ueber die Note hinaus, bleibt er auf ihr. Erst ein neuer Ton ohne Note faellt
+//! jemand den Ton ueber die Note hinaus, bleibt er auf ihr, nach einer Pause der Melodie auch noch
+//! [`LATE`] in die naechste Note hinein. Erst ein neuer Ton ohne Note faellt
 //! auf die Tonart zurueck.
 //!
 //! **Oktave.** Beim ersten Ton die naechste zur Stimme. Danach bleibt sie, solange die Note
@@ -18,6 +19,8 @@ use crate::smooth::coef;
 /// Fenster in Sekunden vor einer Note und nach ihrem Ende. Messung in ADR 0075.
 pub const EARLY: f32 = 0.15;
 pub const LATE: f32 = 0.15;
+/// Ab dieser Pause in Sekunden trennt die Melodie zwei Noten, darunter sind sie gebunden.
+const REST: f32 = 0.05;
 /// Von der laufenden Note faellt hoechstens dieser Teil an die naechste, damit schnelle Laeufe
 /// nicht zusammenfallen.
 const EARLY_SHARE: f32 = 0.35;
@@ -63,7 +66,8 @@ impl Guide {
 
     /// Neue Tonhoehe in Halbtoenen, `hop` Sekunden nach der vorigen. Gesucht wird die Note zur
     /// Stelle `at` des Aufrufs, `rate` sind Samples je Sekunde. `onset` gilt fuer den ersten Wert
-    /// nach einer Pause, `late` sind die Sekunden, die er hinter dem Einsatz liegt, `exact` laesst die Oktave der Melodie stehen. `None` ohne Note.
+    /// nach einer Pause, `late` sind die Sekunden, die er hinter dem Einsatz liegt,
+    /// `exact` laesst die Oktave der Melodie stehen. `None` ohne Note.
     pub fn follow(
         &mut self,
         (cue, at, rate): (&Cue, i64, f32),
@@ -72,6 +76,7 @@ impl Guide {
         exact: bool,
         hop: f32,
     ) -> Option<i32> {
+        let was = self.written.filter(|_| !onset);
         self.listen(pitch, onset, hop);
         let frames = |secs: f32| (secs * rate) as i64;
         let now = cue.notes(at);
@@ -79,12 +84,19 @@ impl Guide {
         let coming = cue.next(at, frames(EARLY)).filter(|&(ahead, notes)| {
             // Es zaehlt der Abstand beim Einsatz des Tons, nicht der jetzige.
             let begun = ahead + frames(self.tone + late);
-            let share = EARLY_SHARE * (cue.lasted(at) + ahead) as f32;
-            let time = now == 0 || begun as f32 <= share;
-            time && begun <= frames(EARLY) && self.aims_at(notes)
+            let start = at + ahead - begun;
+            let share = EARLY_SHARE * (cue.lasted(start) + begun) as f32;
+            let time = cue.notes(start) == 0 || begun as f32 <= share;
+            // Wer schon auf ihr ist und noch weiter rutscht, faellt nicht zurueck.
+            let on = was.is_some_and(|n| notes >> n & 1 == 1);
+            time && begun <= frames(EARLY) && (on || self.aims_at(notes))
         });
         let notes = match coming {
             Some((_, notes)) => notes,
+            // Nach einer Pause meint erst ein neuer Ton die neue Note, der alte klingt noch aus.
+            None if current.is_some_and(|n| now >> n & 1 == 0) && opens(cue, at, rate) => {
+                return self.sounding(exact);
+            }
             None if now != 0 => now,
             // Der Ton haelt ueber die Note hinaus.
             None if current.is_some() => return self.sounding(exact),
@@ -98,6 +110,11 @@ impl Guide {
         }
         self.choose(notes, pitch, exact, hop);
         self.sounding(exact)
+    }
+
+    /// Alter des gesungenen Tons in Sekunden.
+    pub fn tone(&self) -> f32 {
+        self.tone
     }
 
     /// Verfolgt, wann ein neuer Ton beginnt.
@@ -166,6 +183,15 @@ impl Guide {
         self.octave = Some(if change { near(note) } else { octave });
         self.written = Some(note);
     }
+}
+
+/// Ob bei `at` eine Note nach einer Pause noch jung ist.
+fn opens(cue: &Cue, at: i64, rate: f32) -> bool {
+    let frames = |secs: f32| (secs * rate) as i64;
+    let lasted = cue.lasted(at);
+    let before = at - lasted - 1;
+    let rested = cue.notes(before) == 0 && cue.lasted(before) >= frames(REST);
+    cue.notes(at) != 0 && rested && lasted < frames(LATE)
 }
 
 /// Die Noten einer Menge, tiefste zuerst.
