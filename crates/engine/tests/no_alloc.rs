@@ -2188,8 +2188,8 @@ fn render_with_dense_hold_and_mute_lanes_neither_allocates_nor_frees() {
 #[test]
 fn external_instruments_neither_allocate_nor_free() {
     use rustdaw_engine::{
-        ExternalFx, ExternalNote, ExternalTransport, InsertTarget, PlanLane, PlanPoint, PlanTarget,
-        PlanTrack,
+        ExternalFx, ExternalNote, ExternalTransport, InsertTarget, PlanKey, PlanLane, PlanPoint,
+        PlanTap, PlanTarget, PlanTrack,
     };
     use rustdaw_model::PointCurve;
     struct Tone {
@@ -2207,6 +2207,21 @@ fn external_instruments_neither_allocate_nor_free() {
             true
         }
         fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            left.fill(self.level);
+            right.fill(self.level);
+        }
+        fn process_keyed(
+            &mut self,
+            left: &mut [f32],
+            right: &mut [f32],
+            key: Option<(&[f32], &[f32])>,
+        ) {
+            self.process(left, right);
+            if let Some((l, _)) = key {
+                left.copy_from_slice(l);
+            }
+        }
+        fn tap(&mut self, _output: usize, left: &mut [f32], right: &mut [f32]) {
             left.fill(self.level);
             right.fill(self.level);
         }
@@ -2232,6 +2247,19 @@ fn external_instruments_neither_allocate_nor_free() {
                 ..PlanTrack::default()
             })
             .collect();
+        // Die Kabel wechseln mit jedem Plan.
+        let other = 1 + id as usize % 2;
+        p.keys = vec![PlanKey {
+            track: other,
+            slot: 1,
+            source: 0,
+        }];
+        p.taps = vec![PlanTap {
+            track: 0,
+            slot: 1,
+            output: 2,
+            target: other,
+        }];
         p.lanes = (0..3)
             .map(|track| PlanLane {
                 id: track as u32,

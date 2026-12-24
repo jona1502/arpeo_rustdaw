@@ -1,0 +1,271 @@
+//! Sidechain und weitere Ausgaenge fremder Instanzen zwischen Plan Spuren (`Plan::keys`,
+//! `Plan::taps`), mit einem nachgestellten Plugin ohne Prozess.
+
+use std::sync::Arc;
+
+use rustdaw_engine::{
+    AudioRegion, ClipAudio, Command, CommandSender, Engine, ExternalFx, ExternalNote,
+    ExternalTransport, InsertTarget, Plan, PlanKey, PlanTap, PlanTrack, demo_engine,
+};
+
+const SR: u32 = 48_000;
+const LEN: usize = 48_000;
+
+/// Gibt den Sidechain aus, ohne Quelle Stille. Der weitere Ausgang `n` liefert den Eingang mal
+/// `n + 2`.
+struct Fake {
+    token: u64,
+    latency: usize,
+    last: Vec<f32>,
+}
+
+impl ExternalFx for Fake {
+    fn token(&self) -> u64 {
+        self.token
+    }
+    fn latency_samples(&self) -> usize {
+        self.latency
+    }
+    fn takes_notes(&self) -> bool {
+        false
+    }
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_keyed(left, right, None);
+    }
+    fn process_keyed(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        key: Option<(&[f32], &[f32])>,
+    ) {
+        self.last = left.to_vec();
+        match key {
+            Some((l, r)) => {
+                left.copy_from_slice(l);
+                right.copy_from_slice(r);
+            }
+            None => {
+                left.fill(0.0);
+                right.fill(0.0);
+            }
+        }
+    }
+    fn tap(&mut self, output: usize, left: &mut [f32], right: &mut [f32]) {
+        for ((l, r), x) in left.iter_mut().zip(right.iter_mut()).zip(&self.last) {
+            (*l, *r) = (x * (output + 2) as f32, x * (output + 2) as f32);
+        }
+    }
+    fn note(&mut self, _: ExternalNote) {}
+    fn all_notes_off(&mut self) {}
+    fn set_param(&mut self, _: u32, _: f32) -> bool {
+        true
+    }
+    fn set_transport(&mut self, _: ExternalTransport) {}
+}
+
+fn region(track: usize, level: f32) -> AudioRegion {
+    AudioRegion {
+        stream_slot: None,
+        fade: Default::default(),
+        start_sample: 0,
+        len_samples: LEN as u64,
+        source_offset_samples: 0,
+        gain: 1.0,
+        track,
+        audio: Arc::new(ClipAudio::mono(vec![level; LEN])),
+    }
+}
+
+/// Drei Spuren, ganz links, mit Kette nach ihrer Nummer.
+fn plan(regions: Vec<AudioRegion>) -> Plan {
+    let mut p = Plan::new(1, SR);
+    p.tracks = (0..3)
+        .map(|i| PlanTrack {
+            pan: -1.0,
+            inserts: Some(i),
+            ..PlanTrack::default()
+        })
+        .collect();
+    p.regions = regions;
+    p
+}
+
+fn start(plan: Plan, slots: &[(usize, usize, usize)]) -> (Engine, CommandSender) {
+    let (mut e, mut tx) = demo_engine(SR as f32);
+    tx.set_plan(Box::new(plan))
+        .unwrap_or_else(|_| panic!("Ring voll"));
+    for (token, &(chain, slot, latency)) in slots.iter().enumerate() {
+        let fx = Fake {
+            token: token as u64 + 1,
+            latency,
+            last: Vec::new(),
+        };
+        tx.install_external(InsertTarget::Plan(chain), slot, Box::new(fx))
+            .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    (e.render(&mut []), (e, tx)).1
+}
+
+/// Pegel links am Ende von einer Viertelsekunde.
+fn level(e: &mut Engine) -> f32 {
+    let mut out = vec![0.0f32; 12_000 * 2];
+    for block in out.chunks_mut(2 * 512) {
+        e.render(block);
+    }
+    out[out.len() - 2]
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// Vergleich ueber eine Spur allein: der Weg zum Ausgang hat eigene Faktoren.
+fn reference(level_in: f32) -> f32 {
+    level(&mut start(plan(vec![region(0, level_in)]), &[]).0)
+}
+
+#[test]
+fn a_plugin_hears_the_track_of_its_key() {
+    for (source, target) in [(0, 1), (1, 0)] {
+        let mut p = plan(vec![region(source, 0.2), region(target, 0.1)]);
+        // Stumm: die Quelle schluesselt trotzdem.
+        p.tracks[source].mute = true;
+        p.keys = vec![PlanKey {
+            track: target,
+            slot: 2,
+            source,
+        }];
+        let (mut e, _tx) = start(p, &[(target, 2, 0)]);
+        assert!(near(level(&mut e), reference(0.2)), "{source} {target}");
+    }
+}
+
+#[test]
+fn without_a_key_the_plugin_gets_none() {
+    let (mut e, _tx) = start(plan(vec![region(0, 0.2)]), &[(0, 0, 0)]);
+    assert_eq!(level(&mut e), 0.0);
+}
+
+/// Der Schluessel liegt hinter den Effekten der Quelle: dort sitzt auch ein Instrument.
+#[test]
+fn the_key_is_taken_behind_the_inserts_of_its_source() {
+    let mut p = plan(vec![region(0, 0.3), region(1, 0.1), region(2, 0.1)]);
+    p.tracks[0].mute = true;
+    p.tracks[1].mute = true;
+    let key = |track, source| PlanKey {
+        track,
+        slot: 0,
+        source,
+    };
+    p.keys = vec![key(2, 1), key(1, 0)];
+    let (mut e, _tx) = start(p, &[(1, 0, 0), (2, 0, 0)]);
+    assert!(near(level(&mut e), reference(0.3)));
+}
+
+#[test]
+fn a_built_in_compressor_takes_the_key_of_a_plan_track() {
+    use rustdaw_engine::InsertKind;
+    let run = |keyed: bool| {
+        let mut p = plan(vec![region(0, 0.9), region(1, 0.05)]);
+        p.tracks[0].mute = true;
+        if keyed {
+            p.keys = vec![PlanKey {
+                track: 1,
+                slot: 0,
+                source: 0,
+            }];
+        }
+        let (mut e, mut tx) = start(p, &[]);
+        tx.send(Command::SetInsert {
+            target: InsertTarget::Plan(1),
+            slot: 0,
+            kind: Some(InsertKind::Compressor),
+        })
+        .unwrap();
+        level(&mut e)
+    };
+    let (open, ducked) = (run(false), run(true));
+    assert!(ducked < open * 0.7, "{ducked} gegen {open}");
+}
+
+#[test]
+fn a_tap_plays_on_its_target_track() {
+    for (source, target) in [(0, 1), (1, 0)] {
+        let mut p = plan(vec![region(source, 0.1), region(target, 0.05)]);
+        p.tracks[target].gain = 0.5;
+        p.taps = vec![PlanTap {
+            track: source,
+            slot: 1,
+            output: 1,
+            target,
+        }];
+        let (mut e, mut tx) = start(p, &[(source, 1, 0)]);
+        // Eingang 0.1 mal 3, dazu der eigene Inhalt, mit dem Fader des Ziels.
+        let want = reference((0.3 + 0.05) * 0.5);
+        assert!(near(level(&mut e), want), "{source} {target}");
+        tx.send(Command::SetInsertBypass {
+            target: InsertTarget::Plan(source),
+            slot: 1,
+            bypass: true,
+        })
+        .unwrap();
+        level(&mut e);
+        let dry = level(&mut e);
+        assert!(near(dry, reference(0.1 + 0.05 * 0.5)), "Bypass: {dry}");
+    }
+}
+
+#[test]
+fn a_tap_counts_the_latency_of_its_plugin() {
+    let mut p = plan(vec![region(0, 0.1)]);
+    p.taps = vec![PlanTap {
+        track: 0,
+        slot: 0,
+        output: 0,
+        target: 1,
+    }];
+    // Dieselbe Latenz noch einmal auf dem Ziel: der Weg ueber beide ist der laengste.
+    let (mut e, _tx) = start(p, &[(0, 0, 300), (1, 0, 300)]);
+    let base = demo_engine(SR as f32).0.latency_samples();
+    level(&mut e);
+    assert_eq!(e.latency_samples() - base, 600);
+}
+
+#[test]
+fn normalize_drops_cables_to_self_unknown_tracks_and_circles() {
+    let mut p = plan(vec![]);
+    p.tracks[0].output = Some(1);
+    let key = |track, slot, source| PlanKey {
+        track,
+        slot,
+        source,
+    };
+    let tap = |track, output, target| PlanTap {
+        track,
+        slot: 0,
+        output,
+        target,
+    };
+    p.keys = vec![
+        key(0, 0, 0),
+        key(0, 0, 7),
+        key(7, 0, 0),
+        key(0, 10, 2),
+        key(0, 0, 1), // Kreis ueber den Ausgang
+        key(1, 3, 2),
+        key(1, 3, 0), // der Platz hat schon eine Quelle
+    ];
+    p.taps = vec![
+        tap(0, 0, 0),
+        tap(0, 0, 9),
+        tap(2, 99, 1),
+        tap(1, 0, 0), // Kreis
+        tap(2, 1, 1),
+    ];
+    p.normalize();
+    assert_eq!(p.keys, vec![key(1, 3, 2)]);
+    assert_eq!(p.taps, vec![tap(2, 1, 1)]);
+    let at = |i: usize| p.mix_order.iter().position(|&x| x == i).unwrap();
+    assert!(at(2) < at(1) && at(0) < at(1));
+}
