@@ -180,7 +180,17 @@ const LOOKS: &[(&str, Look)] = &[
                 ("Hart", "Jede Note rastet sofort ein"),
             ],
             display: Display::Tune,
-            idle: &[("Hart", &["Tempo", "Übergang", "Toleranz", "Natürlich"])],
+            idle: &[(
+                "Hart",
+                &[
+                    "Tempo",
+                    "Flex",
+                    "Übergang",
+                    "Toleranz",
+                    "Natürlich",
+                    "Vibrato",
+                ],
+            )],
             main: &["Tempo"],
             groups: &[
                 (
@@ -273,6 +283,7 @@ const SEMITONE_NAMES: [&str; 3] = ["Formant", "Transponieren", "Halbtöne"];
 pub fn shown_spec(name: &str, spec: KnobSpec) -> KnobSpec {
     let unit = match spec.unit {
         Unit::None if CENT_NAMES.contains(&name) => Unit::Cent,
+        Unit::None if name == "Vibrato" && spec.min < 0.0 => Unit::Steps,
         Unit::None if SEMITONE_NAMES.contains(&name) => Unit::Semitones,
         unit => unit,
     };
