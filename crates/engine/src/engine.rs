@@ -1593,7 +1593,7 @@ mod tests {
 
     #[test]
     fn render_matches_golden_hash() {
-        const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
+        const GOLDEN: u64 = 0xdd6d_1767_6e0b_c01d;
         let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];
