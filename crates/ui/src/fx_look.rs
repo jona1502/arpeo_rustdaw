@@ -401,8 +401,11 @@ impl SimplePlan {
 
     /// Hörbare Regler, die nicht auf ihrer Vorgabe stehen und in dieser Ansicht fehlen.
     pub fn noted(&self, values: &[f32]) -> Vec<&'static str> {
-        let _ = (values, &self.noted);
-        Vec::new()
+        let changed = |(index, _, default): &&(usize, &str, f32)| {
+            values.get(*index).is_some_and(|value| value != default)
+        };
+        let noted = self.noted.iter().filter(changed);
+        noted.map(|(_, name, _)| *name).collect()
     }
 
     /// Breite und Höhe des Fensters.

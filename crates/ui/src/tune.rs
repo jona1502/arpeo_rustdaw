@@ -178,14 +178,25 @@ impl TuneMap {
 
     /// Ob eigene Noten gelten und mindestens eine davon aus ist.
     pub fn own_notes(&self, values: &[f32]) -> bool {
-        values.is_empty()
+        let label = self
+            .scale
+            .and_then(|i| self.labels(i).get(self.chosen(i, values)));
+        !self.automatic(values)
+            && label == Some(&OWN)
+            && (0..12).any(|note| !self.note_on(note, values))
     }
 
     /// Was die Liste zu Grundton oder Tonleiter zeigt: den Eintrag, oder bei automatischer Tonart
     /// nur einen Text. Dann stellt auch die Wahl desselben Eintrags die Tonart fest ein.
     pub fn shown(&self, index: usize, simple: bool, values: &[f32]) -> Result<usize, &'static str> {
-        let _ = (simple, AUTO_TEXT);
-        Ok(self.chosen(index, values))
+        let at = self.chosen(index, values);
+        if !self.automatic(values) {
+            Ok(at)
+        } else if simple && self.root == Some(index) {
+            Err(AUTO_TEXT)
+        } else {
+            Err(self.labels(index).get(at).copied().unwrap_or_default())
+        }
     }
 
     /// Die erlaubten Noten nach den Reglern: die der Tonleiter, bei "Eigene" die Schalter. Bei
@@ -468,7 +479,9 @@ impl Live {
 
 /// Gesungene Note und Zielnote als kurze Zeile, leer ohne Ton.
 pub fn note_line(voice: Option<Voice>) -> String {
-    voice.map_or_else(String::new, |_| String::new())
+    voice.map_or_else(String::new, |v| {
+        format!("{} → {}", note_name(v.sung), note_name(v.target))
+    })
 }
 
 /// Cent mit Vorzeichen als Text, etwa "+12 Cent".

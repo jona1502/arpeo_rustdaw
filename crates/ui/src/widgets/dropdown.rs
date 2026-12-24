@@ -53,7 +53,8 @@ impl DropdownState {
 
     /// Zeigt `text`, ohne dass ein Eintrag gewählt ist. Danach zählt jede Wahl als Änderung.
     pub fn show(&mut self, text: impl Into<String>) {
-        let _ = text.into();
+        self.selected = None;
+        self.placeholder = text.into();
     }
 
     /// Ist die Liste offen.
