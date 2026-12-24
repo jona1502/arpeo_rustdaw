@@ -375,7 +375,9 @@ impl RackEffect for TapeEcho {
 mod tests {
     use super::*;
     use crate::rack::checks;
-    use crate::testutil::{SR, max_step, noise, power_at, rms, run_with_change, sine, to_db};
+    use crate::testutil::{
+        SR, max_step, noise, power_at, rms, run_with_change, sine, to_db, turn_click,
+    };
 
     fn build(values: [f32; PARAMS.len()]) -> TapeEcho {
         let mut fx = TapeEcho::new(SR);
@@ -614,5 +616,14 @@ mod tests {
             fx.set_param(0, 20.0);
             Box::new(fx)
         });
+    }
+
+    #[test]
+    fn turning_the_time_quickly_does_not_click() {
+        for hz in [41.3, 223.7, 501.9] {
+            let set = |fx: &mut TapeEcho, t: f32| fx.set_param(0, 20.0 * 25f32.powf(t));
+            let click = turn_click(|| build(plain(20.0, 0.7)), set, hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }
