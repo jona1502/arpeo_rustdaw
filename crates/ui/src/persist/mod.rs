@@ -9,6 +9,7 @@ pub mod recent;
 
 use std::path::{Path, PathBuf};
 
+use crate::midi_learn::MidiMap;
 use rustdaw_model::ProjectDocument;
 
 /// Wohin ein gewählter Pfad führt.
@@ -102,6 +103,18 @@ pub trait ProjectStore: Send + Sync {
 
     /// Schreibt das Projekt. Bei einem Fehler bleibt alles, wie es war, auch die alte Datei.
     fn save(&self, request: &SaveRequest) -> Result<Saved, String>;
+
+    /// Schreibt die MIDI Zuweisungen neben die Projektdatei `file` (ADR 0071), nach einem
+    /// gelungenen [`Self::save`]. Ohne Zuweisungen entfernt es ihre Datei.
+    fn save_controllers(&self, _file: &Path, _map: &MidiMap) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Liest die MIDI Zuweisungen zur Projektdatei `file`. Was sich nicht lesen lässt, fehlt in
+    /// der Rückgabe, der Text sagt es.
+    fn load_controllers(&self, _file: &Path) -> (MidiMap, Option<String>) {
+        (MidiMap::default(), None)
+    }
 
     /// Entfernt die alten Dateien eines Verschiebens, wenn niemand sie mehr öffnet.
     fn release(&self, release: &Release);
