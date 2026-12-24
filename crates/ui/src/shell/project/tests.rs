@@ -237,6 +237,7 @@ fn stored(file: &str) -> ProjectDocument {
     let mut values = defaults(FxKind::Eq);
     values[2] = 3.0;
     ProjectDocument {
+        beat: Vec::new(),
         plugins: Vec::new(),
         project,
         assets: vec![AssetEntry {
@@ -718,5 +719,50 @@ fn plugin_states_open_and_save_with_the_project(cx: &mut TestAppContext) {
         store.state().saves[0].document.plugins,
         [plugin_state(7, 3)]
     );
+    assert!(!unsaved(&shell, cx));
+}
+
+fn steps(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<Vec<bool>> {
+    shell.read_with(cx, |s, cx| {
+        let rows = s.grid.read(cx).state().rows().to_vec();
+        rows.into_iter().map(|r| r.steps).collect()
+    })
+}
+
+/// Das Pattern der Beat Seite wird gespeichert, geladen und bei einem neuen Projekt leer.
+#[gpui::test]
+fn the_beat_pattern_belongs_to_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    command(&shell, cx, FileCommand::New);
+    assert!(steps(&shell, cx).iter().flatten().all(|on| !on));
+    assert!(!unsaved(&shell, cx));
+
+    let row = shell.read_with(cx, |s, cx| s.grid.read(cx).state().rows()[1].id);
+    shell.update(cx, |s, cx| {
+        let cmd = Command::ToggleStep {
+            track: row,
+            step: 4,
+        };
+        s.state.send_command(cmd);
+        s.mirror(&[cmd], cx);
+    });
+    assert!(unsaved(&shell, cx));
+    command(&shell, cx, FileCommand::Save);
+    pick(cx, "/projects/Beat");
+    assert!(!unsaved(&shell, cx));
+    let document = store.state().saves[0].document.clone();
+    assert_eq!(document.beat.len(), 1);
+    assert_eq!(
+        (document.beat[0].row, document.beat[0].steps[4]),
+        (row, true)
+    );
+    let played = steps(&shell, cx);
+
+    command(&shell, cx, FileCommand::New);
+    assert!(steps(&shell, cx).iter().flatten().all(|on| !on));
+    put(&store, "/projects/Beat/Beat.rustdaw", document, &[]);
+    let file = PathBuf::from("/projects/Beat/Beat.rustdaw");
+    command(&shell, cx, FileCommand::Open(Some(file)));
+    assert_eq!(steps(&shell, cx), played);
     assert!(!unsaved(&shell, cx));
 }
