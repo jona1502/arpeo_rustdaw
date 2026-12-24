@@ -17,7 +17,7 @@ use crate::design::{
 };
 use crate::layer;
 use crate::midi_learn::{
-    ControlMove, ControlTarget, MidiControl, MidiMap, Pickup, level_at, level_frac, pan_at,
+    ControlMove, ControlTarget, Learn, MidiControl, MidiMap, Pickup, level_at, level_frac, pan_at,
     pan_frac,
 };
 use crate::timeline::plugin_params::ParamRange;
@@ -42,6 +42,8 @@ pub(super) struct MidiLearn {
     menu: Option<(ControlTarget, Point<Pixels>)>,
     /// Der Regler, der auf einen Controller wartet.
     learning: Option<ControlTarget>,
+    /// Was sich seit dem Beginn des Lernens bewegt hat.
+    learn: Learn,
     /// Fängt Escape ab, solange Menü oder Lernen offen sind, egal wo der Fokus liegt.
     keys: Option<Subscription>,
     /// Was der MIDI Eingang zuletzt an Ansprüchen bekam.
@@ -103,6 +105,8 @@ impl Shell {
         self.midi_tick(Instant::now(), cx);
         self.midi_learn.menu = None;
         self.midi_learn.learning = Some(target);
+        let pickups = self.midi_learn.pickups.iter();
+        self.midi_learn.learn = Learn::new(pickups.filter_map(|(&c, p)| Some((c, p.last()?))));
         self.watch_midi_escape(cx);
         self.sync_midi_claims(cx);
         cx.notify();
@@ -214,6 +218,7 @@ impl Shell {
         if epoch != self.midi_learn.epoch {
             self.midi_learn.epoch = epoch;
             self.midi_learn.pickups.clear();
+            self.midi_learn.learn = Learn::default();
         }
         let moves = self.state.take_controls();
         if let Some(target) = self.midi_learn.learning {
@@ -223,8 +228,8 @@ impl Shell {
             }
             if !target.exists(self.song_page.read(cx).project()) {
                 self.stop_midi_learn(cx);
-            } else if let Some(&first) = moves.first() {
-                self.assign_midi(first, target, cx);
+            } else if let Some(moved) = self.midi_learn.learn.pick(&moves) {
+                self.assign_midi(moved, target, cx);
                 self.stop_midi_learn(cx);
             }
         } else {

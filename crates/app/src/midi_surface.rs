@@ -24,6 +24,9 @@ const WORDS: usize = SLOTS.div_ceil(64);
 /// Letzter Wert je Controller, siehe Modultext.
 pub struct ControlSurface {
     values: [AtomicU16; SLOTS],
+    /// Die wievielte Bewegung den Platz zuerst als neu markierte, seit er geholt wurde.
+    order: [AtomicU64; SLOTS],
+    moves: AtomicU64,
     fresh: [AtomicU64; WORDS],
     claimed: [AtomicU64; WORDS],
     learning: AtomicBool,
@@ -35,6 +38,8 @@ impl Default for ControlSurface {
     fn default() -> Self {
         Self {
             values: [const { AtomicU16::new(0) }; SLOTS],
+            order: [const { AtomicU64::new(0) }; SLOTS],
+            moves: AtomicU64::new(0),
             fresh: [const { AtomicU64::new(0) }; WORDS],
             claimed: [const { AtomicU64::new(0) }; WORDS],
             learning: AtomicBool::new(false),
@@ -77,6 +82,10 @@ impl ControlSurface {
             || self.claimed[word].load(Ordering::Acquire) & bit != 0;
         if wanted {
             self.values[slot].store(value, Ordering::Relaxed);
+            if self.fresh[word].load(Ordering::Relaxed) & bit == 0 {
+                let order = self.moves.fetch_add(1, Ordering::Relaxed);
+                self.order[slot].store(order, Ordering::Relaxed);
+            }
             self.fresh[word].fetch_or(bit, Ordering::Release);
         }
         wanted
@@ -110,7 +119,7 @@ impl ControlSurface {
     }
 
     /// Die seit dem letzten Aufruf bewegten Controller mit ihrer letzten Stellung, 0 bis 1
-    /// (Oberfläche), nach Kanal und Nummer.
+    /// (Oberfläche), der zuerst bewegte zuerst.
     pub fn take(&self) -> Vec<(Controller, f32)> {
         let mut out = Vec::new();
         for (word, fresh) in self.fresh.iter().enumerate() {
@@ -121,10 +130,12 @@ impl ControlSurface {
                 let control = controller_at(slot);
                 let top = if control.1 == PITCH { 16383.0 } else { 127.0 };
                 let value = self.values[slot].load(Ordering::Relaxed);
-                out.push((control, f32::from(value) / top));
+                let order = self.order[slot].load(Ordering::Relaxed);
+                out.push((order, (control, f32::from(value) / top)));
             }
         }
-        out
+        out.sort_unstable_by_key(|&(order, _)| order);
+        out.into_iter().map(|(_, moved)| moved).collect()
     }
 }
 

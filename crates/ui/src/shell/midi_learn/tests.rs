@@ -127,6 +127,7 @@ fn right_click_learns_and_releases(cx: &mut TestAppContext) {
     click(cx, "midi-assign");
     assert!(cx.debug_bounds("midi-learning").is_some(), "Hinweis");
     assert_eq!(link.claims(), (vec![], true));
+    turn(&shell, &link, cx, cc(21), 0.2);
     turn(&shell, &link, cx, cc(21), 0.3);
     assert!(cx.debug_bounds("midi-learning").is_none());
     assert_eq!(
@@ -319,6 +320,7 @@ fn a_plugin_parameter_follows_by_its_instance(cx: &mut TestAppContext) {
     right_click(cx, format!("Shell:{target:?}"));
     click(cx, "midi-assign");
     // Der Regler steht bei 5 im Bereich -10 bis 10, also bei 0,75.
+    turn(&shell, &link, cx, cc(20), 0.4);
     turn(&shell, &link, cx, cc(20), 0.5);
     assert!(status(&shell, cx).ends_with("Hall · Drive"));
     turn(&shell, &link, cx, cc(20), 0.6);
@@ -441,6 +443,7 @@ fn no_jump_after_values_were_dropped_while_learning(cx: &mut TestAppContext) {
     let (shell, link, cx) = shell(cx);
     held_at_04(&shell, &link, cx);
     shell.update(cx, |s, cx| s.start_midi_learn(PAN, cx));
+    turn(&shell, &link, cx, cc(3), 0.4);
     link.turn(cc(3), 0.5);
     link.turn(cc(7), 0.95);
     tick(&shell, cx, Duration::ZERO);

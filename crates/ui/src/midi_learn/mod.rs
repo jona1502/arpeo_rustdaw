@@ -1,8 +1,8 @@
 //! MIDI Learn: welcher Controller am Keyboard oder Pult welchen Regler führt (ADR 0071).
 //!
-//! Reine Logik ohne gpui. [`MidiMap`] hält die Zuweisungen eines Projekts, [`Pickup`] die weiche
-//! Übernahme eines Controllers und [`Gestures`] fasst eine Bewegung zu einem Undo Schritt
-//! zusammen. Das Lernen, das Menü und das Weitergeben der Werte liegen in der Shell
+//! Reine Logik ohne gpui. [`MidiMap`] hält die Zuweisungen eines Projekts, [`Learn`] findet beim
+//! Lernen den gemeinten Controller, [`Pickup`] ist die weiche Übernahme eines Controllers, und
+//! [`Gestures`] fasst eine Bewegung zu einem Undo Schritt zusammen. Das Lernen, das Menü und das Weitergeben der Werte liegen in der Shell
 //! (`shell/midi_learn.rs`), die Datei schreibt die app.
 
 use std::collections::HashMap;
@@ -205,25 +205,40 @@ impl MidiMap {
     }
 }
 
-/// Sucht beim Lernen den Controller, der gemeint ist.
+/// So weit (drei von 127 Stufen, mit Luft für die Rundung) muss ein Controller beim Lernen gehen.
+/// Ein zitternder Regler kommt um höchstens zwei Stufen vom Fleck.
+const CLEAR: f32 = 2.5 / 127.0;
+
+/// Sucht beim Lernen den Controller, der gemeint ist: den ersten, der deutlich bewegt wird.
 #[derive(Clone, Debug, Default)]
 pub struct Learn {
-    /// Wo jeder Controller stand, als das Lernen begann oder er sich zum ersten Mal meldete.
-    start: HashMap<MidiControl, f32>,
+    /// Wo jeder Controller stand, als das Lernen begann oder er sich zum ersten Mal meldete,
+    /// und wo er zuletzt stand.
+    seen: HashMap<MidiControl, (f32, f32)>,
 }
 
 impl Learn {
     /// `known` sind die Controller, deren Stellung schon bekannt ist.
     pub fn new(known: impl IntoIterator<Item = (MidiControl, f32)>) -> Self {
         Self {
-            start: known.into_iter().collect(),
+            seen: known.into_iter().map(|(c, at)| (c, (at, at))).collect(),
         }
     }
 
     /// Der gemeinte unter `moves` (in der Reihenfolge der Bewegung), `None`, solange keiner
-    /// deutlich bewegt wurde.
+    /// deutlich bewegt wurde. Eine Taste gilt mit dem ersten Druck, auch eine, die immer nur
+    /// ihren höchsten Wert sendet.
     pub fn pick(&mut self, moves: &[ControlMove]) -> Option<ControlMove> {
-        moves.first().copied()
+        moves
+            .iter()
+            .copied()
+            .find(|&ControlMove { control, value }| {
+                let known = self.seen.get(&control).copied();
+                let start = known.map_or(value, |(start, _)| start);
+                self.seen.insert(control, (start, value));
+                let pressed = value >= 1.0 && known.is_none_or(|(_, last)| last >= 1.0);
+                pressed || (value - start).abs() >= CLEAR
+            })
     }
 }
 
@@ -243,6 +258,11 @@ pub struct Pickup {
 }
 
 impl Pickup {
+    /// Wo der Controller zuletzt stand.
+    pub fn last(&self) -> Option<f32> {
+        self.last
+    }
+
     /// Der Controller steht bei `value`, führt aber noch nichts.
     pub fn at(value: f32) -> Self {
         Self {
