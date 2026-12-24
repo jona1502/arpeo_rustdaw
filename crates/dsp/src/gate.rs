@@ -328,7 +328,7 @@ impl Effect for Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, rms, sine, to_db};
+    use crate::testutil::{SR, rms, sine, to_db, turn_click};
 
     fn db_to_lin(db: f32) -> f32 {
         10f32.powf(db / 20.0)
@@ -585,5 +585,45 @@ mod tests {
         g.set_hysteresis_db(-5.0);
         let out = run(&mut g, &tone(-0.5, 4800));
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    /// Liegt der Ton schon an, reisst ein Dreh an der Schwelle das Gate nicht mitten in der Welle
+    /// auf, auch nicht bei kuerzestem Anstieg.
+    #[test]
+    fn turning_a_knob_opens_softly() {
+        type Knob = (&'static str, fn(&mut Gate, f32));
+        let knobs: [Knob; 2] = [
+            ("Schwelle", |g, t| g.set_threshold_db(-60.0 + 60.0 * t)),
+            ("Tiefe", |g, t| g.set_range_db(80.0 * t)),
+        ];
+        for hz in [41.3, 223.7] {
+            for (name, set) in knobs {
+                let make = || {
+                    let mut g = Gate::new(SR);
+                    g.set_attack_ms(0.5);
+                    g.set_release_ms(200.0);
+                    g.set_threshold_db(0.0);
+                    g
+                };
+                let click = turn_click(make, set, hz);
+                assert!(click < 1.0, "{name}, {hz} Hz: {click}");
+            }
+        }
+    }
+
+    /// Ein Anschlag oeffnet so schnell wie eingestellt, auch kurz nach dem Drehen.
+    #[test]
+    fn a_hit_right_after_turning_still_opens_fast() {
+        let hit = |turn: bool| {
+            let mut g = Gate::new(SR);
+            g.set_threshold_db(if turn { -30.0 } else { -40.0 });
+            g.process(&mut [0.0; 480], &mut [0.0; 480]);
+            g.set_threshold_db(-40.0);
+            let (mut l, mut r) = ([0.5; 96], [0.5; 96]);
+            g.process(&mut l, &mut r);
+            l
+        };
+        assert_eq!(hit(true), hit(false));
+        assert!(hit(true)[60] > 0.49);
     }
 }
