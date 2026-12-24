@@ -106,6 +106,21 @@ fn tempo_time_signature_and_names_are_read() {
 }
 
 #[test]
+fn a_latin_name_keeps_its_last_letter() {
+    let named = |name: &[u8]| {
+        let mut body = vec![0, 0xFF, 0x03, name.len() as u8];
+        body.extend(name);
+        body.extend([0, 0x90, 60, 100, 10, 60, 0, 0, 0xFF, 0x2F, 0]);
+        parse(&file(&[&body])).tracks[0].name.clone()
+    };
+    for name in ["Café", "à", "Fö"] {
+        let latin: Vec<u8> = name.chars().map(|c| c as u8).collect();
+        assert_eq!(named(&latin).as_deref(), Some(name));
+        assert_eq!(named(name.as_bytes()).as_deref(), Some(name));
+    }
+}
+
+#[test]
 fn the_last_of_two_tempos_at_one_tick_wins() {
     let body = [
         0, 0xFF, 0x51, 3, 1, 0, 0, 0, 0xFF, 0x51, 3, 2, 0, 0, 1, 0xFF, 0x51, 3, 3, 0, 0,
