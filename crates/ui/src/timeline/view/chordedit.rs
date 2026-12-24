@@ -471,7 +471,7 @@ impl TimelineView {
                 let chord = rustdaw_analysis::theory::Chord::new(PitchClass::C, quality);
                 let kind = from_theory(chord).kind;
                 let label = match quality.symbol() {
-                    "" => "Dur".to_string(),
+                    "" => "Major".to_string(),
                     symbol => symbol.to_string(),
                 };
                 let on = current.is_some_and(|c| c.kind == kind);
@@ -536,7 +536,7 @@ impl TimelineView {
                 self.pick_button(("pick-tonic", pc.into()), label, pc == tonic, change, cx)
             })
             .collect();
-        let modes = [(KeyMode::Major, "Dur"), (KeyMode::Minor, "Moll")]
+        let modes = [(KeyMode::Major, "Major"), (KeyMode::Minor, "Minor")]
             .into_iter()
             .enumerate()
             .map(|(ix, (m, label))| {
