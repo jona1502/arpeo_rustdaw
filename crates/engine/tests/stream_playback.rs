@@ -440,6 +440,74 @@ fn head_cache_covers_a_starved_stream_until_it_ends() {
     assert_eq!(x[from..to], y[from..to]);
 }
 
+/// Derselbe Bereich an anderer Stelle im Song, als Plan `id`. Der Strom behaelt seinen Schluessel.
+fn moved(id: u32, (mut r, cells): (AudioRegion, Vec<StreamCell>), start: u64) -> Box<Plan> {
+    r.start_sample = start;
+    swap_plan(id, (r, cells))
+}
+
+/// Ein verschobener Bereich unter dem Abspielkopf klingt nach der Ueberblendung sofort richtig:
+/// erst aus dem Kopf im Speicher, dann nahtlos aus dem Strom. Auch mehrmals schnell nacheinander,
+/// und der Kopf am Schleifenanfang bleibt daneben erhalten.
+#[test]
+fn a_moved_region_plays_from_its_head_without_a_gap() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 6, &probe, len, RegionFade::NONE), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let mut x = render(&mut a, 20_000, 256);
+    let mut y = render(&mut b, 20_000, 256);
+    let (l, r) = data();
+    // Je Tausch: Beginn des Bereichs und wie viel danach gespielt wird.
+    for (id, start, frames) in [
+        (2u32, 9_000u64, 2_000usize),
+        (3, 4_000, 1_000),
+        (4, 15_000, 40_000),
+    ] {
+        let now = x.len() as u64 / 2;
+        let src = now as usize - start as usize;
+        ta.set_plan(moved(id, mem(0, len, RegionFade::NONE), start))
+            .unwrap();
+        let (region, mut cells) = strm(0, 6, &probe, len, RegionFade::NONE);
+        for range in [src..src + 12_000, 0..3_000] {
+            let head = (l[range.clone()].to_vec(), r[range.clone()].to_vec());
+            cells[0].set_head(range.start as u64, head.0, head.1);
+        }
+        tb.set_plan(moved(id, (region, cells), start)).unwrap();
+        x.extend(render(&mut a, frames, 256));
+        y.extend(render(&mut b, frames, 256));
+        let from = 2 * (now as usize + 300);
+        assert!(energy(&y[from..]) > 10.0, "Tausch {id}");
+        assert_eq!(x[from..], y[from..], "Tausch {id}");
+    }
+}
+
+/// Liegt der verschobene Bereich vor dem Abspielkopf, steht sein Strom bereit, wenn er beginnt.
+#[test]
+fn a_region_moved_ahead_starts_on_time() {
+    let probe = Arc::new(Probe::default());
+    let len = 60_000;
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 3, &probe, len, RegionFade::NONE), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    let mut x = render(&mut a, 20_000, 256);
+    let mut y = render(&mut b, 20_000, 256);
+    ta.set_plan(moved(2, mem(0, len, RegionFade::NONE), 26_000))
+        .unwrap();
+    tb.set_plan(moved(2, strm(0, 3, &probe, len, RegionFade::NONE), 26_000))
+        .unwrap();
+    x.extend(render(&mut a, 20_000, 256));
+    y.extend(render(&mut b, 20_000, 256));
+    let from = 2 * 20_300;
+    assert!(energy(&y[from..]) > 100.0);
+    assert_eq!(x[from..], y[from..]);
+}
+
 #[test]
 fn a_starved_stream_stays_locked_to_the_song_position_afterwards() {
     // Mehrere Bereiche, einer davon mit spaetem Lese Thread: nach dem Unterlauf muss er
