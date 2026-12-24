@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use rustdaw_plugins::cache::ScanCache;
 use rustdaw_plugins::catalog::{RefreshReport, refresh};
-use rustdaw_plugins::discover::{default_clap_search_paths, find_clap_files};
+use rustdaw_plugins::discover::{default_search_paths, find_plugins};
 use rustdaw_plugins::scanner::{DEFAULT_TIMEOUT, ScanCommand, run_scan};
 
 pub use rustdaw_plugins::{PluginFormat, PluginInfo, PluginKind};
@@ -152,13 +152,13 @@ impl ScannedCatalog {
         }
     }
 
-    /// Der Katalog des Nutzers: CLAP Suchordner aus der Umgebung, der Scanner aus
+    /// Der Katalog des Nutzers: Suchordner aller Formate aus der Umgebung, der Scanner aus
     /// [`ScanCommand::locate`] (neben dem Programm, in der Entwicklung nach
     /// `cargo build -p rustdaw-plugins` in `target/<profil>`, sonst über `PATH`),
     /// [`DEFAULT_TIMEOUT`] und [`default_cache_path`].
     pub fn for_user() -> Self {
         Self::open(
-            default_clap_search_paths(),
+            default_search_paths(),
             ScanCommand::locate(),
             DEFAULT_TIMEOUT,
             default_cache_path(),
@@ -228,7 +228,7 @@ impl PluginCatalog for ScannedCatalog {
 
     fn rescan(&self) -> RefreshReport {
         let _turn = self.rescan_turn.lock().unwrap_or_else(|e| e.into_inner());
-        let files = find_clap_files(&self.search_dirs());
+        let files = find_plugins(&self.search_dirs());
         // Der Scan dauert, deshalb läuft er auf einer Kopie, damit `plugins` solange antwortet.
         // Danach kommen nur die geänderten Einträge in den gültigen Cache, so überlebt ein
         // `unblock` während des Scans.

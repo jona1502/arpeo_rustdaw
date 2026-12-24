@@ -49,12 +49,19 @@ impl Choice {
         }
     }
 
-    /// Nebentext: der lange Name, bei Plugins Hersteller oder Art.
+    /// Nebentext: der lange Name, bei Plugins Hersteller oder Art und das Format. Viele Plugins
+    /// gibt es in mehreren.
     pub fn detail(&self) -> String {
         match self {
             Self::BuiltIn(i) => EFFECTS[*i].long.to_owned(),
-            Self::Plugin(p) if p.entry.vendor.is_empty() => p.entry.kind.label().to_owned(),
-            Self::Plugin(p) => p.entry.vendor.clone(),
+            Self::Plugin(p) => {
+                let entry = &p.entry;
+                let who = match entry.vendor.as_str() {
+                    "" => entry.kind.label(),
+                    vendor => vendor,
+                };
+                format!("{who}, {}", entry.format.label())
+            }
         }
     }
 
@@ -107,7 +114,7 @@ pub fn set_plugins(entries: &[PluginEntry]) {
             if known.iter().all(|k| k.choice.entry != *entry) {
                 known.push(Known {
                     choice: Rc::new(PluginChoice {
-                        name: slot_name(&entry.name),
+                        name: slot_name(entry),
                         entry: entry.clone(),
                     }),
                     installed: true,
@@ -124,10 +131,11 @@ fn usable(kind: EntryKind) -> bool {
 
 /// Der Name im Platz. Die eingebauten Effekte erkennt die Oberfläche am Namen, ein Plugin darf
 /// also nicht genauso heißen.
-fn slot_name(name: &str) -> String {
+fn slot_name(entry: &PluginEntry) -> String {
+    let name = &entry.name;
     match FxKind::from_name(name) {
-        Some(_) => format!("{name} (CLAP)"),
-        None => name.to_owned(),
+        Some(_) => format!("{name} ({})", entry.format.label()),
+        None => name.clone(),
     }
 }
 
@@ -245,6 +253,20 @@ pub(crate) mod tests {
         set_plugins(&[entry("EQ", EntryKind::AudioEffect)]);
         assert_eq!(names(true), ["EQ (CLAP)"]);
         assert!(FxKind::from_name("EQ (CLAP)").is_none());
+    }
+
+    #[test]
+    fn the_same_plugin_in_two_formats_is_told_apart() {
+        let clap = entry("Hall", EntryKind::AudioEffect);
+        let lv2 = PluginEntry {
+            format: EntryFormat::Lv2,
+            vendor: String::new(),
+            ..clap.clone()
+        };
+        set_plugins(&[clap, lv2]);
+        let detail = |i| choice(EFFECTS.len() + i).expect("Plugin").detail();
+        assert_eq!(detail(0), "Test, CLAP");
+        assert!(detail(1).ends_with(", LV2"));
     }
 
     #[test]
