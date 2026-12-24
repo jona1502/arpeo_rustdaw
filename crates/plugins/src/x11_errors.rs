@@ -5,6 +5,7 @@
 
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
 use std::sync::Once;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
 
@@ -46,6 +47,12 @@ pub(crate) fn survive() {
 unsafe extern "C" fn log(_display: *mut c_void, event: *mut ErrorEvent) -> c_int {
     // SAFETY: Xlib übergibt ein gültiges Ereignis, es lebt während des Aufrufs.
     if let Some(event) = unsafe { event.as_ref() } {
+        // Manche Baukästen lösen denselben Fehler bei jedem Bild aus, einmal melden genügt.
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let this = u32::from_be_bytes([0, event.error, event.request, event.minor]);
+        if LAST.swap(this, Ordering::Relaxed) == this {
+            return 0;
+        }
         eprintln!(
             "Plugin: X11 Fehler {} bei Anfrage {}.{}",
             event.error, event.request, event.minor
