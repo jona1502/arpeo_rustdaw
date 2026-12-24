@@ -446,7 +446,7 @@ pub fn judge(fx: &mut Tuner, take: &Take) -> (Score, Vec<f32>) {
 }
 
 /// Stellen, an denen der Ausgang viel schaerfer knickt als das Original in der Naehe.
-fn clicks(out: &[f32], x: &[f32]) -> usize {
+pub fn clicks(out: &[f32], x: &[f32]) -> usize {
     let bend = |x: &[f32]| -> Vec<f32> {
         x.windows(4)
             .map(|w| (w[3] - 3.0 * w[2] + 3.0 * w[1] - w[0]).abs())
@@ -517,4 +517,28 @@ pub fn cases() -> [(&'static str, Style); 9] {
             },
         ),
     ]
+}
+
+/// Eicht den Pruefer: eingesetzte Knackser findet er, eine unveraenderte Stimme hat keine.
+#[test]
+fn the_click_counter_finds_what_is_put_in() {
+    let x = sing(&phrase(50.0)[..6], cases()[1].1, 5).x;
+    assert_eq!(clicks(&x, &x), 0);
+    for size in [0.02, 0.05, 0.2] {
+        for (shape, hit) in [("Sprung", 480), ("Loch", 24), ("Nadel", 1)] {
+            let mut y = x.clone();
+            let places = [12_345, 30_000, 47_500, 61_111];
+            for at in places {
+                for v in &mut y[at..at + hit] {
+                    *v = if shape == "Loch" { 0.0 } else { *v + size };
+                }
+            }
+            let found = clicks(&y, &x);
+            println!("{shape} {size}: {found} von {}", places.len());
+            assert!(
+                shape == "Loch" || found >= places.len(),
+                "{shape} {size}: {found}"
+            );
+        }
+    }
 }

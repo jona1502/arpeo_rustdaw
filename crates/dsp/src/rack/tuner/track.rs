@@ -695,6 +695,37 @@ mod tests {
         }
     }
 
+    /// Jede zweite Periode ist etwas anders, wie bei vielen echten Stimmen.
+    #[test]
+    fn uneven_periods_do_not_shake_the_marks() {
+        let hz = 307.0;
+        let turn = TAU * hz / f64::from(SR);
+        let x: Vec<f32> = (0..14_400)
+            .map(|i| {
+                let p = turn * i as f64;
+                let tone = 0.14 * p.cos() + 0.28 * (2.0 * p).cos() + 0.2 * (3.0 * p).cos();
+                (tone + 0.035 * (1.5 * p).sin()) as f32
+            })
+            .collect();
+        let period = f64::from(SR) / hz;
+        // Einmal mit Zukunft, einmal am Jetzt.
+        for back in [900.0, 0.0] {
+            let mut t = Tracker::new(SR, SR);
+            let (mut next, mut marks) = (7_200.0, Vec::new());
+            for (i, &v) in x.iter().enumerate() {
+                t.push(v);
+                if i as f64 >= next {
+                    marks.push(t.mark_near(next - back));
+                    next += period;
+                }
+            }
+            let gaps: Vec<f64> = marks.windows(2).map(|m| m[1] - m[0] - period).collect();
+            let shake = gaps[10..].iter().fold(0.0, |m, g| f64::max(m, g.abs()));
+            println!("Marken schwanken um {shake:.2} Samples");
+            assert!(shake < 1.0, "{shake}");
+        }
+    }
+
     #[test]
     fn fractional_reads_hit_a_sine() {
         let sinc = Sinc::new();

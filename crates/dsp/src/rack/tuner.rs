@@ -1086,10 +1086,32 @@ mod tests {
         }
     }
 
+    /// Ohne Vorausschau ist eine tiefe Stimme ungenauer: je laenger die Periode, desto weiter muss
+    /// die naechste vorausgesagt werden. Die Grenzen liegen knapp ueber der Messung.
+    #[test]
+    fn live_lands_on_the_notes_without_lookahead() {
+        for (root, most) in [(41.0, 3.0), (62.0, 4.2)] {
+            for s in judged(style("echt"), &[HARD, (LIVE, 1.0)], &[root]) {
+                println!("Live {root}: {s:.2?}");
+                assert!(
+                    s.octave < 0.1 && s.wrong_note < 0.5 && s.flips == 0,
+                    "{s:?}"
+                );
+                assert!(s.cents.0 < 1.5 && s.cents.1 < most, "{s:?}");
+                assert!(s.clicks == 0 && s.unvoiced < -150.0, "{s:?}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "Messung"]
     fn bench_table() {
-        for (mode, knobs) in [("Hart", &[HARD][..]), ("Vorgabe", &[])] {
+        for (mode, knobs) in [
+            ("Hart", &[HARD][..]),
+            ("Hart, Live", &[HARD, (LIVE, 1.0)]),
+            ("Vorgabe", &[]),
+            ("Vorgabe, Live", &[(LIVE, 1.0)]),
+        ] {
             println!("== {mode}");
             for (name, style) in cases() {
                 let roots: Vec<f64> = [41.0, 48.0, 55.0, 62.0, 68.0].repeat(3);
