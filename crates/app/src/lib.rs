@@ -39,6 +39,7 @@ pub mod live_peaks;
 pub mod loudness;
 #[cfg(feature = "gui")]
 pub mod loudness_port;
+pub mod loudness_trace;
 #[cfg(feature = "gui")]
 pub mod master_model;
 pub mod master_sync;

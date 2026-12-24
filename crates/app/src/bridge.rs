@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 #[cfg(feature = "audio")]
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(feature = "audio")]
 use rustdaw_engine::enable_ftz_daz;
@@ -32,7 +32,7 @@ use crate::input_channels::InputChannels;
 use crate::insert_params::switches_latency;
 use crate::insert_sync::Hold;
 use crate::latency::frames_to_micros;
-use crate::loudness::{LoudnessReader, LoudnessWorker};
+use crate::loudness::{LoudnessReader, LoudnessReport, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
 use crate::plan_link::PlanInbox;
 use crate::record::StartMark;
@@ -776,6 +776,23 @@ pub struct InitialTrack {
     pub steps: Vec<bool>,
 }
 
+/// Ein Lautheitsmesser in einem Insert Platz (ADR 0076).
+struct SlotLoudness {
+    target: InsertTarget,
+    slot: usize,
+    /// "Werte behalten", geteilt mit der Instanz in der Engine.
+    keep: Arc<AtomicBool>,
+    /// Eigener Leser, `None` auf dem Master: dort gilt die Messung seines Ausgangs.
+    reader: Option<LoudnessReader>,
+}
+
+impl SlotLoudness {
+    /// Ob es die Instanz noch gibt, sie hält die andere Hälfte des Schalters.
+    fn is_alive(&self) -> bool {
+        Arc::strong_count(&self.keep) > 1
+    }
+}
+
 /// Zustand der Brücke ohne cpal.
 ///
 /// Führt den Transport selbst, weil die Engine ihn nicht meldet, und bestätigt jeden
@@ -823,6 +840,10 @@ pub struct BridgeCore {
     loudness_worker: Option<LoudnessWorker>,
     /// Abgriff der aktuellen Engine, solange kein Messthread ihn hat.
     loudness_tap: Option<MasterTap>,
+    /// Die Lautheitsmesser in den Insert Plätzen (ADR 0076), die neuesten hinten.
+    slot_meters: Vec<SlotLoudness>,
+    /// Siehe [`Self::hold_loudness`].
+    loudness_held: bool,
     /// Der Audio Logger (ADR 0030), erst ab dem ersten [`Self::set_audio_log`] mit Minuten.
     capture_worker: Option<CaptureWorker>,
     /// Zweiter Abgriff der aktuellen Engine, solange kein Logger ihn hat.
@@ -910,6 +931,7 @@ impl BridgeCore {
                 }
             })
             .collect();
+        tx.collect_meters();
         let live_slot = LiveSlot::default();
         let core = Self {
             playhead: engine.playhead(),
@@ -925,6 +947,8 @@ impl BridgeCore {
             loudness: LoudnessReader::new(),
             loudness_worker: None,
             loudness_tap: engine.take_master_tap(),
+            slot_meters: Vec::new(),
+            loudness_held: false,
             capture_worker: None,
             capture_tap: engine.take_capture_tap(),
             spectrum: engine.take_analysis_tap().map(SpectrumPort::new),
@@ -971,6 +995,7 @@ impl BridgeCore {
     pub fn adopt(&mut self, handle: EngineHandle) {
         self.generation = self.generation.wrapping_add(1);
         self.tx = handle.tx;
+        self.tx.collect_meters();
         self.playhead = handle.playhead;
         self.meters = handle.meters;
         self.position = handle.position;
@@ -1246,9 +1271,82 @@ impl BridgeCore {
     pub fn loudness(&mut self) -> LoudnessReader {
         if self.loudness_worker.is_none() {
             let tap = self.loudness_tap.take();
-            self.loudness_worker = LoudnessWorker::spawn(&self.loudness, tap).ok();
+            let gain = Arc::clone(&self.master);
+            self.loudness_worker = LoudnessWorker::spawn(&self.loudness, tap, gain).ok();
         }
         self.loudness.clone()
+    }
+
+    /// Gibt neue Lautheitsmesser an den Messthread und vergisst die, die es nicht mehr gibt.
+    fn collect_slot_meters(&mut self) {
+        let fresh = self.tx.take_meters();
+        if fresh.is_empty() {
+            return;
+        }
+        self.slot_meters.retain(SlotLoudness::is_alive);
+        // Startet den Thread. Er misst dann auch den Master, damit ein Messer dort von Anfang an
+        // Werte hat, auch bei geschlossenem Fenster.
+        self.loudness();
+        for meter in fresh {
+            let (target, slot, keep) = (meter.target, meter.slot, meter.keeps());
+            // Auf dem Master gilt sein Ausgang hinter Begrenzer und Lautstärke, nicht der Platz.
+            let reader = (target != InsertTarget::Master).then(LoudnessReader::new);
+            if let (Some(worker), Some(reader)) = (&self.loudness_worker, &reader) {
+                worker.add(reader.clone(), meter.tap);
+            }
+            self.slot_meters.push(SlotLoudness {
+                target,
+                slot,
+                keep,
+                reader,
+            });
+        }
+    }
+
+    /// Der Leser des Lautheitsmessers im Platz `slot` der Spur (`None` ist der Master).
+    fn slot_loudness(&self, track: Option<TrackId>, slot: usize) -> Option<&LoudnessReader> {
+        let target = self.insert_target(track)?;
+        let mut meters = self.slot_meters.iter().rev();
+        let meter = meters.find(|m| m.target == target && m.slot == slot && m.is_alive())?;
+        Some(meter.reader.as_ref().unwrap_or(&self.loudness))
+    }
+
+    /// Was der Lautheitsmesser im Platz `slot` der Spur (`None` ist der Master) gemessen hat,
+    /// `None` ohne einen (ADR 0076). Auf dem Master ist es die Messung seines Ausgangs.
+    pub fn insert_loudness(&self, track: Option<TrackId>, slot: usize) -> Option<LoudnessReport> {
+        Some(self.slot_loudness(track, slot)?.report())
+    }
+
+    /// Setzt den Lautheitsmesser im Platz zurück, auch mit "Werte behalten".
+    pub fn reset_insert_loudness(&self, track: Option<TrackId>, slot: usize) {
+        if let Some(reader) = self.slot_loudness(track, slot) {
+            reader.request_reset();
+        }
+    }
+
+    /// Solange `on` gilt, setzt weder Start noch Sprung die Messungen zurück.
+    pub fn hold_loudness(&mut self, on: bool) {
+        self.loudness_held = on;
+    }
+
+    /// Start aus dem Stop oder Sprung: alle Messungen beginnen von vorn, außer bei "Werte
+    /// behalten". Steht der Schalter bei einem Messer auf dem Master, behält der ganze Master.
+    fn restart_loudness(&mut self) {
+        if self.loudness_held {
+            return;
+        }
+        let mut master = true;
+        for meter in self.slot_meters.iter().filter(|m| m.is_alive()) {
+            let keep = meter.keep.load(Ordering::Relaxed);
+            match &meter.reader {
+                Some(reader) if !keep => reader.request_reset(),
+                Some(_) => {}
+                None => master &= !keep,
+            }
+        }
+        if master {
+            self.loudness.request_reset();
+        }
     }
 
     /// Stellt den Audio Logger auf `minutes` (0 ist aus). Der Thread startet beim ersten Mal mit
@@ -1451,7 +1549,7 @@ impl BridgeCore {
         }
         // Integrierte Lautheit und True Peak gelten ab Play aus dem Stop oder ab einem Sprung.
         if matches!(cmd, Command::Seek { .. }) || (matches!(cmd, Command::Play) && !self.playing) {
-            self.loudness.request_reset();
+            self.restart_loudness();
         }
         match cmd {
             Command::Play => self.playing = true,
@@ -1672,6 +1770,7 @@ impl BridgeCore {
             }
             None => self.tx.reclaim(),
         }
+        self.collect_slot_meters();
     }
 
     /// [`Event::Position`] aus der Engine, sobald sie einen Plan hat: bei jeder Änderung, aber
