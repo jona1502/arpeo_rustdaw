@@ -5,6 +5,160 @@
 //! geht als das Vibrato, muss laenger bleiben. So springt ein weites Vibrato nicht zur Nachbarnote,
 //! ein neuer Ton wird trotzdem schnell genommen.
 
+/// Vorsprung in Halbtoenen, den eine andere Note braucht.
+const MARGIN: f32 = 0.12;
+/// So lange darf der Einsatz die Note noch frei suchen (Sekunden).
+const SETTLE: f32 = 0.08;
+/// Ab diesem Alter in Sekunden zaehlt der Ausschlag, davor schwingt die Stimme ein.
+const STEADY: f32 = 0.1;
+/// Der gemerkte Ausschlag klingt mit dieser Zeit in Sekunden ab.
+const FADE: f32 = 1.5;
+/// So viel weiter als der gewohnte Ausschlag gilt als neuer Ton.
+const BEYOND: f32 = 1.2;
+/// Naeher als so viele Halbtoene kann es auch der erste Ausschlag eines weiten Vibratos sein.
+/// Vorher setzt noch kein Vibrato ein (Sekunden).
+const CLOSE: f32 = 0.95;
+const EARLY: f32 = 0.2;
+
+/// Kommt die vorige Note so bald zurueck, war der Wechsel nur ein Ausschlag (Sekunden).
+const RETURN: f32 = 0.25;
+
+/// Geduld der Wahl in Sekunden.
+#[derive(Clone, Copy)]
+pub struct Patience {
+    /// Fuer einen Schritt, der ueber das Vibrato hinausgeht.
+    pub step: f32,
+    /// Fuer einen Ausschlag im gewohnten Rahmen.
+    pub sway: f32,
+    /// Spaetestens dann gilt die naechste Note, auch wenn die Stimme noch gleitet.
+    pub most: f32,
+}
+
+/// Merkt sich die laufende Note.
+#[derive(Clone, Copy, Default)]
+pub struct Melody {
+    note: Option<i32>,
+    before: Option<i32>,
+    /// Groesster Abstand zur vorigen Note, falls diese gleich wiederkommt.
+    reach: f32,
+    /// Zeit seit dem Einsatz der Stimme.
+    since: f32,
+    /// Alter der Note in Sekunden.
+    age: f32,
+    /// Kandidat und wie lange er schon gilt.
+    next: Option<(i32, f32)>,
+    /// Zeit seit dem Verlassen der Note.
+    away: f32,
+    /// Groesster Ausschlag in Halbtoenen, einmal innerhalb der Note und einmal im Ausflug.
+    swing: f32,
+    peak: f32,
+    /// So lange liegt eine andere Note ohne Unterbrechung naeher, auch ohne Vorsprung.
+    closer: f32,
+}
+
+impl Melody {
+    pub fn note(&self) -> Option<i32> {
+        self.note
+    }
+
+    pub fn age(&self) -> f32 {
+        self.age
+    }
+
+    /// Ob gerade offen ist, ob ein neuer Ton beginnt.
+    pub fn wavers(&self) -> bool {
+        self.next.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Naechste erlaubte Note zu `pitch`, Bit 0 von `notes` ist C.
+    fn nearest(pitch: f32, notes: u16) -> Option<i32> {
+        let around = pitch.round() as i32;
+        let away = |n: i32| (pitch - n as f32).abs();
+        (around - 6..=around + 6)
+            .filter(|&n| allowed(n, notes))
+            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+    }
+
+    /// Neue Tonhoehe in Halbtoenen, `hop` Sekunden nach der vorigen. `true` bei neuer Note.
+    pub fn follow(&mut self, pitch: f32, notes: u16, patience: Patience, hop: f32) -> bool {
+        let Some(best) = Self::nearest(pitch, notes) else {
+            self.clear();
+            return false;
+        };
+        let Some(note) = self.note.filter(|&n| allowed(n, notes)) else {
+            self.start(best);
+            return true;
+        };
+        self.age += hop;
+        self.since += hop;
+        self.closer = if best == note { 0.0 } else { self.closer + hop };
+        if self.closer > 1.2 * patience.sway {
+            self.start(best);
+            return true;
+        }
+        self.swing -= self.swing * hop / FADE;
+        let away = (pitch - note as f32).abs();
+        if let Some(before) = self.before {
+            self.reach = self.reach.max((pitch - before as f32).abs());
+        }
+        let settled = (self.since / SETTLE).min(1.0);
+        if best == note || away < (pitch - best as f32).abs() + 2.0 * MARGIN * settled {
+            // Zurueck vom Ausflug: so weit reicht das Vibrato.
+            if self.age > STEADY {
+                self.swing = self.swing.max(away).max(self.peak);
+            }
+            (self.next, self.away, self.peak) = (None, 0.0, 0.0);
+            return false;
+        }
+        self.away += hop;
+        self.peak = self.peak.max(away);
+        let held = match self.next {
+            Some((n, held)) if n == best => held + hop,
+            _ => hop,
+        };
+        self.next = Some((best, held));
+        let close = if self.age > EARLY { CLOSE } else { 0.0 };
+        let wait = if self.since < SETTLE {
+            2.0 * hop
+        } else if away < close.max(BEYOND * self.swing) {
+            patience.sway
+        } else {
+            patience.step
+        };
+        if held < wait && self.away < patience.most {
+            return false;
+        }
+        self.start(best);
+        true
+    }
+
+    fn start(&mut self, note: i32) {
+        // Der Fehler lehrt, wie weit das Vibrato reicht, und passiert nicht noch einmal.
+        let mistaken = self.before == Some(note) && self.age < RETURN;
+        let swing = if mistaken {
+            self.swing.max(self.reach)
+        } else {
+            self.swing
+        };
+        *self = Self {
+            note: Some(note),
+            before: self.note,
+            since: self.since,
+            swing,
+            ..Self::default()
+        };
+    }
+}
+
+/// Ob die Note im Vorrat liegt.
+pub fn allowed(note: i32, notes: u16) -> bool {
+    notes >> note.rem_euclid(12) & 1 == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,6 +11,276 @@
 //!
 //! Gerechnet wird nur am Ende einer Note, der Aufwand ist fest.
 
+use super::melody::{Melody, Patience};
+
+/// Haeufigkeit der Tonklassen ab dem Grundton in Dur und Moll, in Anlehnung an veroeffentlichte
+/// Auszaehlungen, mit einem Sockel fuer leiterfremde Toene.
+const PROFILES: [[f32; 12]; 2] = [
+    [
+        0.225, 0.012, 0.125, 0.015, 0.155, 0.095, 0.018, 0.200, 0.014, 0.085, 0.014, 0.075,
+    ],
+    [
+        0.215, 0.012, 0.110, 0.135, 0.016, 0.100, 0.016, 0.200, 0.075, 0.016, 0.080, 0.036,
+    ],
+];
+/// Wahrscheinlichkeit eines Schlusstons je Stufe in Dur und Moll.
+const ENDINGS: [[f32; 12]; 2] = [
+    [
+        0.46, 0.01, 0.08, 0.01, 0.15, 0.03, 0.01, 0.17, 0.01, 0.03, 0.01, 0.03,
+    ],
+    [
+        0.46, 0.01, 0.08, 0.14, 0.01, 0.03, 0.01, 0.17, 0.02, 0.01, 0.05, 0.01,
+    ],
+];
+/// Toene in Dur als Bits ab dem Grundton.
+const MAJOR: u16 = 0b1010_1011_0101;
+const ALL: u16 = 0b1111_1111_1111;
+/// So viele Noten zaehlen, jede aeltere ein wenig weniger.
+const NOTES: usize = 96;
+const FADE: f32 = 0.985;
+/// Kuerzere Noten zaehlen nicht, laengere als die zweite Zahl nicht mehr (Sekunden).
+const LENGTH: (f32, f32) = (0.07, 0.8);
+/// Gewicht einer Note von einer Sekunde und eines Schlusstons.
+const WEIGHT: f32 = 1.6;
+const END_WEIGHT: f32 = 0.5;
+/// So lange Stille macht den Ton davor zum Schlusston (Sekunden).
+const REST: f32 = 0.25;
+/// Ein Ton kommt in den Vorrat, wenn Tonarten mit ihm so wahrscheinlich sind, und geht wieder.
+const ENTER: f32 = 0.05;
+const LEAVE: f32 = 0.02;
+/// Anteil und Anzahl, ab denen ein gesungener Ton trotz Tonart bleibt, etwa der Leitton in Moll.
+const OWN: (f32, usize) = (0.07, 3);
+/// Ab dieser Sicherheit gilt die Tonart, unter der zweiten gilt sie nicht mehr.
+const SURE: (f32, f32) = (0.9, 0.5);
+/// Die Verstimmung der Stimme zaehlt ab diesem Gewicht und dieser Einigkeit.
+const TUNED: (f32, f32) = (1.5, 0.6);
+const PATIENCE: Patience = Patience {
+    step: 0.03,
+    sway: 0.09,
+    most: 0.15,
+};
+
+/// Eine Tonart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    /// Grundton, 0 ist C.
+    pub root: u8,
+    /// Moll statt Dur.
+    pub minor: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sung {
+    /// Mittlere Tonhoehe in Halbtoenen.
+    pitch: f32,
+    weight: f32,
+    last: bool,
+}
+
+/// Hoert die Tonhoehe mit und fuehrt die Tonart nach.
+pub struct KeyFinder {
+    melody: Melody,
+    /// Summe und Dauer der laufenden Note.
+    sum: f32,
+    secs: f32,
+    quiet: f32,
+    sung: [Sung; NOTES],
+    count: usize,
+    logs: [[[f32; 12]; 2]; 2],
+    notes: u16,
+    key: Option<Key>,
+    sure: f32,
+    offset: f32,
+}
+
+impl KeyFinder {
+    pub fn new() -> Self {
+        let ln = |t: [[f32; 12]; 2]| t.map(|row| row.map(f32::ln));
+        Self {
+            melody: Melody::default(),
+            sum: 0.0,
+            secs: 0.0,
+            quiet: 0.0,
+            sung: [Sung::default(); NOTES],
+            count: 0,
+            logs: [ln(PROFILES), ln(ENDINGS)],
+            notes: ALL,
+            key: None,
+            sure: 0.0,
+            offset: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let logs = self.logs;
+        *self = Self {
+            logs,
+            ..Self::new()
+        };
+    }
+
+    /// Erlaubte Toene, Bit 0 ist C.
+    pub fn notes(&self) -> u16 {
+        self.notes
+    }
+
+    pub fn key(&self) -> Option<Key> {
+        self.key
+    }
+
+    /// Wahrscheinlichkeit des besten Vorrats von 0 bis 1.
+    pub fn sure(&self) -> f32 {
+        self.sure
+    }
+
+    /// Verstimmung der Stimme in Halbtoenen, 0 solange sie nicht eindeutig ist.
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    /// Eine Auswertung der Erkennung, `None` ohne Ton.
+    pub fn hear(&mut self, pitch: Option<f32>, hop: f32) {
+        let Some(pitch) = pitch else {
+            let before = self.quiet;
+            self.quiet += hop;
+            if before == 0.0 {
+                self.finish();
+                self.melody.clear();
+            }
+            if before < REST && self.quiet >= REST && self.count > 0 {
+                self.sung[(self.count - 1) % NOTES].last = true;
+                self.decide();
+            }
+            return;
+        };
+        self.quiet = 0.0;
+        if self.melody.follow(pitch - self.offset, ALL, PATIENCE, hop) {
+            self.finish();
+        }
+        // Das Gleiten zur naechsten Note gehoert zu keiner von beiden.
+        if !self.melody.wavers() && self.melody.age() > 0.03 {
+            self.sum += pitch * hop;
+            self.secs += hop;
+        }
+    }
+
+    /// Traegt die laufende Note ein.
+    fn finish(&mut self) {
+        let (sum, secs) = (self.sum, self.secs);
+        (self.sum, self.secs) = (0.0, 0.0);
+        if secs < LENGTH.0 {
+            return;
+        }
+        self.sung[self.count % NOTES] = Sung {
+            pitch: sum / secs,
+            weight: WEIGHT * secs.min(LENGTH.1).sqrt(),
+            last: false,
+        };
+        self.count += 1;
+        self.decide();
+    }
+
+    /// Die letzten Noten, neueste zuerst, mit ihrem Gewicht nach dem Vergessen.
+    fn recent(&self) -> impl Iterator<Item = (Sung, f32)> {
+        let mut fade = 1.0;
+        (1..=self.count.min(NOTES)).map(move |back| {
+            let s = self.sung[(self.count - back) % NOTES];
+            fade *= FADE;
+            (s, s.weight * fade)
+        })
+    }
+
+    fn tune(&mut self) {
+        let (mut re, mut im, mut all) = (0.0f32, 0.0f32, 0.0f32);
+        for (s, w) in self.recent() {
+            let (sin, cos) = (std::f32::consts::TAU * s.pitch.fract()).sin_cos();
+            re += w * cos;
+            im += w * sin;
+            all += w;
+        }
+        let clear = re.hypot(im) > TUNED.1 * all && all > TUNED.0;
+        self.offset = if clear {
+            im.atan2(re) / std::f32::consts::TAU
+        } else {
+            0.0
+        };
+    }
+
+    fn decide(&mut self) {
+        self.tune();
+        let (mut share, mut ends, mut times) = ([0.0f32; 12], [0.0f32; 12], [0usize; 12]);
+        for (s, w) in self.recent() {
+            // Zwischen zwei Noten zaehlt der Ton fuer beide.
+            let at = s.pitch - self.offset;
+            let low = at.floor();
+            let part = ((at - low - 0.25) / 0.5).clamp(0.0, 1.0);
+            let class = (low as i32).rem_euclid(12) as usize;
+            for (class, w) in [(class, w * (1.0 - part)), ((class + 1) % 12, w * part)] {
+                share[class] += w;
+                times[class] += usize::from(w > 0.1);
+                if s.last {
+                    ends[class] += END_WEIGHT * w;
+                }
+            }
+        }
+        let score = |root: usize, mode: usize| -> f32 {
+            (0..12)
+                .map(|step| {
+                    let class = (root + step) % 12;
+                    share[class] * self.logs[0][mode][step] + ends[class] * self.logs[1][mode][step]
+                })
+                .sum()
+        };
+        let mut chance: [[f32; 2]; 12] =
+            std::array::from_fn(|root| std::array::from_fn(|mode| score(root, mode)));
+        let top = chance.iter().flatten().copied().fold(f32::MIN, f32::max);
+        for c in chance.iter_mut().flatten() {
+            *c = (*c - top).exp();
+        }
+        let sum: f32 = chance.iter().flatten().sum();
+        // Dur und paralleles Moll zusammen, der Index ist der Grundton in Dur.
+        let sets: [f32; 12] =
+            std::array::from_fn(|root| (chance[root][0] + chance[(root + 9) % 12][1]) / sum);
+        let total: f32 = share.iter().sum();
+        let mut notes = 0;
+        for class in 0..12usize {
+            let likely: f32 = (0..12)
+                .filter(|root| MAJOR >> ((class + 12 - root) % 12) & 1 == 1)
+                .map(|root| sets[root])
+                .sum();
+            let had = self.notes >> class & 1 == 1;
+            let own = share[class] > OWN.0 * total && times[class] >= OWN.1;
+            if likely > if had { LEAVE } else { ENTER } || own {
+                notes |= 1 << class;
+            }
+        }
+        self.notes = notes;
+        let (best, sure) = sets
+            .iter()
+            .enumerate()
+            .fold((0, 0.0), |m, (i, &s)| if s > m.1 { (i, s) } else { m });
+        self.sure = sure;
+        let set_of = |key: Key| (usize::from(key.root) + if key.minor { 3 } else { 0 }) % 12;
+        let known = self.key.map(set_of);
+        if sure > SURE.0 {
+            // Zwischen Dur und Moll entscheidet ein deutlicher Vorsprung, sonst bleibt es dabei.
+            let (major, minor) = (chance[best][0], chance[(best + 9) % 12][1]);
+            let was_minor = self.key.filter(|_| known == Some(best)).map(|k| k.minor);
+            let minor = match was_minor {
+                Some(true) => major < 2.0 * minor,
+                Some(false) => minor > 2.0 * major,
+                None => minor > major,
+            };
+            self.key = Some(Key {
+                root: if minor { (best + 9) % 12 } else { best } as u8,
+                minor,
+            });
+        } else if known.is_some_and(|set| sets[set] < SURE.1) {
+            self.key = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
