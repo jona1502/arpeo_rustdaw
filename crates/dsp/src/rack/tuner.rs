@@ -219,8 +219,9 @@ const SHORT_SECS: f64 = 0.002;
 /// Dann liegt eine Marke mindestens so viele Perioden zurueck. Naeher am Jetzt waere sie nur
 /// geschaetzt.
 const BEHIND: f64 = 0.5;
-/// Mehr als das zaehlen Kopie und Stuecke zusammen nie. So wird kein Puls lauter als dieses
-/// Vielfache des Eingangs, auch wenn sich beim Umschalten oder Transponieren mehrere ueberlagern.
+/// Mehr als das zaehlen die Stuecke in der Mitte eines Pulses zusammen nicht. So wird keiner viel
+/// lauter als der Eingang, auch wenn sich beim Umschalten oder Transponieren mehrere ueberlagern.
+/// Begrenzt wird jedes Stueck fuer sich: eine Grenze je Sample knickt und zerrt.
 const MOST: f32 = 1.15;
 /// So viele Halbtoene hebt eine Melodie die Stimme hoechstens, darueber gilt ihre Note eine Oktave
 /// tiefer. Bei 28 liegen elf Stuecke zugleich uebereinander.
@@ -279,7 +280,30 @@ struct Grain {
     speed: f64,
     table: usize,
     gain: f32,
+    /// Verstaerkung, bevor [`MOST`] sie begrenzt.
+    wanted: f32,
     on: bool,
+}
+
+impl Grain {
+    /// Verlauf der beiden Flanken zur Zeit `at`, 1 dazwischen.
+    fn weight(&self, at: f64) -> f64 {
+        let (away, gone) = (at - self.centre, at - self.fall.0);
+        if away <= -self.left || gone >= self.fall.1 {
+            return 0.0;
+        }
+        let rise = if away < 0.0 {
+            hann(-away / self.left)
+        } else {
+            1.0
+        };
+        let fall = if gone > 0.0 {
+            hann(gone / self.fall.1)
+        } else {
+            1.0
+        };
+        rise * fall
+    }
 }
 
 /// Anteil des unveraenderten Signals.
@@ -393,6 +417,7 @@ impl Tuner {
                 speed: 1.0,
                 table: 0,
                 gain: 0.0,
+                wanted: 0.0,
                 on: false,
             }; GRAINS],
             lowered: (0, 0),
@@ -769,6 +794,18 @@ impl Tuner {
                 .max(SHORT_SECS * f64::from(self.sr) / period)
                 .min(1.0)
         });
+        // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
+        let wanted = if self.flank.is_some() {
+            1.0
+        } else {
+            (ratio * speed.max(1.0)).sqrt() as f32
+        };
+        // Was die Stuecke davor in der Mitte noch beitragen, bringt danach das naechste noch einmal.
+        let before: f64 = (self.grains.iter().filter(|g| g.on))
+            .map(|g| f64::from(g.wanted) * g.weight(centre))
+            .sum();
+        let sides = if self.flank.is_some() { 1.0 } else { 2.0 };
+        let total = wanted + (sides * before) as f32;
         let grain = Grain {
             centre,
             left,
@@ -782,12 +819,8 @@ impl Tuner {
             back: whole as u64,
             lag: back,
             kernel: self.sinc.kernel((whole - back) as f32),
-            // Wurzel, damit eine hoehere Stimme mit weniger Teiltoenen gleich laut bleibt.
-            gain: if self.flank.is_some() {
-                1.0
-            } else {
-                (ratio * speed.max(1.0)).sqrt() as f32
-            },
+            gain: wanted * MOST / total.max(MOST),
+            wanted,
             on: true,
         };
         if let Some(slot) = self.grains.iter_mut().find(|g| !g.on) {
@@ -817,7 +850,6 @@ impl Tuner {
             Dry::In(end, len) => hann((end - now) / len),
         } as f32;
         let mut wet = dry.map(|v| v * level);
-        let mut total = level;
         for g in self.grains.iter_mut().filter(|g| g.on) {
             let away = now - g.centre;
             let gone = now - g.fall.0;
@@ -828,14 +860,7 @@ impl Tuner {
             if away < -g.left {
                 continue;
             }
-            let mut w = g.gain;
-            if away < 0.0 {
-                w *= hann(-away / g.left) as f32;
-            }
-            if gone > 0.0 {
-                w *= hann(gone / g.fall.1) as f32;
-            }
-            total += w;
+            let w = g.gain * g.weight(now) as f32;
             if g.speed == 1.0 {
                 let at = self.now.wrapping_sub(g.back);
                 for (out, line) in wet.iter_mut().zip(&self.lines) {
@@ -852,8 +877,7 @@ impl Tuner {
                 *out += w * line.read(at, &kernel);
             }
         }
-        let trim = MOST / total.max(MOST);
-        (dry, wet.map(|v| v * trim))
+        (dry, wet)
     }
 }
 
