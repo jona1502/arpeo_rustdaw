@@ -12,7 +12,7 @@ impl SongPage {
 
     /// Legt aus den Dateien `midi` Clips auf Instrumentenspuren an, dazu Clips aus den Audio
     /// Dateien `audio` derselben Ablage. Gelesen wird im Hintergrund, danach folgt ein Edit
-    /// ([`SongEvent::ImportMidi`], für Audio davor ein eigener) und eine gemeinsame Meldung.
+    /// ([`SongEvent::ImportMidi`], für Audio danach ein eigener) und eine gemeinsame Meldung.
     pub fn import_midi(
         &mut self,
         midi: Vec<PathBuf>,
@@ -45,12 +45,18 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
-        let report = (!audio.is_empty()).then(|| self.place_audio(audio, target, cx));
         let plan = plan_midi_import(&mut self.project, &self.theme, midi, target);
         if let Some(edit) = plan.edit {
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::ImportMidi(Box::new(edit)));
         }
+        // Erst danach: ein leeres Projekt hat jetzt das Tempo der Datei, die Länge des Audios hängt
+        // daran. Beides beginnt an derselben Stelle.
+        let target = DropTarget {
+            tick: plan.start,
+            ..target
+        };
+        let report = (!audio.is_empty()).then(|| self.place_audio(audio, target, cx));
         let text = match &report {
             Some(report) => format!("{}, {}", plan.message, report.message()),
             None => plan.message,
