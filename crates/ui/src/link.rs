@@ -160,6 +160,14 @@ pub trait EngineLink: 'static {
         None
     }
 
+    /// Die Absenkung des Insert Platzes im letzten Block in dB als positive Zahl (ADR 0067). 0
+    /// ohne Wiedergabe, im Bypass und bei Effekten ohne Absenkung. Wer nichts misst, ignoriert es
+    /// (Voreinstellung).
+    fn insert_reduction(&self, target: (InsertOwner, usize)) -> f32 {
+        let _ = target;
+        0.0
+    }
+
     /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
     fn take_recordings(&mut self) -> Vec<Recorded> {
         Vec::new()

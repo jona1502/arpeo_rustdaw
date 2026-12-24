@@ -1496,6 +1496,11 @@ impl BridgeCore {
         self.spectrum.as_mut()?.poll()
     }
 
+    /// Absenkung des Effekts im Platz `slot` der Spur (`None` ist der Master) in dB (ADR 0067).
+    pub fn insert_reduction(&self, _track: Option<TrackId>, _slot: usize) -> f32 {
+        0.0
+    }
+
     /// Wie [`Self::set_insert_param`] für den Master Platz `slot`.
     pub fn set_master_insert_param(
         &mut self,
@@ -3578,6 +3583,34 @@ mod tests {
         core.set_analyzer(None);
         assert_eq!(core.spectrum.as_ref().and_then(|p| p.request()), None);
         assert!(core.poll_spectrum().is_none());
+    }
+
+    #[test]
+    fn the_reduction_of_a_song_track_and_the_master_arrives() {
+        let (mut core, mut engine) = BridgeCore::demo(SR);
+        let (out, inbox) = crate::plan_link::plan_channel();
+        core.connect_plans(inbox);
+        out.send_inserts(vec![limiter_on(4, 0)]);
+        out.send_plan(dc_plan(1), vec![TrackId(4)]);
+        let _ = events(&mut core);
+        core.set_insert_param(TrackId(4), 0, InsertKind::Limiter, 0, -30.0);
+        assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0);
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        let db = core.insert_reduction(Some(TrackId(4)), 0);
+        assert!(db > 3.0, "{db}");
+        for (track, slot) in [(Some(TrackId(4)), 1), (Some(TrackId(99)), 0), (None, 0)] {
+            assert_eq!(core.insert_reduction(track, slot), 0.0, "{track:?} {slot}");
+        }
+        core.send(Command::Stop);
+        let _ = last_left(&mut engine, 256);
+        assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0, "gestoppt");
+        // Eine neue Engine beginnt ohne Absenkung.
+        core.send(Command::Play);
+        let _ = last_left(&mut engine, 9_600);
+        let (_fresh, handle) = new_engine(SR);
+        core.adopt(handle);
+        assert_eq!(core.insert_reduction(Some(TrackId(4)), 0), 0.0);
     }
 
     #[test]

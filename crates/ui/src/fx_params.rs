@@ -124,6 +124,12 @@ impl FxKind {
         }
     }
 
+    /// Voller Ausschlag der Anzeige der Absenkung in dB, `None` bei Arten, die nichts absenken.
+    /// Ein Test in `app` vergleicht das mit `InsertFx::reduction_db` der Engine.
+    pub fn reduction_range(self) -> Option<f32> {
+        None
+    }
+
     /// Anzahl der Parameter, wie `InsertKind::param_count` der Engine.
     pub fn param_count(self) -> usize {
         match self {
