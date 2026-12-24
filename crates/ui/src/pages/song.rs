@@ -44,8 +44,8 @@ use crate::song::demo::{empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
-    clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
-    target_rejects_audio, tempo_source_path,
+    clip_audio_path, drop_log_line, drop_start, plan_import_at, plan_new_track_clip,
+    plan_recording, probe_files, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, InsertEdit};
 use crate::song::lane_rows::LanesShown;
@@ -913,7 +913,9 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
-        let report = self.place_audio(probed, target, cx);
+        let first = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        let start = |seconds| drop_start(first, target, seconds);
+        let report = self.place_audio(probed, target, start, cx);
         cx.emit(SongEvent::Status(report.message()));
         if !report.file_paths.is_empty() {
             cx.emit(SongEvent::AudioImported(report.file_paths));
@@ -926,14 +928,16 @@ impl SongPage {
         &mut self,
         probed: Vec<crate::song::import::Probed>,
         target: DropTarget,
+        start: impl Fn(f64) -> Tick,
         cx: &mut Context<Self>,
     ) -> ImportReport {
-        let plan = plan_import(
+        let plan = plan_import_at(
             &mut self.project,
             &mut self.assets.borrow_mut(),
             &self.theme,
             probed,
             target,
+            start,
         );
         if let Some(edit) = plan.edit {
             self.imported = edit.entries.iter().map(|e| e.clip.id).collect();
