@@ -1115,8 +1115,7 @@ impl AudioLoop {
             } else {
                 self.read_input(&mut inputs, frames);
                 events.clear();
-                self.take_params(&mut events);
-                self.take_automation(&mut events);
+                self.take_values(&mut events);
                 self.take_notes(&mut events, &mut panic, frames as u32);
                 let input_audio = in_ports.with_input_buffers(inputs.iter_mut().map(|port| {
                     AudioPortBuffer {
@@ -1200,6 +1199,13 @@ impl AudioLoop {
                 dst.store(src.to_bits(), Ordering::Relaxed);
             }
         }
+    }
+
+    /// Alle Parameter Werte. Die Automation kommt zuerst: liegt sie noch aus der Zeit vor einer
+    /// Pause im Ring, gewinnt der Wert, den der Nutzer danach gesetzt hat.
+    fn take_values(&self, events: &mut EventBuffer) {
+        self.take_automation(events);
+        self.take_params(events);
     }
 
     fn take_params(&self, events: &mut EventBuffer) {
@@ -1304,7 +1310,7 @@ impl AudioLoop {
             return;
         };
         events.clear();
-        self.take_params(events);
+        self.take_values(events);
         let asked = self.signals.flush.swap(false, Ordering::AcqRel);
         if events.is_empty() && !asked {
             return;
