@@ -222,7 +222,11 @@ const BEHIND: f64 = 0.5;
 /// Mehr als das zaehlen Kopie und Stuecke zusammen nie. So wird kein Puls lauter als dieses
 /// Vielfache des Eingangs, auch wenn sich beim Umschalten oder Transponieren mehrere ueberlagern.
 const MOST: f32 = 1.15;
-const GRAINS: usize = 10;
+/// So viele Halbtoene hebt eine Melodie die Stimme hoechstens, darueber gilt ihre Note eine Oktave
+/// tiefer. Bei 28 liegen elf Stuecke zugleich uebereinander.
+const HIGHEST: f32 = 28.0;
+/// Platz dafuer und fuer Vibrato, Stimmung und den Wechsel der Periode.
+const GRAINS: usize = 16;
 
 /// Was der Effekt gerade hoert und tut, fuer die Anzeige.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -313,6 +317,8 @@ pub struct Tuner {
     /// Zeit in Samples ab 0.
     now: u64,
     grains: [Grain; GRAINS],
+    /// Note der Melodie und um wie viele Oktaven sie tiefer gilt.
+    lowered: (i32, i32),
     /// Mitte des naechsten Stuecks.
     next: f64,
     /// Breite der naechsten steigenden Flanke in Perioden, `None` solange sich die Stuecke ganz
@@ -389,6 +395,7 @@ impl Tuner {
                 gain: 0.0,
                 on: false,
             }; GRAINS],
+            lowered: (0, 0),
             next: 0.0,
             flank: None,
             width: 1.0,
@@ -509,6 +516,7 @@ impl Tuner {
             let exact = self.choice(OCTAVE) == 1;
             (self.guide).follow((cue, at, self.sr), pitch, (new, late), exact, hop)
         });
+        let guided = guided.map(|note| self.within_reach(note, pitch, new));
         // Ein neuer Ton beginnt gleich auf der Note, ein laufender gleitet hin.
         self.path = guided.map(|note| match self.path {
             _ if new => note as f32,
@@ -541,6 +549,18 @@ impl Tuner {
         let swell = ease((self.melody.age() - delay) / SWELL_SECS);
         let sway = depth * swell * (std::f32::consts::TAU * self.turn).sin();
         self.finish(pitch, Some(note), sway + self.sung, tuning, hop);
+    }
+
+    /// Die Note der Melodie, um Oktaven tiefer, wenn sie zu weit ueber der Stimme liegt. Im selben
+    /// Ton kommt sie nicht wieder hoch.
+    fn within_reach(&mut self, note: i32, pitch: f32, new: bool) -> i32 {
+        let far = note as f32 + self.values[TRANSPOSE].round() - pitch - HIGHEST;
+        let least = (far / 12.0).ceil().max(0.0) as i32;
+        self.lowered = match self.lowered {
+            (held, octaves) if held == note && !new => (note, octaves.max(least)),
+            _ => (note, least),
+        };
+        note - 12 * self.lowered.1
     }
 
     /// Fuehrt `shift` im Modus "Natuerlich" nach.
@@ -854,6 +874,7 @@ impl Effect for Tuner {
         self.guide.clear();
         (self.target, self.tone, self.path) = (None, None, None);
         (self.shift, self.effort, self.lean) = (0.0, 0.0, 0.0);
+        self.lowered = (0, 0);
         self.notes = if self.auto() {
             self.finder.notes()
         } else {
