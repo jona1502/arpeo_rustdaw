@@ -1,10 +1,15 @@
 //! Bausteine fuer Tonhoehen Effekte: Leitung, gebrochenes Lesen, Abwaertstaster und die
 //! Erkennung der Grundperiode.
 //!
-//! Die Erkennung ist YIN auf einem auf etwa 12 kHz herabgesetzten Signal. Die Differenzfunktion
-//! waechst mit jedem Sample fuer alle Perioden ein Stueck, dadurch gibt es keinen Block, der
-//! die ganze Arbeit traegt. Alle 2 ms wird aus Teilsummen ausgewertet, ohne Subtraktion, also
-//! ohne Drift.
+//! Die Erkennung vergleicht auf einem auf etwa 12 kHz herabgesetzten Signal jede Periode mit der
+//! vorigen: Energie des Unterschieds durch Energie beider Fenster, 0 ist genau periodisch. Kurze
+//! Perioden rechnen mit kurzem Fenster, dadurch steht ein hoher Ton schneller. Die Summen wachsen
+//! mit jedem Sample fuer alle Perioden ein Stueck, es gibt also keinen Block, der die ganze Arbeit
+//! traegt.
+//!
+//! Alle 2 ms gibt es mehrere Kandidaten. Eine laufende Pfadsuche (Viterbi) waehlt die Folge mit
+//! den kleinsten Kosten: ein Sprung um eine Oktave oder ein Aussetzer muss sich ueber mehrere
+//! Auswertungen lohnen, ein einzelner Ausreisser setzt sich nicht durch.
 
 use crate::effect::prefaulted_line;
 use std::f64::consts::{PI, TAU};
@@ -22,9 +27,46 @@ const LAGS: usize = 304;
 const BLOCK: usize = 24;
 /// Teilsummen, zusammen 16 ms.
 const BLOCKS: usize = 8;
-/// Ab dieser Guete gilt ein Laut als stimmhaft, und bis hier bleibt er es.
-const VOICED_ON: f32 = 0.15;
-const VOICED_KEEP: f32 = 0.3;
+/// Mindestens so viele Teilsummen, auch bei kurzen Perioden.
+const SHORTEST: usize = 4;
+/// Kandidaten je Auswertung und die groesste Stoerung, bei der einer zaehlt.
+const PATHS: usize = 8;
+const WORST: f32 = 0.6;
+/// Kosten eines Lauts ohne Tonhoehe: laut und, ab [`FAINT`] dB unter der Stimme, leise. Leises ist
+/// eher Uebersprechen oder Raum.
+const UNVOICED: (f32, f32) = (0.3, 0.08);
+const FAINT: (f32, f32) = (-14.0, -32.0);
+/// Der Vergleichspegel der Stimme sinkt so schnell in dB je Sekunde.
+const FORGET: f32 = 3.0;
+/// Zuschlag je Oktave tiefer, denn jedes Vielfache der Periode passt ebenso gut.
+const DEEPER: f32 = 0.04;
+/// So viele Oktaven unter der hoechsten Tonhoehe zaehlt nur die Stoerung.
+const MIDDLE: f32 = 1.3;
+/// Kosten, um einen Ton zu beginnen und zu beenden.
+const TOGGLE: (f32, f32) = (0.6, 0.25);
+/// Zuschlag je Oktave, um die ein Kandidat ausserhalb der gewohnten Lage der Stimme liegt. Sie
+/// reicht so viele Oktaven um die Mitte, die sich ueber so viele Auswertungen bildet.
+const STRANGE: f32 = 0.15;
+const REACH: f32 = 1.0;
+const HABIT: f32 = 1_000.0;
+/// Kosten eines Sprungs nach oben und unten, fuer einen jungen und einen gehaltenen Ton.
+const JUMP_UP: (f32, f32) = (0.3, 0.8);
+const JUMP_DOWN: (f32, f32) = (0.3, 3.0);
+/// So viele Auswertungen, bis ein Ton als gehalten gilt.
+const HELD: f32 = 50.0;
+/// Knarren halbiert scheinbar die Tonhoehe. Ein gehaltener Ton darf dann so viel mehr Stoerung
+/// haben als seine doppelte Periode, fuer so viele Auswertungen.
+const CREAK: (f32, f32) = (0.0, 200.0);
+/// Groesster stetiger Schritt je Auswertung in Oktaven.
+const SLIDE: f32 = 0.06;
+/// Vielfache der Periode verfeinern die Messung, solange sie so gut passen.
+const FINE: f32 = 0.15;
+/// Groesste Aenderung des Abstands zwischen Grundton und Energie je Marke (1 Cent). Bis zu
+/// diesem Winkel sitzt ein Stueck gut genug, dann aendert sich nichts.
+const LEAD_STEP: f64 = 0.003;
+const LEAD_FREE: f64 = 0.4;
+/// Platz fuer Summen der Leistung.
+const POWERS: usize = 1_024;
 /// Leistung bei -60 dBFS, darunter gilt alles als Stille.
 const SILENCE: f32 = 1.0e-6;
 /// Groesster Eingangswert der Erkennung, haelt Quadrate endlich.
@@ -204,18 +246,45 @@ pub struct Tracker {
     count: u64,
     /// Teilsummen der Differenzfunktion, Index 0 ist die laengste Periode.
     sums: [[f32; LAGS]; BLOCKS],
-    energy: [f32; BLOCKS],
     block: usize,
     fill: usize,
-    blocks: usize,
-    diff: [f32; LAGS + 1],
-    norm: [f32; LAGS + 1],
+    /// Laufende Summe der Leistung nach jedem Sample.
+    power: [f64; POWERS],
+    /// Stoerung je Periode von 0 (periodisch) bis 2.
+    noise: [f32; LAGS + 1],
+    paths: [Path; PATHS],
+    /// Kosten des Pfads, der gerade keinen Ton hat.
+    silent: f32,
+    /// Mitte der Stimmlage als Logarithmus der Periode und die Zahl der Auswertungen dahinter.
+    habit: (f32, f32),
+    /// Lautester Pegel der letzten Zeit in dB.
+    loud: f32,
     rate: f32,
     lags: (usize, usize),
     period: Option<f32>,
     /// Lage der Energie gegen die Phase des Grundtons, langsam geglaettet.
     lead: (f64, f64),
+    /// Benutzter Abstand als Winkel, folgt `lead` nur langsam. `None` am Beginn eines Tons.
+    held: Option<f64>,
 }
+
+/// Ein Kandidat mit den Kosten des besten Wegs dorthin.
+#[derive(Clone, Copy)]
+struct Path {
+    lag: f32,
+    cost: f32,
+    /// Auswertungen, seit der Weg ohne Sprung laeuft.
+    age: f32,
+    /// Auswertungen, fuer die ihm Knarren nachgesehen wurde.
+    creak: f32,
+}
+
+const NO_PATH: Path = Path {
+    lag: 1.0,
+    cost: f32::MAX,
+    age: 0.0,
+    creak: 0.0,
+};
 
 /// Addiert `x` mal den konjugierten Zeiger.
 fn project(sum: &mut (f64, f64), x: f64, (sin, cos): (f64, f64)) {
@@ -240,16 +309,19 @@ impl Tracker {
             line: Line::new(2 * LAGS),
             count: 0,
             sums: [[0.0; LAGS]; BLOCKS],
-            energy: [0.0; BLOCKS],
             block: 0,
             fill: 0,
-            blocks: BLOCKS,
-            diff: [0.0; LAGS + 1],
-            norm: [1.0; LAGS + 1],
+            power: [0.0; POWERS],
+            noise: [1.0; LAGS + 1],
+            paths: [NO_PATH; PATHS],
+            silent: 0.0,
+            habit: (0.0, 0.0),
+            loud: -60.0,
             rate: TRACK_HZ,
             lags: (1, LAGS),
             period: None,
-            lead: (1.0, 0.0),
+            lead: (0.0, 0.0),
+            held: None,
         };
         t.set_sample_rate(sr);
         t
@@ -262,12 +334,11 @@ impl Tracker {
         self.reset();
     }
 
-    /// Bereich der Tonhoehe in Hz. Ein hoeherer Beginn rechnet mit kuerzerem Fenster.
+    /// Bereich der Tonhoehe in Hz.
     pub fn set_range(&mut self, low: f32, high: f32) {
         let longest = (self.rate / low.max(MIN_HZ)).ceil() as usize + 2;
         let longest = longest.clamp(8, LAGS - 1);
         self.lags = (((self.rate / high) as usize).clamp(2, longest - 4), longest);
-        self.blocks = longest.div_ceil(BLOCK).clamp(3, BLOCKS);
     }
 
     pub fn reset(&mut self) {
@@ -275,10 +346,14 @@ impl Tracker {
         self.line.clear();
         self.count = 0;
         self.sums = [[0.0; LAGS]; BLOCKS];
-        self.energy = [0.0; BLOCKS];
+        self.power = [0.0; POWERS];
+        self.noise = [1.0; LAGS + 1];
+        self.paths = [NO_PATH; PATHS];
+        (self.silent, self.loud) = (0.0, -60.0);
+        self.habit = (0.0, 0.0);
         (self.block, self.fill) = (0, 0);
         self.period = None;
-        self.lead = (1.0, 0.0);
+        (self.lead, self.held) = ((0.0, 0.0), None);
     }
 
     /// Dauer zwischen zwei Auswertungen in Sekunden.
@@ -301,7 +376,8 @@ impl Tracker {
         for (sum, y) in self.sums[self.block].iter_mut().zip(past) {
             *sum += (x - y) * (x - y);
         }
-        self.energy[self.block] += x * x;
+        let before = self.power[(self.count as usize + POWERS - 1) % POWERS];
+        self.power[self.count as usize % POWERS] = before + f64::from(x * x);
         self.count += 1;
         self.fill += 1;
         if self.fill < BLOCK {
@@ -311,55 +387,163 @@ impl Tracker {
         self.evaluate();
         self.block = (self.block + 1) % BLOCKS;
         self.sums[self.block] = [0.0; LAGS];
-        self.energy[self.block] = 0.0;
         true
     }
 
+    /// Leistung der `len` Werte, die `back` Werte vor dem neuesten enden.
+    fn energy(&self, back: usize, len: usize) -> f32 {
+        let at = |back: usize| self.power[(self.count as usize + 2 * POWERS - 1 - back) % POWERS];
+        (at(back) - at(back + len)).max(0.0) as f32
+    }
+
+    /// Blocks im Fenster einer Periode, mindestens so lang wie sie selbst.
+    fn blocks(lag: usize) -> usize {
+        lag.div_ceil(BLOCK).clamp(SHORTEST, BLOCKS)
+    }
+
     fn evaluate(&mut self) {
-        let used = |back: usize| (self.block + BLOCKS - back) % BLOCKS;
-        let energy: f32 = (0..self.blocks).map(|b| self.energy[used(b)]).sum();
-        let was = self.period.take();
-        if energy < SILENCE * (self.blocks * BLOCK) as f32 {
-            return;
-        }
-        self.diff = [0.0; LAGS + 1];
-        for back in 0..self.blocks {
-            let sums = &self.sums[used(back)];
-            for (d, s) in self.diff[1..].iter_mut().zip(sums.iter().rev()) {
-                *d += s;
+        self.compare();
+        let (low, high) = self.lags;
+        let mean = self.energy(0, 4 * BLOCK) / (4 * BLOCK) as f32;
+        let level = 10.0 * mean.max(1.0e-12).log10();
+        self.loud = level.max(self.loud - FORGET * self.hop_secs()).max(-60.0);
+        let faint = ((level - self.loud - FAINT.0) / (FAINT.1 - FAINT.0)).clamp(0.0, 1.0);
+        let unvoiced = UNVOICED.0 + (UNVOICED.1 - UNVOICED.0) * faint;
+        let mut found = [NO_PATH; PATHS];
+        let lowest = (low as f32).log2();
+        if mean >= SILENCE {
+            for lag in low..=high {
+                let (a, b, c) = (self.noise[lag - 1], self.noise[lag], self.noise[lag + 1]);
+                if b >= WORST || b > a || b > c {
+                    continue;
+                }
+                let away = vertex(a, b, c);
+                // Hoehe des Scheitels, bei kurzen Perioden liegt er oft zwischen zwei Werten.
+                let deep = (b - 0.25 * (a - c) * away).max(0.0);
+                let height = (lag as f32).log2();
+                let strange = ((height - self.habit.0).abs() - REACH).max(0.0);
+                let known = (4.0 * self.habit.1 / HABIT).min(1.0);
+                let cost = deep + DEEPER * (height - lowest - MIDDLE) + STRANGE * known * strange;
+                // Der schlechteste Platz macht einem besseren Kandidaten Platz.
+                if let Some(slot) = found.iter_mut().max_by(|a, b| a.cost.total_cmp(&b.cost))
+                    && cost < slot.cost
+                {
+                    *slot = Path {
+                        lag: lag as f32 + away,
+                        cost,
+                        ..NO_PATH
+                    };
+                }
             }
         }
-        // Normieren mit dem Mittel aller kuerzeren Perioden (YIN).
-        let mut total = 0.0;
+        self.carry_on(&mut found);
+        let best_tone = self.paths.iter().map(|p| p.cost).fold(f32::MAX, f32::min);
+        for path in found.iter_mut().filter(|p| p.cost < f32::MAX) {
+            let double = ((2.0 * path.lag).round() as usize).min(LAGS - 1);
+            let calm = self.noise[double - 1..=double + 1].iter().copied();
+            let spared = (path.cost - calm.fold(f32::MAX, f32::min) - CREAK.0).max(0.0);
+            let (mut from, mut age, mut creak) = (self.silent + TOGGLE.0, 0.0, 0.0);
+            for old in self.paths.iter().filter(|p| p.cost < f32::MAX) {
+                let step = (old.lag / path.lag).log2();
+                let held = (old.age / HELD).min(1.0);
+                let smooth = step.abs() < SLIDE;
+                let cost = if smooth {
+                    0.5 * step.abs()
+                } else {
+                    let (young, long) = if step > 0.0 { JUMP_UP } else { JUMP_DOWN };
+                    young + (long - young) * held
+                };
+                // Knarren: jeder zweite Impuls ist schwach, der gehaltene Ton bleibt trotzdem.
+                let spare = smooth && old.age > HELD && old.creak < CREAK.1 && spared > 0.0;
+                let total = old.cost + cost - if spare { spared } else { 0.0 };
+                if total < from {
+                    from = total;
+                    age = if smooth { old.age + 1.0 } else { 0.0 };
+                    creak = match (smooth, spare) {
+                        (true, true) => old.creak + 1.0,
+                        (true, false) => (old.creak - 1.0).max(0.0),
+                        _ => 0.0,
+                    };
+                }
+            }
+            path.cost += from;
+            (path.age, path.creak) = (age, creak);
+        }
+        let silent = self.silent.min(best_tone + TOGGLE.1) + unvoiced;
+        // Kosten bleiben klein, nur ihr Abstand zaehlt.
+        let least = found.iter().map(|p| p.cost).fold(silent, f32::min);
+        self.silent = silent - least;
+        for path in found.iter_mut().filter(|p| p.cost < f32::MAX) {
+            path.cost -= least;
+        }
+        self.paths = found;
+        let was = self.period.take();
+        if self.silent > 0.0 {
+            let best = found.iter().find(|p| p.cost <= 0.0);
+            if let Some(path) = best.filter(|p| p.age > 0.5 * HELD) {
+                self.habit.1 = (self.habit.1 + 1.0).min(HABIT);
+                self.habit.0 += (path.lag.log2() - self.habit.0) / self.habit.1;
+            }
+            let best = best.map(|p| p.lag);
+            self.period = best.map(|lag| self.refine((lag.round() as usize).clamp(low, high)));
+        }
+        if was.is_none() {
+            (self.lead, self.held) = ((0.0, 0.0), None);
+        }
+    }
+
+    /// Ein gehaltener Ton bleibt Kandidat, auch wenn seine Senke kurz verschwindet.
+    fn carry_on(&self, found: &mut [Path; PATHS]) {
+        let Some(old) = self.paths.iter().find(|p| p.cost <= 0.0 && p.age > HELD) else {
+            return;
+        };
+        if self.silent <= 0.0
+            || (found.iter()).any(|p| p.cost < f32::MAX && (p.lag / old.lag).log2().abs() < SLIDE)
+        {
+            return;
+        }
+        let near = (old.lag as usize).clamp(2, LAGS - 2);
+        let best = (near - 1..=near + 2).min_by(|&a, &b| self.noise[a].total_cmp(&self.noise[b]));
+        if let (Some(slot), Some(lag)) = (
+            found.iter_mut().max_by(|a, b| a.cost.total_cmp(&b.cost)),
+            best,
+        ) {
+            *slot = Path {
+                lag: old.lag,
+                cost: self.noise[lag].min(WORST),
+                ..NO_PATH
+            };
+        }
+    }
+
+    /// Fuellt `noise` aus den Teilsummen.
+    fn compare(&mut self) {
+        self.noise = [0.0; LAGS + 1];
+        for back in 0..BLOCKS {
+            let sums = &self.sums[(self.block + BLOCKS - back) % BLOCKS];
+            // Kuerzere Perioden brauchen die aelteren Blocks nicht.
+            let first = if back < SHORTEST { 1 } else { back * BLOCK + 1 };
+            for (n, s) in self.noise[first..]
+                .iter_mut()
+                .zip(sums[..=LAGS - first].iter().rev())
+            {
+                *n += s;
+            }
+        }
         for lag in 1..=LAGS {
-            total += self.diff[lag];
-            self.norm[lag] = if total > 0.0 {
-                self.diff[lag] * lag as f32 / total
+            let len = Self::blocks(lag) * BLOCK;
+            let both = self.energy(0, len) + self.energy(lag, len);
+            self.noise[lag] = if both > 0.0 {
+                self.noise[lag] / both
             } else {
                 1.0
             };
-        }
-        let (low, high) = self.lags;
-        let is_dip =
-            |l: usize| self.norm[l] <= self.norm[l - 1] && self.norm[l] <= self.norm[l + 1];
-        let first = (low..=high).find(|&l| self.norm[l] < VOICED_ON && is_dip(l));
-        let lag = first.or_else(|| {
-            // Ein laufender Ton darf kurz unsauber sein, aber nicht springen.
-            let near = was? as usize;
-            let range = (near * 4 / 5).max(low)..=(near * 5 / 4 + 1).min(high);
-            range
-                .filter(|&l| self.norm[l] < VOICED_KEEP && is_dip(l))
-                .min_by(|&a, &b| self.norm[a].total_cmp(&self.norm[b]))
-        });
-        self.period = lag.map(|lag| self.refine(lag));
-        if was.is_none() {
-            self.lead = (1.0, 0.0);
         }
     }
 
     /// Genaue Periode: ein Vielfaches davon misst denselben Fehler mehrfach und ist feiner.
     fn refine(&self, lag: usize) -> f32 {
-        let at = |l: usize| l as f32 + vertex(self.diff[l - 1], self.diff[l], self.diff[l + 1]);
+        let at = |l: usize| l as f32 + vertex(self.noise[l - 1], self.noise[l], self.noise[l + 1]);
         let mut period = at(lag);
         for times in [2.0, 4.0, 8.0] {
             let centre = (period * times).round() as usize;
@@ -367,9 +551,9 @@ impl Tracker {
                 break;
             }
             let best = (centre - 2..=centre + 2)
-                .min_by(|&a, &b| self.diff[a].total_cmp(&self.diff[b]))
+                .min_by(|&a, &b| self.noise[a].total_cmp(&self.noise[b]))
                 .unwrap_or(centre);
-            if self.norm[best] > VOICED_ON || best.abs_diff(centre) == 2 {
+            if self.noise[best] > FINE || best.abs_diff(centre) == 2 {
                 break;
             }
             period = at(best) / times;
@@ -421,7 +605,16 @@ impl Tracker {
             // Der kleine feste Anteil haelt den Abstand bei einem reinen Sinus auf 0.
             self.lead.0 = self.lead.0 * 0.95 + re + 0.005;
             self.lead.1 = self.lead.1 * 0.95 + im;
-            tone.1.atan2(tone.0) + self.lead.1.atan2(self.lead.0)
+            let goal = self.lead.1.atan2(self.lead.0);
+            // Jede Bewegung hier verstimmt den Ausgang, deshalb nur am Einsatz frei.
+            let held = self.held.map_or(goal, |held| {
+                let away = goal - held;
+                let away = away - (away / TAU).round() * TAU;
+                let step = LEAD_STEP * ((away.abs() - LEAD_FREE) / LEAD_FREE).clamp(0.0, 1.0);
+                held + step.copysign(away)
+            });
+            self.held = Some(held);
+            tone.1.atan2(tone.0) + held
         } else {
             power.1.atan2(power.0)
         };
