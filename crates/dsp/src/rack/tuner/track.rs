@@ -44,6 +44,9 @@ const DEEPER: f32 = 0.04;
 const MIDDLE: f32 = 1.3;
 /// Kosten, um einen Ton zu beginnen und zu beenden.
 const TOGGLE: (f32, f32) = (0.8, 0.35);
+/// Unter dieser Stoerung wird ein Einsatz billiger, ganz ohne Stoerung kostet er nichts. Das gilt
+/// nur bis so viele dB unter dem Pegel der Stimme, sonst begaenne jeder leise Rest einen Ton.
+const CLEAR: (f32, f32) = (0.15, 4.0);
 /// Zuschlag je Oktave, um die ein Kandidat mehr als `REACH` Oktaven unter oder ueber der
 /// gewohnten Lage der Stimme liegt. Die Lage bildet sich ueber `HABIT` Auswertungen. Nach oben
 /// ist mehr als eine Oktave frei, sonst hielte sich eine zu tief begonnene Lage selbst.
@@ -66,6 +69,12 @@ const FINE: f32 = 0.15;
 /// diesem Winkel sitzt ein Stueck gut genug, dann aendert sich nichts.
 const LEAD_STEP: f64 = 0.003;
 const LEAD_FREE: f64 = 0.4;
+/// So viele Auswertungen bestimmen, wohin die Periode laeuft, und so viel davon gilt.
+const RECENT: usize = 8;
+/// So schnell lernt die Erkennung ungleicher Perioden je Marke.
+const UNEVEN: f64 = 0.15;
+const TREND: f32 = 0.5;
+
 /// Platz fuer Summen der Leistung.
 const POWERS: usize = 1_024;
 /// Leistung bei -60 dBFS, darunter gilt alles als Stille.
@@ -263,6 +272,11 @@ pub struct Tracker {
     rate: f32,
     lags: (usize, usize),
     period: Option<f32>,
+    /// Letzte Perioden als Logarithmus und wie viele davon zum laufenden Ton gehoeren.
+    recent: [f32; RECENT],
+    known: usize,
+    /// Wie sehr sich Abweichungen umkehren, ihre Groesse und die letzte, in Perioden.
+    uneven: (f64, f64, f64),
     /// Lage der Energie gegen die Phase des Grundtons, langsam geglaettet.
     lead: (f64, f64),
     /// Benutzter Abstand als Winkel, folgt `lead` nur langsam. `None` am Beginn eines Tons.
@@ -321,6 +335,9 @@ impl Tracker {
             rate: TRACK_HZ,
             lags: (1, LAGS),
             period: None,
+            recent: [0.0; RECENT],
+            known: 0,
+            uneven: (0.0, 0.0, 0.0),
             lead: (0.0, 0.0),
             held: None,
         };
@@ -353,7 +370,8 @@ impl Tracker {
         (self.silent, self.loud) = (0.0, -60.0);
         self.habit = (0.0, 0.0);
         (self.block, self.fill) = (0, 0);
-        self.period = None;
+        (self.period, self.known) = (None, 0);
+        self.uneven = (0.0, 0.0, 0.0);
         (self.lead, self.held) = ((0.0, 0.0), None);
     }
 
@@ -448,7 +466,17 @@ impl Tracker {
             let double = ((2.0 * path.lag).round() as usize).min(LAGS - 1);
             let calm = self.noise[double - 1..=double + 1].iter().copied();
             let spared = (path.cost - calm.fold(f32::MAX, f32::min) - CREAK.0).max(0.0);
-            let (mut from, mut age, mut creak) = (self.silent + TOGGLE.0, 0.0, 0.0);
+            // Ein Einsatz, der sofort sauber passt, braucht weniger Beleg.
+            let near = path.lag.round() as usize;
+            let rough = (self.noise[near - 1..=near + 1].iter().copied()).fold(f32::MAX, f32::min);
+            let loud = level > self.loud - CLEAR.1;
+            let clear = if loud {
+                1.0 - (rough / CLEAR.0).min(1.0)
+            } else {
+                0.0
+            };
+            let begin = TOGGLE.0 * (1.0 - clear);
+            let (mut from, mut age, mut creak) = (self.silent + begin, 0.0, 0.0);
             for old in self.paths.iter().filter(|p| p.cost < f32::MAX) {
                 let step = (old.lag / path.lag).log2();
                 let held = (old.age / HELD).min(1.0);
@@ -494,9 +522,42 @@ impl Tracker {
             let best = best.map(|p| p.lag);
             self.period = best.map(|lag| self.refine((lag.round() as usize).clamp(low, high)));
         }
+        self.remember();
         if was.is_none() {
+            self.uneven = (0.0, 0.0, 0.0);
             (self.lead, self.held) = ((0.0, 0.0), None);
         }
+    }
+
+    /// Merkt sich die Periode fuer den Blick voraus. Nach einem Sprung beginnt das neu.
+    fn remember(&mut self) {
+        let Some(period) = self.period else {
+            self.known = 0;
+            return;
+        };
+        let height = period.log2();
+        if self.known > 0 && (height - self.recent[RECENT - 1]).abs() > SLIDE {
+            self.known = 0;
+        }
+        self.recent.rotate_left(1);
+        self.recent[RECENT - 1] = height;
+        self.known = (self.known + 1).min(RECENT);
+    }
+
+    /// Aenderung der Periode in Oktaven je herabgesetztem Sample, eine Gerade durch die letzten
+    /// Werte.
+    fn slope(&self) -> f64 {
+        if self.known < RECENT {
+            return 0.0;
+        }
+        let mid = (RECENT - 1) as f32 / 2.0;
+        let (mut sum, mut norm) = (0.0, 0.0);
+        for (i, h) in self.recent.iter().enumerate() {
+            let x = i as f32 - mid;
+            sum += x * h;
+            norm += x * x;
+        }
+        f64::from(TREND * sum / (norm * BLOCK as f32))
     }
 
     /// Ein gehaltener Ton bleibt Kandidat, auch wenn seine Senke kurz verschwindet.
@@ -552,7 +613,7 @@ impl Tracker {
     fn refine(&self, lag: usize) -> f32 {
         let at = |l: usize| l as f32 + vertex(self.noise[l - 1], self.noise[l], self.noise[l + 1]);
         let mut period = at(lag);
-        for times in [2.0, 4.0, 8.0] {
+        for times in [2.0] {
             let centre = (period * times).round() as usize;
             if centre + 3 > self.lags.1.min(LAGS / 2) {
                 break;
@@ -571,15 +632,63 @@ impl Tracker {
     /// Naechste Stelle zu `time` (Eingangszeit), an der die Energie einer Periode sitzt.
     ///
     /// Die Phase des Grundtons gibt den Takt, dadurch wandert nichts. Ihr Abstand zur Energie
-    /// wird langsam nachgefuehrt.
+    /// wird langsam nachgefuehrt. Viele Stimmen haben jede zweite Periode etwas anders. Deshalb
+    /// zaehlt immer die Mitte aus zwei Perioden, sonst springen die Marken hin und her und der
+    /// Ausgang klingt eine Oktave tiefer mit.
     pub fn mark_near(&mut self, time: f64) -> f64 {
         let Some(period) = self.period.map(f64::from) else {
             return time;
         };
         let half = period.ceil() as u64;
         let newest = self.count.saturating_sub(half + 1);
-        let wanted = self.dec.index_of(time).max(0.0) as u64;
-        let centre = wanted.min(newest);
+        let wanted = self.dec.index_of(time);
+        // Mit genug Zukunft liegen beide Stellen um das Ziel, sonst ist die spaetere die neueste.
+        let late = ((wanted + 0.5 * period).max(0.0) as u64).min(newest);
+        let early = late.saturating_sub(period.round() as u64);
+        let (Some(late_mark), Some(early_mark)) = (
+            self.mark_at(late, period, true),
+            self.mark_at(early, period, false),
+        ) else {
+            return time;
+        };
+        // Beide auf dieselbe Marke bringen.
+        let gap = late_mark - early_mark;
+        let gap = gap - (gap / period).round() * period;
+        let share = self.share(gap / period, wanted + 0.5 * period > newest as f64);
+        let centre = late as f64 - share * (late - early) as f64;
+        let mark = self.dec.time_of(late_mark - share * gap);
+        // Voraus gilt die Periode, die in der Mitte des Wegs zu erwarten ist. Gemessen ist sie in
+        // der Mitte ihres Fensters.
+        let ahead = wanted - centre;
+        let seen = 0.5 * (period + (Self::blocks(half as usize) * BLOCK) as f64);
+        let away = 0.5 * ahead - (self.count as f64 - 1.0 - centre) + seen;
+        let drift = if ahead > period {
+            self.slope() * away
+        } else {
+            0.0
+        };
+        let step = period * drift.clamp(-0.05, 0.05).exp2() * self.dec.factor() as f64;
+        mark + ((time - mark) / step).round() * step
+    }
+
+    /// Gewicht der frueheren Marke. Ohne Zukunft kostet sie Genauigkeit, wenn die Stimme sich
+    /// bewegt, und zaehlt nur, solange sich die Abweichungen von Marke zu Marke umkehren.
+    fn share(&mut self, gap: f64, pressed: bool) -> f64 {
+        let (turned, size, last) = &mut self.uneven;
+        *turned += (-gap * *last - *turned) * UNEVEN;
+        *size += (gap * gap - *size) * UNEVEN;
+        *last = gap;
+        if !pressed {
+            return 0.5;
+        }
+        let part = *turned / size.max(1.0e-12);
+        0.5 * ((part - 0.2) / 0.4).clamp(0.0, 1.0)
+    }
+
+    /// Marke bei `centre` aus einem Fenster von zwei Perioden, in herabgesetzten Samples. `learn`
+    /// fuehrt den Abstand zur Energie nach.
+    fn mark_at(&mut self, centre: u64, period: f64, learn: bool) -> Option<f64> {
+        let half = period.ceil() as u64;
         let len = 2 * half as usize + 1;
         let window = self.line.window(centre.wrapping_sub(half), len);
         let (mut tone, mut power, mut energy) = ((0.0, 0.0), (0.0, 0.0), 0.0);
@@ -601,33 +710,41 @@ impl Tracker {
             );
         }
         if energy <= 0.0 {
-            return time;
+            return None;
         }
         let strength = tone.0.hypot(tone.1);
         let phase = if strength > 0.05 * (energy * period).sqrt() {
-            // power * konjugiert(tone), gewichtet mit der Deutlichkeit der Huellkurve.
-            let scale = 0.1 / (strength * energy);
-            let re = (power.0 * tone.0 + power.1 * tone.1) * scale;
-            let im = (power.1 * tone.0 - power.0 * tone.1) * scale;
-            // Der kleine feste Anteil haelt den Abstand bei einem reinen Sinus auf 0.
-            self.lead.0 = self.lead.0 * 0.95 + re + 0.005;
-            self.lead.1 = self.lead.1 * 0.95 + im;
-            let goal = self.lead.1.atan2(self.lead.0);
-            // Jede Bewegung hier verstimmt den Ausgang, deshalb nur am Einsatz frei.
-            let held = self.held.map_or(goal, |held| {
-                let away = goal - held;
-                let away = away - (away / TAU).round() * TAU;
-                let step = LEAD_STEP * ((away.abs() - LEAD_FREE) / LEAD_FREE).clamp(0.0, 1.0);
-                held + step.copysign(away)
-            });
-            self.held = Some(held);
+            let held = if learn {
+                self.follow_lead(tone, power, strength * energy)
+            } else {
+                self.held.unwrap_or(0.0)
+            };
             tone.1.atan2(tone.0) + held
         } else {
             power.1.atan2(power.0)
         };
-        let mark = self.dec.time_of(centre as f64 - phase / TAU * period);
-        let step = period * self.dec.factor() as f64;
-        mark + ((time - mark) / step).round() * step
+        Some(centre as f64 - phase / TAU * period)
+    }
+
+    /// Abstand zwischen Grundton und Energie als Winkel.
+    fn follow_lead(&mut self, tone: (f64, f64), power: (f64, f64), size: f64) -> f64 {
+        // power * konjugiert(tone), gewichtet mit der Deutlichkeit der Huellkurve.
+        let scale = 0.1 / size;
+        let re = (power.0 * tone.0 + power.1 * tone.1) * scale;
+        let im = (power.1 * tone.0 - power.0 * tone.1) * scale;
+        // Der kleine feste Anteil haelt den Abstand bei einem reinen Sinus auf 0.
+        self.lead.0 = self.lead.0 * 0.95 + re + 0.005;
+        self.lead.1 = self.lead.1 * 0.95 + im;
+        let goal = self.lead.1.atan2(self.lead.0);
+        // Jede Bewegung hier verstimmt den Ausgang, deshalb nur am Einsatz frei.
+        let held = self.held.map_or(goal, |held| {
+            let away = goal - held;
+            let away = away - (away / TAU).round() * TAU;
+            let step = LEAD_STEP * ((away.abs() - LEAD_FREE) / LEAD_FREE).clamp(0.0, 1.0);
+            held + step.copysign(away)
+        });
+        self.held = Some(held);
+        held
     }
 }
 
