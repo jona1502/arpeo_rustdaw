@@ -774,6 +774,8 @@ mod record;
 #[cfg(test)]
 mod record_input_tests;
 #[cfg(test)]
+mod stems_tests;
+#[cfg(test)]
 mod takes_tests;
 mod tune;
 
