@@ -389,11 +389,8 @@ fn a_copy_on_another_track_starts_with_the_same_knobs(cx: &mut TestAppContext) {
             t.mixer(MixerEvent::FxDrop { target, drag, ctrl });
             assert_eq!(t.first(key, COMP), -40.0);
             t.undo();
-            if ctrl {
-                // Verschieben sind zwei Schritte: Einsetzen und Entfernen.
-                assert_eq!(t.first(t.key(1), COMP), -40.0);
-                t.undo();
-            }
+            // Auch das Verschieben ist ein Schritt.
+            assert_eq!(t.first(t.key(1), COMP), -40.0);
             t.redo();
             assert_eq!(t.first(key, COMP), -40.0);
             t.undo();
@@ -448,5 +445,77 @@ fn a_duplicated_track_has_the_knobs_of_the_original(cx: &mut TestAppContext) {
         assert_eq!(t.first(t.key(0), COMP), -10.0);
         t.redo();
         assert_eq!(knobs(&mut t), [-40.0, -3.0, defaults(COMP)[0]]);
+    }
+}
+
+#[gpui::test]
+fn the_automation_moves_with_its_effect_to_another_track(cx: &mut TestAppContext) {
+    for ctrl in [false, true] {
+        for master in [false, true] {
+            let mut t = setup(cx, false, &["Comp", "Limiter"]);
+            let (track, other) = (t.track, other_track(&mut t));
+            let own = |track, slot, param| AutoTarget::Insert {
+                track,
+                slot,
+                param: ParamId(param),
+            };
+            let there = |param| {
+                let param = ParamId(param);
+                match master {
+                    true => AutoTarget::MasterInsert { slot: 0, param },
+                    false => own(other, 0, param.0),
+                }
+            };
+            // Der Zielplatz hat noch eine Lane eines früheren Effekts, eine mit demselben Ziel.
+            t.act(|s, cx| {
+                s.song_page.update(cx, |page, cx| {
+                    page.edit_project(cx, |p| {
+                        let mut lane = |target| AutoLane::new(p.next_lane_id(), target);
+                        let source = vec![
+                            lane(own(track, 0, 3)),
+                            lane(own(track, 1, 0)),
+                            lane(own(track, 0, 5)),
+                        ];
+                        let target = vec![lane(there(3)), lane(there(8))];
+                        p.track_mut(track).unwrap().lanes = source;
+                        if master {
+                            p.master_lanes = target;
+                        } else {
+                            p.track_mut(other).unwrap().lanes = target;
+                        }
+                    });
+                });
+            });
+            let lanes = |t: &mut Setup| {
+                t.shell.read_with(t.cx, |s, cx| {
+                    let p = s.song_page.read(cx).project();
+                    let target = match master {
+                        true => &p.master_lanes,
+                        false => &p.track(other).unwrap().lanes,
+                    };
+                    let list = |l: &[AutoLane]| l.iter().map(|l| (l.id, l.target)).collect();
+                    let both: [Vec<_>; 2] = [list(&p.track(track).unwrap().lanes), list(target)];
+                    both
+                })
+            };
+            let before = lanes(&mut t);
+            let target = match master {
+                true => FxTarget::Master,
+                false => FxTarget::Track(other),
+            };
+            drop_on(&mut t, 0, target, ctrl);
+            let after = lanes(&mut t);
+            if ctrl {
+                let (a, b, c) = (before[0][0].0, before[0][1], before[0][2].0);
+                assert_eq!(after[0], [b]);
+                assert_eq!(after[1], [before[1][1], (a, there(3)), (c, there(5))]);
+            } else {
+                assert_eq!(after, before, "eine Kopie lässt die Automation stehen");
+            }
+            t.undo();
+            assert_eq!(lanes(&mut t), before);
+            t.redo();
+            assert_eq!(lanes(&mut t), after);
+        }
     }
 }
