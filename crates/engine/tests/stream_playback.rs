@@ -529,7 +529,7 @@ fn a_region_moved_ahead_starts_on_time() {
     let probe = Arc::new(Probe::default());
     let len = 60_000;
     let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
-    let (mut b, mut tb) = setup(strm(0, 3, &probe, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm(0, 0, &probe, len, RegionFade::NONE), None);
     for tx in [&mut ta, &mut tb] {
         tx.send(Command::Play).unwrap();
     }
@@ -537,7 +537,7 @@ fn a_region_moved_ahead_starts_on_time() {
     let mut y = render(&mut b, 20_000, 256);
     ta.set_plan(moved(2, mem(0, len, RegionFade::NONE), 26_000))
         .unwrap();
-    tb.set_plan(moved(2, strm(0, 3, &probe, len, RegionFade::NONE), 26_000))
+    tb.set_plan(moved(2, strm(0, 0, &probe, len, RegionFade::NONE), 26_000))
         .unwrap();
     x.extend(render(&mut a, 20_000, 256));
     y.extend(render(&mut b, 20_000, 256));

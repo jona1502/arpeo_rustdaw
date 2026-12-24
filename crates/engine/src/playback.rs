@@ -243,7 +243,7 @@ impl Playback {
         // Spuren des neuen (seine Startwerte ersetzen alle Live Werte, siehe `plan_mix`).
         self.notes.release_all(&mut self.mixer);
         let mut new = new;
-        hand_over_streams(self.plan.as_deref_mut(), &mut new);
+        hand_over_streams(self.plan.as_deref_mut(), &mut new, playing);
         let old = self.plan.replace(new);
         // Andere Lanes im Feld: alle Effekt Werte neu senden.
         self.mixer.invalidate_lanes();
@@ -726,7 +726,7 @@ pub(crate) struct MonitorBlock<'a> {
 /// Zahl der Zellen. Doppelte Schluessel paaren sich der Reihe nach. Eine Zelle von `new` ohne
 /// Gegenstueck (neuer Bereich, anderer Offset, oder kein alter Plan) wird auf ihren Offset
 /// gestellt, damit sie bereit steht, wenn der Bereich beginnt.
-fn hand_over_streams(old: Option<&mut Plan>, new: &mut Plan) {
+fn hand_over_streams(old: Option<&mut Plan>, new: &mut Plan, playing: bool) {
     let mut olds = old
         .into_iter()
         .flat_map(|p| p.streams.iter_mut())
@@ -734,7 +734,7 @@ fn hand_over_streams(old: Option<&mut Plan>, new: &mut Plan) {
     for n in &mut new.streams {
         while olds.next_if(|o| o.key() < n.key()).is_some() {}
         match olds.next_if(|o| o.key() == n.key()) {
-            Some(o) => n.swap_inner(o),
+            Some(o) => n.hand_over(o, playing),
             None => n.start(),
         }
     }
