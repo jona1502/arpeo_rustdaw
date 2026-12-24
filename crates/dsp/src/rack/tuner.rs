@@ -1124,6 +1124,28 @@ mod tests {
         assert_eq!(names[31..], ["Ziel", "Oktave", "Quelle"]);
     }
 
+    /// Tief, Mittel und Hoch reichten zuerst von 62 bis 400, 90 bis 700 und 150 bis 1100 Hz.
+    #[test]
+    fn the_first_three_voices_still_reach_their_old_ends() {
+        for (range, hz) in [
+            (0, 65.0),
+            (0, 390.0),
+            (1, 95.0),
+            (1, 680.0),
+            (2, 155.0),
+            (2, 1_050.0),
+        ] {
+            let mut fx = Tuner::new(SR);
+            fx.set_param(MODE, 1.0);
+            fx.set_param(RANGE, range as f32);
+            let note = (69.0 + 12.0 * (hz / 440.0f64).log2()).round();
+            let x = voice(SR, 1.0, |_| note_hz(note + 0.3));
+            let (l, _) = run(&mut fx, &x);
+            let off = cents_off(&l[24_000..], SR, note_hz(note));
+            assert!(off.abs() < 3.0, "Lage {range}, {hz} Hz: {off:.1} Cent");
+        }
+    }
+
     #[test]
     fn tuning_follows_the_scale_and_fine_tune() {
         let mut fx = Tuner::new(SR);
