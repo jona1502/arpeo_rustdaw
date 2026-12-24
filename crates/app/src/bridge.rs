@@ -2059,6 +2059,10 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
             .collect()
     }
 
+    fn controls_epoch(&self) -> u64 {
+        self.core.borrow().control_surface().epoch()
+    }
+
     fn claim_controls(&mut self, controls: &[rustdaw_ui::midi_learn::MidiControl], learning: bool) {
         let claimed: Vec<_> = controls.iter().map(|c| (c.channel(), c.number())).collect();
         self.core

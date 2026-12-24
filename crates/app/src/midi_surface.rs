@@ -27,6 +27,8 @@ pub struct ControlSurface {
     fresh: [AtomicU64; WORDS],
     claimed: [AtomicU64; WORDS],
     learning: AtomicBool,
+    /// Zählt die geöffneten Eingänge.
+    epoch: AtomicU64,
 }
 
 impl Default for ControlSurface {
@@ -36,6 +38,7 @@ impl Default for ControlSurface {
             fresh: [const { AtomicU64::new(0) }; WORDS],
             claimed: [const { AtomicU64::new(0) }; WORDS],
             learning: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
         }
     }
 }
@@ -90,6 +93,20 @@ impl ControlSurface {
             claimed.store(word, Ordering::Release);
         }
         self.learning.store(learning, Ordering::Release);
+    }
+
+    /// Ein anderer oder neu verbundener Eingang beginnt (Oberfläche, vor dem Verbinden): was der
+    /// alte noch meldete, gilt nicht mehr, seine Regler können jetzt anders stehen.
+    pub fn restart(&self) {
+        for fresh in &self.fresh {
+            fresh.store(0, Ordering::Relaxed);
+        }
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// Ändert sich mit jedem [`Self::restart`].
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
 
     /// Die seit dem letzten Aufruf bewegten Controller mit ihrer letzten Stellung, 0 bis 1

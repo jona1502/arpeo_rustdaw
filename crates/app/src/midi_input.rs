@@ -428,6 +428,7 @@ impl MidiHub {
             }
             return;
         };
+        self.surface.restart();
         let router = MidiRouter::new(
             Arc::clone(&self.slot),
             Arc::clone(&self.target),
@@ -870,8 +871,12 @@ mod tests {
         hub.set_input(Some("Keys".into()));
         assert!(fake.send(&[0xB2, 21, 0]));
         assert_eq!(hub.surface().take(), [((2, 21), 0.0)]);
+        let epoch = hub.surface().epoch();
+        assert!(fake.send(&[0xB2, 21, 9]));
         hub.set_input(None);
         hub.set_input(Some("Keys".into()));
+        assert_ne!(hub.surface().epoch(), epoch);
+        assert!(hub.surface().take().is_empty(), "Wert des alten Eingangs");
         assert!(fake.send(&[0xB2, 21, 127]));
         assert_eq!(hub.surface().take(), [((2, 21), 1.0)]);
     }

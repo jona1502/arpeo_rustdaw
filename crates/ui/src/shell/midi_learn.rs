@@ -33,7 +33,11 @@ pub(super) struct MidiLearn {
     map: MidiMap,
     /// Zählt jede Änderung der Zuweisungen, für die Marke "ungespeichert".
     revision: u64,
+    /// Wo die Controller stehen. Fehlt ein Eintrag, muss der Controller seinen Regler erst
+    /// abholen: so ist es immer, sobald der Shell Werte entgangen sein können.
     pickups: HashMap<MidiControl, Pickup>,
+    /// Der MIDI Eingang, zu dem `pickups` gehört.
+    epoch: u64,
     /// Das offene Menü: Regler und Stelle des Rechtsklicks.
     menu: Option<(ControlTarget, Point<Pixels>)>,
     /// Der Regler, der auf einen Controller wartet.
@@ -163,6 +167,10 @@ impl Shell {
         let claims = (controls, self.midi_learn.learning.is_some());
         if claims != self.midi_learn.claimed {
             self.state.claim_controls(&claims.0, claims.1);
+            // Ab hier gehen die Werte der übrigen an das Instrument.
+            self.midi_learn
+                .pickups
+                .retain(|control, _| claims.0.contains(control));
             self.midi_learn.claimed = claims;
         }
     }
@@ -202,8 +210,17 @@ impl Shell {
     /// Bewegungen ins Undo.
     pub(super) fn midi_tick(&mut self, now: Instant, cx: &mut Context<Self>) {
         self.sync_midi_claims(cx);
+        let epoch = self.state.controls_epoch();
+        if epoch != self.midi_learn.epoch {
+            self.midi_learn.epoch = epoch;
+            self.midi_learn.pickups.clear();
+        }
         let moves = self.state.take_controls();
         if let Some(target) = self.midi_learn.learning {
+            // Beim Lernen führt niemand seinen Regler, die Werte sind verloren.
+            for moved in &moves {
+                self.midi_learn.pickups.remove(&moved.control);
+            }
             if !target.exists(self.song_page.read(cx).project()) {
                 self.stop_midi_learn(cx);
             } else if let Some(&first) = moves.first() {
@@ -220,10 +237,10 @@ impl Shell {
 
     fn apply_control(&mut self, moved: ControlMove, now: Instant, cx: &mut Context<Self>) {
         let ControlMove { control, value } = moved;
-        let Some(target) = self.midi_learn.map.target_of(control) else {
-            return;
-        };
-        let Some(current) = self.midi_frac(target, cx) else {
+        let target = self.midi_learn.map.target_of(control);
+        let reached = target.and_then(|t| Some((t, self.midi_frac(t, cx)?)));
+        let Some((target, current)) = reached else {
+            self.midi_learn.pickups.remove(&control);
             return;
         };
         let lag = match target {
