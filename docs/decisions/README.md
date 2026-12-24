@@ -70,6 +70,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0067 | Anzeige der Absenkung je Insert Platz | [0067-anzeige-der-absenkung.md](0067-anzeige-der-absenkung.md) |
 | 0068 | Eigene Presets der eingebauten Effekte | [0068-eigene-presets-der-effekte.md](0068-eigene-presets-der-effekte.md) |
 | 0074 | Latenz im Betrieb umschalten | [0074-latenz-im-betrieb.md](0074-latenz-im-betrieb.md) |
+| 0075 | Tune folgt einer Melodie | [0075-tune-melodie.md](0075-tune-melodie.md) |
 
 ## Vorlage
 
