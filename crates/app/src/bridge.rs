@@ -4078,6 +4078,74 @@ mod tests {
         }
     }
 
+    /// Eine gelöschte Lane lässt einen nie bewegten Regler nicht auf ihrem letzten Wert stehen: er
+    /// geht weich auf seinen Startwert zurück.
+    #[test]
+    fn a_removed_lane_brings_an_untouched_knob_back_without_a_click() {
+        use rustdaw_engine::{ParamScale, PlanLane, PlanPoint, PlanTarget};
+        let kind = InsertKind::Compressor;
+        for master in [false, true] {
+            let (mut core, mut engine) = BridgeCore::demo(SR);
+            let (out, inbox) = crate::plan_link::plan_channel();
+            core.connect_plans(inbox);
+            let mut inserts = limiter_on(4, 0);
+            inserts.slots[0] = Some((kind, false));
+            if master {
+                out.send_master(inserts.slots);
+            } else {
+                out.send_inserts(vec![inserts]);
+            }
+            // Der Ausgleich des Kompressors, die Lane hält ihn auf -24 dB.
+            let (slot, param) = (0, 5);
+            let scale: ParamScale = crate::insert_params::param_scale(kind, param).unwrap();
+            let lane = PlanLane {
+                id: 9,
+                target: if master {
+                    PlanTarget::MasterInsert { slot, param, kind }
+                } else {
+                    let track = 0;
+                    PlanTarget::Insert {
+                        track,
+                        slot,
+                        param,
+                        kind,
+                    }
+                },
+                points: Box::new([PlanPoint {
+                    sample: 0,
+                    value: 0.0,
+                    curve: rustdaw_model::PointCurve::Hold,
+                }]),
+                scale: Some(scale),
+            };
+            let mut play = |core: &mut BridgeCore, plan: Box<rustdaw_engine::Plan>| {
+                out.send_plan(plan, vec![TrackId(4)]);
+                let _ = events(core);
+                let mut buf = vec![0.0f32; 2 * 24_000];
+                for block in buf.chunks_mut(512) {
+                    engine.render(block);
+                }
+                buf.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|f| f[0])
+                    .collect::<Vec<f32>>()
+            };
+            core.send(Command::Play);
+            let start = *play(&mut core, dc_plan(1)).last().unwrap();
+            let mut with = dc_plan(2);
+            with.lanes.push(lane);
+            let held = *play(&mut core, with).last().unwrap();
+            assert!(held < 0.1 * start, "Master {master}: {held} {start}");
+            let back = play(&mut core, dc_plan(3));
+            let end = *back.last().unwrap();
+            assert!((end - start).abs() < 1e-3, "Master {master}: {end} {start}");
+            let step = back.windows(2).map(|w| (w[1] - w[0]).abs());
+            let step = step.fold((back[0] - held).abs(), f32::max);
+            assert!(step < 0.01 * start, "Master {master}: Sprung um {step}");
+        }
+    }
+
     /// Die Brücke sperrt genau die Regler, die ihr Effekt als solche ausweist.
     #[test]
     fn the_bridge_holds_the_params_that_switch_the_latency() {

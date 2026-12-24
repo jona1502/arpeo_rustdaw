@@ -27,7 +27,7 @@
 //! ([`LaneKind`]). Es stellt dafür drei Dinge her: (1) Bei einer Insert Lane holt ein neuer
 //! Override den festen Wert des Parameters in die Engine zurück (der Effekt steht sonst auf dem
 //! letzten Wert der Lane). (2) Ein neuer Plan, dem eine Insert Lane der letzten fehlt (entfernt,
-//! Modus Aus), holt ebenfalls den festen Wert zurück, nötigenfalls über eine frische Instanz
+//! Modus Aus), holt ebenfalls den festen Wert zurück, bei einem nie bewegten Regler den Startwert
 //! (siehe `InsertMirror::restore_param`). (3) Die Brücke fragt über
 //! [`PlanInbox::has_master_lane`], ob der Plan eine Master Lautstärke Lane hat.
 //!
@@ -766,14 +766,14 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_lane_without_a_known_fixed_value_rebuilds_the_effect() {
+    fn a_removed_lane_without_a_known_fixed_value_brings_the_start_value_back() {
         let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
         out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
         inbox.deliver(&mut tx);
         let sent = drain(&mut rx);
-        // Eine frische Instanz mit Startwerten, dann der bekannte Wert von Parameter 0.
-        assert_eq!(kinds(&sent), vec![Some(InsertKind::Limiter)]);
-        assert_eq!(params(&sent), vec![(0, -12.0)]);
+        // Dieselbe Instanz, der Startwert der Rückstellzeit.
+        assert!(kinds(&sent).is_empty());
+        assert_eq!(params(&sent), vec![(1, 100.0)]);
     }
 
     #[test]
@@ -883,8 +883,8 @@ mod tests {
         assert_eq!(params(&drain(&mut rx)), vec![(0, -9.0), (0, -10.0)]);
     }
 
-    /// Eine gelöschte Lane schickt die Art noch einmal. Die Engine behält dabei die laufende
-    /// Instanz, ein zurückgehaltener Wert käme mitten in der Aufnahme an.
+    /// Eine gelöschte Lane bringt nur ihren eigenen Regler zurück, ein zurückgehaltener Wert käme
+    /// sonst mitten in der Aufnahme an.
     #[test]
     fn a_removed_lane_does_not_let_a_held_value_through() {
         let limiter = InsertKind::Limiter;
@@ -911,9 +911,8 @@ mod tests {
         out.send_plan(insert_plan(3, None), vec![TrackId(4)]);
         inbox.deliver(&mut tx);
         let sent = drain(&mut rx);
-        assert_eq!(kinds(&sent), vec![Some(limiter); 2], "Spur und Master");
-        let held: Vec<_> = params(&sent).into_iter().filter(|p| p.0 == 0).collect();
-        assert!(held.is_empty(), "{held:?} kam durch");
+        assert!(kinds(&sent).is_empty());
+        assert_eq!(params(&sent), vec![(1, 100.0); 2], "Spur und Master");
         inbox.set_hold(None);
         inbox.deliver(&mut tx);
         assert_eq!(params(&drain(&mut rx)), vec![(0, -3.0), (0, -4.0)]);

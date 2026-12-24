@@ -29,6 +29,8 @@ use crate::theme::{Theme, ThemeMode};
 const WINDOW_W: f32 = 540.0;
 /// Höchste Höhe des Inhalts, darüber scrollt er.
 const CONTENT_MAX_H: f32 = 460.0;
+/// Abstand zum oberen und unteren Rand des Hauptfensters, wenn der Platz knapp ist.
+const WINDOW_MARGIN: f32 = 12.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 28.0;
 /// Abstand, in dem das Fenster nach dem Ergebnis eines Plugin Scans fragt.
@@ -180,6 +182,7 @@ fn section(title: &str, t: &Theme) -> gpui::Div {
         .border_color(Hsla::from(t.border))
         .text_size(px(FONT_LABEL))
         .font_weight(FontWeight::SEMIBOLD)
+        .debug_selector(|| format!("settings-section-{title}"))
         .child(title.to_owned())
 }
 
@@ -193,6 +196,7 @@ fn labeled(label: &str, t: &Theme) -> gpui::Div {
         .text_size(px(FONT_CHIP))
         .child(
             div()
+                .debug_selector(|| format!("settings-label-{label}"))
                 .w(px(180.0))
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
@@ -207,7 +211,9 @@ fn chip(
     selected: bool,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
     let base = div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .flex_none()
         .flex()
@@ -244,6 +250,7 @@ fn list_row(t: &Theme) -> gpui::Div {
 /// Ein Pfad, der in der Zeile gekürzt wird.
 fn path_cell(text: String) -> gpui::Div {
     div()
+        .debug_selector(|| format!("settings-path-{text}"))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -472,14 +479,7 @@ impl Render for SettingsWindow {
                     .gap(px(10.0))
                     .min_h(px(32.0))
                     .text_size(px(FONT_CHIP))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(path.display().to_string()),
-                    )
+                    .child(path_cell(path.display().to_string()))
                     .child(
                         chip(("settings-fav-remove", ix), "Entfernen", false, &t).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -492,12 +492,9 @@ impl Render for SettingsWindow {
 
         let plugins = self.render_plugins(&t, cx);
 
-        let content = div()
-            .id("settings-content")
+        let rows = div()
             .flex()
             .flex_col()
-            .max_h(px(CONTENT_MAX_H))
-            .overflow_y_scroll()
             .child(section("Allgemein", &t))
             .child(theme_row)
             .child(
@@ -552,8 +549,19 @@ impl Render for SettingsWindow {
                 ),
             );
 
+        // Die Zeilen liegen in einer eigenen Spalte: direkt in der begrenzten Fläche würde Flex
+        // sie stauchen, statt dass die Fläche scrollt.
+        let content = div()
+            .id("settings-content")
+            .debug_selector(|| "settings-content".into())
+            .min_h_0()
+            .max_h(px(CONTENT_MAX_H))
+            .overflow_y_scroll()
+            .child(rows);
+
         let panel = div()
             .id("settings-window")
+            .debug_selector(|| "settings-window".into())
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -562,6 +570,7 @@ impl Render for SettingsWindow {
             .flex_col()
             .gap(px(8.0))
             .w(px(WINDOW_W))
+            .max_h_full()
             .p(px(20.0))
             .rounded(px(POPUP_RADIUS))
             .border_1()
@@ -571,13 +580,15 @@ impl Render for SettingsWindow {
             .text_color(Hsla::from(t.text))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(FONT_POPUP_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "settings-title".into())
                     .child("Einstellungen"),
             )
             .child(content)
             .child(
-                div().flex().justify_end().child(
+                div().flex().flex_none().justify_end().child(
                     chip("settings-close", "Schließen", true, &t)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
                 ),
@@ -589,6 +600,7 @@ impl Render for SettingsWindow {
             .top_0()
             .left_0()
             .size_full()
+            .py(px(WINDOW_MARGIN))
             .flex()
             .items_center()
             .justify_center()
@@ -608,6 +620,10 @@ impl Render for SettingsWindow {
             .child(panel)
     }
 }
+
+#[cfg(test)]
+#[path = "settings_view_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {
