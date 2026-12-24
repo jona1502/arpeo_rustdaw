@@ -154,6 +154,9 @@ impl KnobSpec {
                 let r = (v * 10.0).round() / 10.0;
                 if r == 0.0 {
                     "0,0 dB".to_string()
+                } else if self.min >= 0.0 {
+                    // Ein Betrag, etwa eine Absenkung, hat kein Vorzeichen.
+                    format!("{} dB", comma(&format!("{r:.1}")))
                 } else {
                     format!("{} dB", comma(&format!("{r:+.1}")))
                 }
