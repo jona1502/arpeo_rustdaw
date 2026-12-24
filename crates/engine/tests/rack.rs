@@ -44,7 +44,8 @@ fn a_bypassed_kind_is_dry_and_keeps_its_latency() {
         let latency = kind.build(SR).latency_samples();
         assert_eq!(chain.latency(), latency, "{kind:?}");
         chain.set_bypass(0, true);
-        let input = music(9_600);
+        let len = latency + 9_600;
+        let input = music(len);
         let mut out = (input.clone(), input.clone());
         for (l, r) in out.0.chunks_mut(256).zip(out.1.chunks_mut(256)) {
             chain.process(l, r);
@@ -54,7 +55,7 @@ fn a_bypassed_kind_is_dry_and_keeps_its_latency() {
         for side in [&out.0, &out.1] {
             assert_eq!(
                 side[from..],
-                input[from - latency..9_600 - latency],
+                input[from - latency..len - latency],
                 "{kind:?}"
             );
         }
