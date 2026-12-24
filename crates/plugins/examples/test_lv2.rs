@@ -8,11 +8,11 @@
 //! * `urn:arpeo:test:synth`: Instrument, hält den Anschlag der letzten Note. Der Audio Eingang bleibt
 //!   ungenutzt, wie bei Samplern, die aufnehmen können. Seine Oberfläche ist ein Bedienelement aus
 //!   GTK 3 und spielt einmal eine Note, sobald es zu sehen ist. Danach
-//!   blockiert es einmal für [`DIALOG`], wie ein offener Dialog.
+//!   läuft es einmal für [`DIALOG`] in einer eigenen Schleife, wie ein offener Dialog.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libloading::os::unix::{Library, RTLD_NOW};
 use lv2_sys::{
@@ -297,6 +297,7 @@ struct Label {
     controller: LV2UI_Controller,
     widget: *mut c_void,
     mapped: unsafe extern "C" fn(*mut c_void) -> c_int,
+    iterate: unsafe extern "C" fn(c_int) -> c_int,
     transfer: u32,
     midi: u32,
     played: bool,
@@ -324,6 +325,7 @@ unsafe extern "C" fn label_instantiate(
             .get::<Request>(b"gtk_widget_set_size_request\0")
             .unwrap();
         let mapped = *gtk.get(b"gtk_widget_get_mapped\0").unwrap();
+        let iterate = *gtk.get(b"gtk_main_iteration_do\0").unwrap();
         std::mem::forget(gtk);
         let label = new(c"Arpeo".as_ptr());
         request(label, 300, 120);
@@ -335,6 +337,7 @@ unsafe extern "C" fn label_instantiate(
             controller,
             widget: label,
             mapped,
+            iterate,
             transfer: urid(c"http://lv2plug.in/ns/ext/atom#eventTransfer"),
             midi: urid(c"http://lv2plug.in/ns/ext/midi#MidiEvent"),
             played: false,
@@ -358,7 +361,15 @@ unsafe extern "C" fn label_idle(handle: LV2UI_Handle) -> c_int {
             let note = [3, label.midi, u32::from_ne_bytes([0x90, 60, 127, 0])];
             let note = (&raw const note).cast();
             (label.write.unwrap())(label.controller, 0, 11, label.transfer, note);
-            std::thread::sleep(DIALOG);
+            let end = Instant::now() + DIALOG;
+            while Instant::now() < end {
+                (label.iterate)(0);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Das Bedienelement muss noch in seinem Fenster stecken.
+            if (label.mapped)(label.widget) == 0 {
+                std::process::abort();
+            }
         }
     }
     0
