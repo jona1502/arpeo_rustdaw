@@ -15,9 +15,13 @@
 
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
+use crate::smooth::{Smoothed, coef};
 
 /// So lange bleibt eine Absenkung mindestens stehen, eine halbe Periode von 50 Hz.
 const HOLD_MS: f32 = 10.0;
+
+/// Zeitkonstante, mit der eine neue Decke gleitet, in Sekunden.
+const CEILING_SECS: f32 = 0.01;
 
 fn hold_len(sr: f32) -> usize {
     (HOLD_MS * sr / 1000.0).ceil() as usize
@@ -54,7 +58,13 @@ pub struct Limiter {
     delay: usize,
     /// Um so viel reicht das Minimum weiter zurueck als der Mittelwert.
     hold: usize,
+    /// Decke in dB und als Faktor je Sample, um die Latenz versetzt.
+    ceiling_db: Smoothed,
     ceiling: f32,
+    ceilings: Vec<f32>,
+    ceiling_coef: f32,
+    /// Vor dem ersten Sample gilt eine neue Decke sofort.
+    primed: bool,
     release_ms: f32,
     release_coef: f32,
 }
@@ -85,7 +95,11 @@ impl Limiter {
             lookahead_ms,
             delay: 0,
             hold: 0,
+            ceiling_db: Smoothed::new(0.0),
             ceiling: 1.0,
+            ceilings: vec![1.0; max_delay + 1],
+            ceiling_coef: 1.0,
+            primed: false,
             release_ms: 100.0,
             release_coef: 0.0,
         };
@@ -96,7 +110,16 @@ impl Limiter {
     /// Obergrenze in dBFS.
     pub fn set_ceiling_db(&mut self, db: f32) {
         let db = clean(db, 0.0, -60.0, 0.0);
-        self.ceiling = 10f32.powf(db / 20.0);
+        self.ceiling_db.set(db, -60.0, 0.0, !self.primed);
+        if !self.primed {
+            self.start_ceiling();
+        }
+    }
+
+    fn start_ceiling(&mut self) {
+        self.ceiling_db.snap();
+        self.ceiling = 10f32.powf(self.ceiling_db.get() / 20.0);
+        self.ceilings.fill(self.ceiling);
     }
 
     /// Rueckstellzeit in Millisekunden.
@@ -142,6 +165,8 @@ impl Effect for Limiter {
         self.avg_sum = self.window() as f64;
         self.held = 1.0;
         self.gain = 1.0;
+        self.primed = false;
+        self.start_ceiling();
     }
 
     fn set_sample_rate(&mut self, sr: f32) {
@@ -150,12 +175,13 @@ impl Effect for Limiter {
         self.delay =
             ((self.lookahead_ms * self.sample_rate / 1000.0).round() as usize).min(max_delay);
         self.hold = hold_len(self.sample_rate);
+        self.ceiling_coef = coef(CEILING_SECS, self.sample_rate);
         self.update_release();
         self.reset();
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        let ceiling = self.ceiling;
+        self.primed = true;
         let window = self.window();
         let reach = (window + self.hold) as u64;
         let audio_cap = self.audio_l.len();
@@ -164,6 +190,13 @@ impl Effect for Limiter {
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let in_l = sanitize(*l);
             let in_r = sanitize(*r);
+
+            let before = self.ceiling_db.get();
+            let db = self.ceiling_db.next(self.ceiling_coef);
+            if db != before {
+                self.ceiling = 10f32.powf(db / 20.0);
+            }
+            let ceiling = self.ceiling;
 
             // Noetige Verstaerkung fuer dieses Sample
             let peak = in_l.abs().max(in_r.abs());
@@ -223,9 +256,14 @@ impl Effect for Limiter {
             if let Some(slot) = self.audio_r.get_mut(self.write) {
                 *slot = in_r;
             }
+            if let Some(slot) = self.ceilings.get_mut(self.write) {
+                *slot = ceiling;
+            }
             let read = (self.write + audio_cap - self.delay) % audio_cap;
             let out_l = self.audio_l.get(read).copied().unwrap_or(0.0) * self.gain;
             let out_r = self.audio_r.get(read).copied().unwrap_or(0.0) * self.gain;
+            // Die Decke, fuer die diese Verstaerkung gerechnet wurde.
+            let ceiling = self.ceilings.get(read).copied().unwrap_or(ceiling);
             self.write = (self.write + 1) % audio_cap;
 
             *l = out_l.clamp(-ceiling, ceiling);
