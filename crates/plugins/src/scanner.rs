@@ -236,20 +236,29 @@ pub fn run_scan(
     }
 }
 
-/// Die Umgebungsvariablen aus [`ENV_ALLOW`], dazu `LC_*`, `XDG_*` Ordner und Co. nur wenn gesetzt.
+/// Die Umgebungsvariablen des Scanners, nur wenn gesetzt.
 fn minimal_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os()
-        .filter(|(name, _)| {
-            name.to_str().is_some_and(|n| {
-                ENV_ALLOW.contains(&n)
-                    || n.starts_with("LC_")
-                    || matches!(
-                        n,
-                        "XDG_CONFIG_HOME" | "XDG_DATA_HOME" | "XDG_CACHE_HOME" | "XDG_DATA_DIRS"
-                    )
-            })
-        })
+        .filter(|(name, _)| name.to_str().is_some_and(inherits))
         .collect()
+}
+
+/// Ob der Scanner diese Variable erbt: die aus [`ENV_ALLOW`], dazu `LC_*`, die Ordner aus `XDG_*`
+/// und die von Wine und yabridge. Ohne die letzten startet ein Windows Plugin mit der falschen
+/// Wine Umgebung oder gar nicht.
+fn inherits(name: &str) -> bool {
+    ENV_ALLOW.contains(&name)
+        || ["LC_", "WINE", "YABRIDGE_"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        || matches!(
+            name,
+            "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "XDG_CACHE_HOME"
+                | "XDG_DATA_DIRS"
+                | "NIX_PROFILES"
+        )
 }
 
 enum Waited {
