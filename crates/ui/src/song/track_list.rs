@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, Context, Div, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{AutoLane, Project, Rgb, Slot, Take, TakeGroup, Track, TrackId, TrackKind};
 
@@ -44,6 +44,7 @@ use crate::song::track_volume_view;
 use crate::theme::Theme;
 use crate::timeline::arrange::{SECTION_HINT, SECTION_LANE_LABEL};
 use crate::timeline::lane_target::LaneOwner;
+use crate::widgets::floating::Floating;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -398,7 +399,7 @@ fn section_lane_label(
         .text_color(Hsla::from(t.text_muted))
         .child(pads)
         .child(SECTION_LANE_LABEL)
-        .tooltip(move |_, cx| cx.new(|_| NameTip(SECTION_HINT.into(), t)).into())
+        .hint(move || NameTip(SECTION_HINT.into(), t))
 }
 
 /// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das
@@ -1055,7 +1056,7 @@ fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>
     };
     button
         .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-        .tooltip(move |_, cx| cx.new(|_| NameTip(MONITOR_TIP.into(), t)).into())
+        .hint(move || NameTip(MONITOR_TIP.into(), t))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|page, _, _, _| page.mark_row_control()),

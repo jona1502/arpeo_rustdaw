@@ -457,6 +457,78 @@ mod tests {
             }
         }
 
+        /// Das Fenster des Clippers zeichnet, was der Effekt rechnet.
+        #[test]
+        fn the_curve_of_the_clipper_is_the_one_of_the_effect() {
+            for (input, threshold) in [(0.0, -24.0), (0.0, -6.0), (0.0, 0.0), (9.0, -6.0)] {
+                for (x, want) in rustdaw_ui::clip_curve::curve(input, threshold, 9) {
+                    let mut fx = RackKind::SoftClip.build(48_000.0);
+                    fx.set_param(0, input);
+                    fx.set_param(1, threshold);
+                    let (mut l, mut r) = ([x; 512], [x; 512]);
+                    fx.process(&mut l, &mut r);
+                    assert!((l[511] - want).abs() < 1e-3, "{threshold} {x}: {}", l[511]);
+                }
+            }
+        }
+
+        /// Jedes Werkspreset hebt vor der Decke an, der Ausgang bleibt auf 0 dB.
+        #[test]
+        fn factory_presets_of_the_clipper_drive_the_input() {
+            let ui = FxKind::from_name("Soft Clip").unwrap();
+            for preset in rustdaw_ui::fx_presets::factory(ui) {
+                let values = preset.resolve(ui, &[]);
+                assert!(values[0] > 0.0 && values[2] == 0.0, "{}", preset.name);
+            }
+        }
+
+        /// Kein Werkspreset des Clippers geht über 0 dBFS, auch nicht bei heißem Eingang.
+        #[test]
+        fn factory_presets_of_the_clipper_keep_the_ceiling() {
+            const LEN: usize = 24_000;
+            let tone = |f: f32, i: usize| (std::f32::consts::TAU * f * i as f32 / 48_000.0).sin();
+            let mut seed = 7u32;
+            let noise: Vec<f32> = (0..LEN)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+                })
+                .collect();
+            // Kick und 808 auf dem Schlag, Hi-Hat in Achteln, Spitze 0 dBFS.
+            let mut beat: Vec<f32> = (0..LEN)
+                .map(|i| {
+                    let (kick, hat) = (i as f32 / 5_000.0, (i % 6_000) as f32 / 700.0);
+                    tone(55.0, i) * (-kick).exp()
+                        + 0.4 * tone(46.0, i)
+                        + 0.2 * noise[i] * (-hat).exp()
+                })
+                .collect();
+            let top = beat.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            beat.iter_mut().for_each(|v| *v /= top);
+            let sines = [50.0, 997.0, 10_000.0].map(|f| (0..LEN).map(|i| tone(f, i)).collect());
+            let ui = FxKind::from_name("Soft Clip").unwrap();
+            let presets = rustdaw_ui::fx_presets::factory(ui);
+            assert!(!presets.is_empty());
+            for preset in presets {
+                let values = preset.resolve(ui, &[]);
+                for (n, x) in [&noise, &beat].into_iter().chain(&sines).enumerate() {
+                    for gain in [1.0, 2.0, 4.0] {
+                        let mut fx = RackKind::SoftClip.build(48_000.0);
+                        for (i, v) in values.iter().enumerate() {
+                            fx.set_param(i, *v);
+                        }
+                        let mut l: Vec<f32> = x.iter().map(|v| v * gain).collect();
+                        let mut r = l.clone();
+                        fx.process(&mut l, &mut r);
+                        let top = l.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                        assert!(top <= 1.0, "{}, Signal {n} mal {gain}: {top}", preset.name);
+                    }
+                }
+            }
+        }
+
         #[test]
         fn every_parameter_maps_like_its_knob() {
             for effect in EFFECTS {

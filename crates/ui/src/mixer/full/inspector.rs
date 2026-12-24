@@ -22,10 +22,10 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, div, fill, point, px, size,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, fill,
+    point, px, size,
 };
 use rustdaw_model::{SEND_SLOTS, Slot, Track, TrackId, TrackKind};
 
@@ -50,6 +50,7 @@ use crate::song::track_list::rgb_hsla;
 use crate::song::track_view::insert_rows;
 use crate::theme::Theme;
 use crate::widgets::field_bg;
+use crate::widgets::floating::Floating;
 use crate::widgets::knob::{Knob, KnobEvent};
 
 /// Breite der Inspektor Spalte, wie im Entwurf.
@@ -637,9 +638,9 @@ fn insert_stack(track: &Track, t: &Theme, cx: &mut Context<FullMixerView>) -> im
                     .text_size(px(FONT_CHIP))
                     .text_color(Hsla::from(t.text_dim))
                     .child("\u{2807}")
-                    .on_drag(payload, move |drag, _, _, cx: &mut App| {
-                        let label = drag.name.clone();
-                        cx.new(|_| InsertDragPreview { label, theme })
+                    .drag_image(payload, move |drag| InsertDragPreview {
+                        label: drag.name.clone(),
+                        theme,
                     })
                     .into_any_element()
             }

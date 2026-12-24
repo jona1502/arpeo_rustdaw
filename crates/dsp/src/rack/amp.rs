@@ -171,6 +171,10 @@ impl Halfband {
         }
     }
 
+    pub(crate) fn latency(&self) -> usize {
+        self.taps.len() - 1
+    }
+
     pub(crate) fn reset(&mut self) {
         self.up.reset();
         self.even.reset();
@@ -713,7 +717,7 @@ pub(crate) mod tests {
                 let pair = h.up(*x);
                 let y = h.down(pair);
                 if i > 200 {
-                    assert!((y - input[i - (h.taps.len() - 1)]).abs() < 2e-3, "{freq}");
+                    assert!((y - input[i - h.latency()]).abs() < 2e-3, "{freq}");
                 }
             }
         }

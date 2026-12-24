@@ -5,8 +5,8 @@
 //! und damit durch das Undo.
 
 use gpui::{
-    App, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use rustdaw_model::{Project, Slot, TrackId};
 
@@ -18,6 +18,7 @@ use crate::popup::effect_logic::InsertOwner;
 use crate::song::inserts::EFFECTS;
 use crate::song::plugin_choice::{choice, fits};
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
 /// Wem ein gezogener Insert Platz gehört.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,9 +237,9 @@ impl Render for FxPreview {
 
 /// Macht das Element zur Quelle eines Effekts.
 pub fn drag_source<E: StatefulInteractiveElement>(el: E, drag: FxDrag, theme: Theme) -> E {
-    el.on_drag(drag, move |drag, _, _, cx: &mut App| {
-        let label = SharedString::from(drag.label.clone());
-        cx.new(|_| FxPreview { label, theme })
+    el.drag_image(drag, move |drag| FxPreview {
+        label: SharedString::from(drag.label.clone()),
+        theme,
     })
 }
 
