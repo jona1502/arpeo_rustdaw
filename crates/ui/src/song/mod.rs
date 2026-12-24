@@ -33,6 +33,7 @@ pub mod plugin_choice;
 pub mod publish;
 pub mod record_place;
 pub mod record_takes;
+pub mod retime;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;

@@ -686,6 +686,9 @@ impl TimelineView {
                 .iter()
                 .any(|t| t.clips.iter().any(|c| c.id == id))
         });
+        if project.tempo_map != self.project.tempo_map {
+            self.peaks.borrow_mut().clear();
+        }
         self.selection.retain_existing(&project);
         self.retain_chord_selection(&project);
         // Die Songlänge folgt den Clips, die Wiedergabe schleift am Ende des letzten.

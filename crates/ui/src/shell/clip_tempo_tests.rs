@@ -45,7 +45,7 @@ fn open(answer: BpmAnswer, cx: &mut TestAppContext) -> (Entity<Shell>, &mut Visu
         shell.prefs.set_bpm_answer(Some(answer));
         shell.set_audio_probe(Arc::new(Port), cx);
         shell.set_tempo_detector(Arc::new(Port));
-        shell.state.set_bpm(120.0);
+        shell.state.set_bpm(120.0, |_| None);
         shell.forward_events(cx);
         shell.publish_song(Instant::now(), cx);
         shell.song_page.update(cx, |page, cx| {

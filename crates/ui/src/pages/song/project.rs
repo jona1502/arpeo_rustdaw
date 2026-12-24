@@ -141,6 +141,7 @@ impl SongPage {
         self.chord_choice = None;
         self.pad_panel = pads::PadPanel::default();
         *self.assets.borrow_mut() = assets;
+        self.retimer = Retimer::default();
         self.project = loaded(document.project.clone());
         self.frozen = FrozenTracks::take_from(&mut self.project);
         // Eingefroren gilt nur beim Tempo der Datei, das alte Projekt hatte ein anderes.
@@ -194,6 +195,26 @@ mod tests {
             assert!(!page.timeline.read(cx).has_clipboard());
             assert_eq!(page.selected(), None);
             assert!(page.project().tracks.is_empty());
+        });
+    }
+
+    /// Ein Clip, den ein früherer Tempo Wechsel gekürzt hat, sieht aus wie einer, den der Nutzer
+    /// gekürzt hat. Beim Öffnen bleibt er, wie er gespeichert ist.
+    #[gpui::test]
+    fn opening_never_changes_the_length_of_a_clip(cx: &mut TestAppContext) {
+        let mut document = empty_document();
+        document.project = demo_project();
+        document.project.tempo_map.set_tempo(Tick::ZERO, 150.25);
+        let tracks = document.project.tracks.clone();
+        let (page, cx) =
+            cx.add_window_view(|_, cx| SongPage::with_project(empty_project(), Theme::dark(), cx));
+        page.update(cx, |page, cx| {
+            let assets = AssetTable::seeded_from(&document.project);
+            page.replace_document(&document, assets, cx);
+            page.set_tempo(150.25, cx);
+            for (new, old) in page.project().tracks.iter().zip(&tracks) {
+                assert_eq!(new.clips, old.clips);
+            }
         });
     }
 

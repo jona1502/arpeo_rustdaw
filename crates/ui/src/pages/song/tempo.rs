@@ -1,7 +1,11 @@
 //! Tempo Spur auf der Song Seite (ADR 0041): ein und ausblenden und der Abgleich zwischen dem
 //! Tempo der Transportleiste und dem Punkt bei Tick 0 der Tempo Karte des Projekts.
 
+use rustdaw_model::TempoMap;
+
 use super::*;
+use crate::song::align::tempo_map_at;
+use crate::song::retime::{Retime, Retimed};
 
 impl SongPage {
     /// Ob die Tempo Spur an ist.
@@ -32,7 +36,34 @@ impl SongPage {
         if !bpm.is_finite() || self.start_tempo() == bpm {
             return;
         }
-        self.project.tempo_map.set_tempo(Tick::ZERO, f64::from(bpm));
+        self.change_tempo(bpm, cx);
+    }
+
+    /// Setzt das Tempo am Anfang des Songs. Audio bleibt dabei gleich lang in Sekunden. Gibt
+    /// zurück, was sich geändert hat, für die Historie der Shell, `None` ohne Änderung.
+    pub fn change_tempo(&mut self, bpm: f32, cx: &mut Context<Self>) -> Option<Retime> {
+        let after = tempo_map_at(&self.project, f64::from(bpm));
+        if !bpm.is_finite() || self.start_tempo() == bpm {
+            return None;
+        }
+        let audio = self.retime(after)?;
+        self.project_edited(cx);
+        Some(audio)
+    }
+
+    /// Wechselt auf die Karte `after` und führt das Audio nach.
+    fn retime(&mut self, after: TempoMap) -> Option<Retime> {
+        let assets = &mut self.assets.borrow_mut();
+        let audio = self.retimer.plan(&mut self.project, assets, after)?;
+        audio.apply(&mut self.project);
+        assets.follow_tempo(audio.after());
+        Some(audio)
+    }
+
+    /// Eine Änderung der Tempo Spur: wendet sie samt Audio an und meldet sie der Shell.
+    pub(super) fn apply_tempo_edit(&mut self, edit: TempoEdit, cx: &mut Context<Self>) {
+        let audio = self.retime(edit.after.clone());
+        cx.emit(SongEvent::TempoEdit(Box::new(Retimed { audio, edit })));
         self.project_edited(cx);
     }
 }
