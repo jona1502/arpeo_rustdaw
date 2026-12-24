@@ -69,6 +69,7 @@ pub mod timeline;
 pub mod transients;
 pub mod transport;
 pub mod tune;
+pub mod tune_melody;
 pub mod widgets;
 
 use std::rc::Rc;
@@ -429,6 +430,9 @@ pub fn run_with_ports(
 fn main_window_bounds(restore: Bounds<gpui::Pixels>) -> WindowBounds {
     WindowBounds::Maximized(restore)
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

@@ -101,12 +101,13 @@ use crate::engine::PARAM_RAMP_MS;
 use crate::engine::PLAN_FADE_FRAMES;
 use crate::external::ExternalInsert;
 use crate::external::{ExternalControl, ExternalNote, ExternalTransport};
+use crate::guide::GuideView;
 use crate::insert::Cables;
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
-use crate::monitor::{MonitorMask, mask_has, mask_tracks};
+use crate::monitor::{MonitorMask, mask_clear, mask_has, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
     LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_CABLES, PLAN_MAX_LANES, Plan,
@@ -304,6 +305,8 @@ pub(crate) struct PlanMixer {
     switching: bool,
     /// Spuren, die in diesem Stueck den Eingang mithoeren.
     monitored: MonitorMask,
+    /// Davon die, auf denen nur der Eingang klingt und kein Clip.
+    sung: MonitorMask,
 }
 
 /// Linearer Verlauf der Fader Faktoren ueber ein Stueck.
@@ -369,6 +372,7 @@ impl PlanMixer {
             latency_dirty: true,
             switching: false,
             monitored: MonitorMask::default(),
+            sung: MonitorMask::default(),
             faders_was: vec![(Ramp::new(0.0, ramp), Ramp::new(0.0, ramp)); PLAN_MIX_TRACKS]
                 .into_boxed_slice(),
             send_ramps_was: vec![
@@ -694,6 +698,11 @@ impl PlanMixer {
         self.switching = waiting;
         self.latency_dirty |= done;
         done
+    }
+
+    /// Laengster Weg durch die Spuren in Frames.
+    pub(crate) fn longest(&self) -> usize {
+        self.comp.longest()
     }
 
     /// Rechnet den Latenzausgleich neu, wenn sich Plan oder Ketten geaendert haben. Liefert den
@@ -1186,9 +1195,13 @@ impl PlanMixer {
     /// Mischt den Eingang des Monitorings in den Bus jeder Spur, deren Bit in `mask` steht
     /// (ADR 0027). Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
     pub(crate) fn add_input(&mut self, mask: MonitorMask, in_l: &[f32], in_r: &[f32]) {
-        self.monitored = mask;
+        (self.monitored, self.sung) = (mask, mask);
         let n = in_l.len().min(in_r.len());
         for track in mask_tracks(mask) {
+            // Ein Clip liegt schon im Bus: er spielt im Takt des Songs, nicht um `heard` spaeter.
+            if self.used.get(track).is_some_and(|used| *used) {
+                mask_clear(&mut self.sung, track);
+            }
             if let Some((bl, br)) = self.bus(track, n) {
                 for (d, s) in bl.iter_mut().zip(in_l) {
                     *d += s;
@@ -1206,7 +1219,17 @@ impl PlanMixer {
     /// der danach an der Reihe ist. Ein Bus ohne Signal laesst seinen Fader auf das Ziel
     /// springen, hoerbar ist das nicht. Hat seine Spur eine arbeitende Kette, laeuft der Bus
     /// trotzdem mit Stille durch, damit Fahnen ausklingen.
-    pub(crate) fn finish(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+    ///
+    /// `guides` sind die Leitmelodien des Stuecks. Wer mithoert, singt zu dem, was aus dem
+    /// Lautsprecher kommt, also um `heard` Frames spaeter. Das gilt, solange kein Clip auf der
+    /// Spur klingt.
+    pub(crate) fn finish(
+        &mut self,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+        guides: Option<GuideView>,
+        heard: usize,
+    ) {
         let n = out_l.len().min(out_r.len()).min(NOTE_BLOCK);
         let Self {
             bus_l,
@@ -1258,8 +1281,10 @@ impl PlanMixer {
             gates_was: _,
             switching: _,
             monitored,
+            sung,
         } = self;
         let monitored = std::mem::take(monitored);
+        let sung = std::mem::take(sung);
         let frames_per_ms = *frames_per_ms;
         let base = hold_frames(TAIL_BASE_MS, frames_per_ms);
         // Latenzausgleich: ohne latente Effekte bleibt `delays` falsch und alles wie vorher.
@@ -1446,10 +1471,14 @@ impl PlanMixer {
                 };
                 if cables.touch(i) {
                     cables.clear_taps(i, n);
-                    chain.process_wired(bl, br, &mut TrackCables { cables, track: i });
-                } else {
-                    chain.process(bl, br);
                 }
+                let sung = if mask_has(&sung, i) { heard } else { 0 };
+                let mut wired = TrackCables {
+                    cables,
+                    track: i,
+                    guides: guides.map(|g| g.late(comp.arrival(i) + sung)),
+                };
+                chain.process_wired(bl, br, &mut wired);
                 if !is_used {
                     // Ist die Fahne lange genug verklungen, schlaeft die Kette.
                     let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR)
@@ -1736,9 +1765,14 @@ impl PlanCables {
 struct TrackCables<'a> {
     cables: &'a mut PlanCables,
     track: usize,
+    guides: Option<GuideView<'a>>,
 }
 
 impl Cables for TrackCables<'_> {
+    fn guides(&self) -> Option<GuideView<'_>> {
+        self.guides
+    }
+
     fn key(
         &self,
         slot: usize,

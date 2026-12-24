@@ -98,8 +98,8 @@ const BIG: usize = SMALL + 2;
 const STEPS: usize = BIG + PARTS[1];
 /// Kleinste Partitionen je Rechenschritt.
 const SMALL_PER_STEP: usize = PARTS[0].div_ceil(2);
-/// Nach dem Start gibt es einen Rechenschritt je Achtel einer Partition, sonst je Partition.
-const HURRY: usize = 8;
+/// Nach dem Start gibt es einen Rechenschritt je Sechzehntel einer Partition, sonst je Partition.
+const HURRY: usize = 16;
 /// Partitionen, ueber die ein Wechsel blendet.
 const FADE_STEPS: usize = 32;
 const CUT_GLIDE_SECS: f32 = 0.02;
@@ -518,8 +518,12 @@ impl Effect for LinearEq {
             if self.count == 0 {
                 self.begin();
             }
-            if self.count == 0 || (self.first && self.count.is_multiple_of(self.block / HURRY)) {
+            if self.count == 0 {
                 self.work();
+            } else if self.first && self.count.is_multiple_of((self.block / HURRY).max(1)) {
+                for _ in 0..(HURRY / self.block).max(1) {
+                    self.work();
+                }
             }
             let (out, full) = self.conv.tick(self.cut.tick(input));
             self.count += 1;
@@ -821,5 +825,28 @@ mod tests {
         // Mit 12 dB macht der Ton Schritte von hoechstens 0,105.
         assert!(max_step(&l) < 0.11, "{}", max_step(&l));
         assert!(rms(&l[4_800..]) > 0.7);
+    }
+
+    /// Eine frische Instanz klingt ab dem ersten Sample wie eine, deren Filter laengst steht.
+    #[test]
+    fn the_first_filter_is_ready_before_the_first_sound() {
+        let input: Vec<f32> = sine(220.0, 9_600).iter().map(|v| v * 0.25).collect();
+        let play = |fx: &mut LinearEq| {
+            let (mut l, mut r) = (input.clone(), input.clone());
+            fx.process(&mut l, &mut r);
+            l
+        };
+        for gain in [-15.0, 15.0] {
+            let mut settled = build(SR, &[(2, gain)]);
+            settled.process(&mut [0.0; 9_600], &mut [0.0; 9_600]);
+            settled.reset();
+            let (a, b) = (play(&mut build(SR, &[(2, gain)])), play(&mut settled));
+            let off = a.iter().zip(&b).enumerate();
+            let (at, off) = off
+                .map(|(i, (a, b))| (i, (a - b).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!(off < 5e-4, "{gain} dB: {off} bei {at}");
+        }
     }
 }

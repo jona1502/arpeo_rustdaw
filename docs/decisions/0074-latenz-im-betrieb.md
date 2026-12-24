@@ -22,6 +22,7 @@ Status: angenommen. Berührt weder `model` noch `protocol`. Ändert den Vertrag 
 
 ## Folgen
 
+* `Tune` meldet mit "Live" 0 Samples. Richtig begonnene Töne und Stimmloses laufen ohne Verzögerung durch. Solange korrigiert wird, liegt die Stimme im Mittel etwa eine Periode zurück, weil es den nächsten Puls noch nicht gibt: 7,8 bis 9,8 ms bei 110 Hz, 5 ms bei 196 Hz, 2,5 ms bei 392 Hz. Der Ausgleich rechnet das nicht ein.
 * Was hinter der Spur liegt, verzögert weiter: Effekte auf dem Master, der feste Begrenzer (2 ms) und eine Gruppe, die auf andere Spuren wartet. Andere Effekte in der Spur selbst zählen ebenfalls.
 * Clips derselben Spur liegen beim Mithören mit "Live" um den fehlenden Ausgleich vor den anderen Spuren. Ohne langsame Effekte im Projekt ist das 0.
 * Beim Umschalten verschiebt sich der hörbare Ton des ganzen Songs um die 20 ms, wenn `Tune` auf dem längsten Weg liegt, überblendet in 10 ms. Die Spuren bleiben zueinander und zur Position richtig. In der Blende klingen beide Stellen zugleich, je nach Ton kurz leiser oder hohler, aber ohne Knacks.

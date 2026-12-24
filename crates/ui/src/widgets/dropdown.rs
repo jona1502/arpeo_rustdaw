@@ -1,7 +1,7 @@
 //! Auswahlfeld: Zustand von Liste, Auswahl und Offen/Zu, dazu die gpui Ansicht.
 
 use gpui::{
-    Context, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    Context, Div, EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
     prelude::FluentBuilder, px,
 };
@@ -10,7 +10,7 @@ use super::field_bg;
 use crate::assets::{Icon, icon};
 use crate::design::{DROPDOWN_H, DROPDOWN_W, FIELD_RADIUS, FONT_LABEL};
 use crate::layer::{self, ROOT};
-use crate::theme::Theme;
+use crate::theme::{Color, Theme};
 
 /// Zustand eines Auswahlfelds ohne gpui.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +131,8 @@ pub struct Dropdown {
     state: DropdownState,
     theme: Theme,
     width: f32,
+    /// Farbpunkt je Eintrag, leer ohne.
+    dots: Vec<Color>,
     /// Ebene, auf der das Feld liegt, siehe [`layer::dropdown_layer`].
     host: usize,
 }
@@ -142,6 +144,7 @@ impl Dropdown {
             state: DropdownState::new(items, selected),
             theme,
             width: DROPDOWN_W,
+            dots: Vec::new(),
             host: ROOT,
         }
     }
@@ -168,6 +171,26 @@ impl Dropdown {
     pub fn set_items(&mut self, items: Vec<String>, cx: &mut Context<Self>) {
         self.state.set_items(items);
         cx.notify();
+    }
+
+    /// Tauscht die Einträge, jeder mit einem Punkt in seiner Farbe.
+    pub fn set_colored(&mut self, items: Vec<(String, Color)>, cx: &mut Context<Self>) {
+        let (names, dots) = items.into_iter().unzip();
+        self.dots = dots;
+        self.set_items(names, cx);
+    }
+
+    /// Der Farbpunkt des Eintrags `index`.
+    fn dot(&self, index: usize) -> Option<Div> {
+        let color = *self.dots.get(index)?;
+        Some(
+            div()
+                .flex_none()
+                .mr(px(6.0))
+                .size(px(9.0))
+                .rounded(px(2.0))
+                .bg(Hsla::from(color)),
+        )
     }
 
     /// Setzt die Auswahl von außen, ohne Ereignis.
@@ -223,7 +246,14 @@ impl Render for Dropdown {
                 }),
             )
             .whitespace_nowrap()
-            .child(self.state.label().to_string())
+            .children(self.state.selected().and_then(|i| self.dot(i)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(self.state.label().to_string()),
+            )
             .child(
                 icon(Icon::ChevronDown)
                     .w(px(24.0))
@@ -272,7 +302,8 @@ impl Render for Dropdown {
                                 cx.notify();
                             }),
                         )
-                        .child(item.clone()),
+                        .children(self.dot(ix))
+                        .child(div().min_w_0().truncate().child(item.clone())),
                 );
             }
             let list = anchored().snap_to_window_with_margin(px(EDGE)).child(list);

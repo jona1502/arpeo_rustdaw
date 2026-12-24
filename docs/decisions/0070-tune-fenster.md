@@ -21,7 +21,7 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 
 ### Tune
 
-* **Einfache Ansicht.** Eine Zeile mit Natürlich oder Hart, Grundton und Tonleiter, darunter Tempo, Flex, Humanize (Regler "Natürlich") und Vibrato gleich groß, am Rand klein gesungene Note und Zielnote. Die Tonart stellt man hier selbst ein. Steht sie auf Auto, zeigt die Liste "Auto (Erweitert)", jede Wahl in einer der Listen stellt sie fest ein. Erkannte Tonart, Klaviatur und Verlauf gibt es nur in Erweitert.
+* **Einfache Ansicht.** Eine Zeile mit Natürlich oder Hart, Grundton und Tonleiter, eine mit dem Ziel ([0075](0075-tune-melodie.md)), darunter Tempo, Flex, Humanize (Regler "Natürlich") und Vibrato gleich groß, am Rand klein gesungene Note und Zielnote. Die Tonart stellt man hier selbst ein. Steht sie auf Auto, zeigt die Liste "Auto (Erweitert)", jede Wahl in einer der Listen stellt sie fest ein. Erkannte Tonart, Klaviatur und Verlauf gibt es nur in Erweitert.
 * **Weg der Messwerte.** `RackEffect::pitch_reading` liefert Tonhöhe, Ziel, Korrektur, Tonart, Sicherheit und erlaubte Noten, die Vorgabe ist `None`. `None` heißt, dass der Effekt keine Tonhöhe misst. In einer Gesangspause fehlt nur der Ton, die erkannte Tonart bleibt stehen, bis der Effekt eine andere oder keine mehr meldet. Die Engine legt beides je Platz gepackt in zwei Atomics ab, neben der Absenkung (ADR 0067), ohne Sperre und ohne Allokation. Beide tragen eine Nummer je Meldung, der Leser nimmt sie nur zusammen. So stammen Ton und Tonart immer aus demselben Stand. `EngineLink::insert_pitch` reicht sie an die Oberfläche. Anders als die Absenkung gelten sie auch ohne Wiedergabe, damit man beim Mithören stimmen kann.
 * **Zeichnen.** Gelesen wird nur für offene Fenster. Ohne neue Werte zeichnet nichts neu, vier Sekunden nach dem letzten Ton ist der Verlauf leer.
 * **Regler nach Namen.** Die Ansicht sucht Tonart, Grundton, Tonleiter und die zwölf Noten in der Tabelle. Was fehlt, bleibt weg. Damit hängt `ui` weiter nicht von `dsp` ab.
@@ -32,12 +32,11 @@ Die Tonhöhen Korrektur lässt sich nach Zahlen kaum einstellen. Man muss sehen,
 * **MIDI.** Der Rechtsklick auf jeden Regler, Schalter und jede Wahl öffnet "MIDI zuweisen" (ADR 0071), auch in der Ansicht von Tune, bei den Bändern des EQ und bei Live.
 * **Regler um die Mitte.** Vibrato, Formant und Transponieren zeichnen ihren Bogen von der Null aus und zeigen ein Vorzeichen.
 
-* **Werkspresets.** Sie lassen Tonart, Grundton, Tonleiter, Stimmung und Stimmlage stehen.
+* **Werkspresets.** Sie lassen Tonart, Grundton, Tonleiter, Feinstimmung und Stimmlage stehen.
 
 ## Folgen
 
 * Ein neuer Effekt braucht für sein Fenster höchstens eine Beschreibung. Ein umbenannter Regler verliert seinen Platz und landet unter "Weitere", Tests prüfen die Namen.
 * Einheiten, die die Tabelle der Engine nicht kennt (Cent, Halbtöne), ergänzt `fx_look` nach dem Reglernamen.
-* Bis ein Effekt `pitch_reading` überschreibt, bleibt die Anzeige von Tune leer.
 * Bricht der Audio Stream ab, bleibt der letzte Messwert stehen, bis die Engine wieder läuft.
 * Das Tune Fenster braucht fast die ganze Höhe von 800 Pixeln.
