@@ -196,7 +196,7 @@ pub const EFFECTS: [Effect; 47] = [
     },
     Effect {
         short: "Lin EQ",
-        long: "EQ ohne Phasendrehung",
+        long: "EQ mit wenig Phasendrehung",
     },
     Effect {
         short: "Raum",
