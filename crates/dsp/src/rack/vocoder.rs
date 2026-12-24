@@ -44,6 +44,8 @@ const CHORDS: [&[f32]; 4] = [&[0.0], &[0.0, 4.0, 7.0], &[0.0, 3.0, 7.0], &[0.0, 
 const DETUNE_CENTS: f32 = 6.0;
 /// Samples zwischen zwei Berechnungen der Frequenzen.
 const RETUNE: u8 = 16;
+/// Kehrwert der stummen Zeit nach einem Wechsel der Baender (20 ms).
+const HOLD_RATE: f32 = 50.0;
 const MIN_SR: f32 = 8_000.0;
 const MAX_INPUT: f32 = 1.0e4;
 
@@ -97,6 +99,8 @@ pub struct Vocoder {
     bands: usize,
     /// Blendet beim Wechsel der Baender kurz aus und wieder ein.
     duck: f32,
+    /// Rest der stummen Zeit nach dem Wechsel, von 1 bis 0.
+    hold: f32,
     voice: Bank,
     carrier: [Bank; 2],
     envelope: Bands,
@@ -146,6 +150,7 @@ impl Vocoder {
             tilt_goal: [0.0; MAX_BANDS],
             bands: 0,
             duck: 1.0,
+            hold: 0.0,
             voice: Bank::EMPTY,
             carrier: [Bank::EMPTY; 2],
             envelope: [0.0; MAX_BANDS],
@@ -298,7 +303,7 @@ impl Effect for Vocoder {
         self.loud = [0.0; 2];
         self.open = 0.0;
         self.tick = RETUNE - 1;
-        self.duck = 1.0;
+        (self.duck, self.hold) = (1.0, 0.0);
     }
 
     /// Loescht den Zustand und allokiert nicht.
@@ -329,7 +334,11 @@ impl Effect for Vocoder {
                 self.duck -= fade;
                 if self.duck <= 0.0 {
                     self.design();
+                    self.hold = 1.0;
                 }
+            } else if self.hold > 0.0 {
+                // Die leeren Filter klingen erst ein, das bleibt stumm.
+                self.hold -= HOLD_RATE / self.sr;
             } else if self.duck < 1.0 {
                 self.duck = (self.duck.max(0.0) + fade).min(1.0);
             }
@@ -338,7 +347,13 @@ impl Effect for Vocoder {
                 .run(&[0.5 * (x[0] + x[1]); MAX_BANDS], &self.tuning);
             for (e, p) in self.envelope.iter_mut().zip(parts) {
                 let p = p.abs();
-                let k = if p > *e { self.attack } else { self.release };
+                let k = if self.hold > 0.0 {
+                    self.glide
+                } else if p > *e {
+                    self.attack
+                } else {
+                    self.release
+                };
                 *e = flush_denormal(*e + (p - *e) * k);
             }
             let k = self.smooth;
