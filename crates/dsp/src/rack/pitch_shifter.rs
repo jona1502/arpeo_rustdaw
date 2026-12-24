@@ -782,6 +782,64 @@ mod tests {
     }
 
     #[test]
+    fn neutral_knobs_return_the_delayed_original() {
+        let mut click = vec![0.0; 24_000];
+        click[9_001] = 0.9;
+        let low: Vec<f32> = (0..24_000)
+            .map(|i| (0.3 * (TAU * 20.0 * f64::from(i) / f64::from(SR)).sin()) as f32)
+            .collect();
+        for x in [click, low, vec![0.3; 24_000]] {
+            let mut fx = PitchShifter::new(SR);
+            let d = fx.latency_samples();
+            assert_eq!(run(&mut fx, &x).0[d..], x[..x.len() - d]);
+        }
+    }
+
+    /// Verschieben, zurueck auf neutral und wieder verschieben: kein Loch, kein Knack, und in der
+    /// Ruhe wieder das Original.
+    #[test]
+    fn leaving_and_reaching_neutral_is_smooth() {
+        let x: Vec<f32> = (0..96_000)
+            .map(|i| (0.3 * (TAU * 330.0 * f64::from(i) / f64::from(SR)).sin()) as f32)
+            .collect();
+        for index in [0, 1, 2] {
+            let mut fx = PitchShifter::new(SR);
+            let d = fx.latency_samples();
+            let (mut l, mut r) = (x.clone(), x.clone());
+            for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                match n {
+                    300 => fx.set_param(index, 3.0),
+                    600 => fx.set_param(index, 0.0),
+                    _ => {}
+                }
+                fx.process(l, r);
+            }
+            assert_eq!(l[86_400..], x[86_400 - d..96_000 - d], "{index}");
+            let quiet = l[9_600..].chunks(480).map(rms).fold(f64::MAX, f64::min);
+            assert!(db(quiet / rms(&x)) > -3.0, "{index}: Loch {quiet}");
+            let bend = l[9_600..]
+                .windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(bend < 0.002, "{index}: {bend}");
+        }
+    }
+
+    /// Auch ein Klick ohne jede Spitze im Spektrum darf beim Verschieben nicht verschwinden.
+    #[test]
+    fn a_click_survives_a_shift_wherever_it_falls() {
+        for at in (9_000..9_768).step_by(64).chain([9_216 - 1_536]) {
+            let mut x = vec![0.0; 18_000];
+            x[at] = 0.9;
+            let mut fx = PitchShifter::new(SR);
+            fx.set_param(0, 2.0);
+            let (l, _) = run(&mut fx, &x);
+            let left = db(rms(&l) / rms(&x));
+            assert!(left > -4.0, "{at}: {left}");
+        }
+    }
+
+    #[test]
     fn a_sine_stays_clean() {
         for (f, shift) in [(100.0, 1.0), (440.0, 7.3), (1_003.0, -7.0)] {
             let x: Vec<f32> = (0..38_400)
