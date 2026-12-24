@@ -3,8 +3,8 @@
 //! Das Modell trägt je Platz nur Name und Bypass (`Slot::Plugin`). Die Oberfläche kennt zu jedem
 //! eingebauten Effekt eine Art ([`FxKind::from_name`]), die Engine ihre `InsertKind`.
 //! [`model_inserts`] liest daraus Art und Bypass je Spur, wie [`crate::insert_sync`] sie braucht.
-//! Ein Name ohne eingebauten Effekt (etwa ein Plugin, das es noch nicht gibt) bleibt in der Engine
-//! ein leerer Platz.
+//! Ein Plugin des Systems wird zu `InsertKind::External` mit der Kennung seiner Instanz, der
+//! Abgleich holt sie aus dem [`crate::plugin_rack`]. Ein unbekannter Name bleibt ein leerer Platz.
 
 use rustdaw_engine::{INSERT_SLOTS, InsertKind};
 use rustdaw_model::{Project, Slot};
@@ -32,10 +32,17 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
 }
 
 /// Art und Bypass eines Platzes, `None` für leer oder einen Namen ohne eingebauten Effekt.
-fn slot_state(slot: &Slot) -> SlotState {
+pub(crate) fn slot_state(slot: &Slot) -> SlotState {
     match slot {
         Slot::Empty => None,
-        Slot::Plugin { name, bypass } => FxKind::from_name(name).map(|k| (insert_kind(k), *bypass)),
+        Slot::Plugin {
+            bypass,
+            external: Some(plugin),
+            ..
+        } => Some((InsertKind::External(plugin.instance), *bypass)),
+        Slot::Plugin { name, bypass, .. } => {
+            FxKind::from_name(name).map(|k| (insert_kind(k), *bypass))
+        }
     }
 }
 
@@ -80,14 +87,17 @@ mod tests {
         a.inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         a.inserts[9] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
+            external: None,
         };
         a.inserts[4] = Slot::Plugin {
             name: "Fremdes Plugin".into(),
             bypass: false,
+            external: None,
         };
         p.tracks.push(a);
         p.tracks

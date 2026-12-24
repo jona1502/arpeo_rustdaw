@@ -20,6 +20,10 @@ pub const MAX_PARAMS: usize = 16_384;
 /// Höchste Latenz in Frames, die angenommen wird (etwa 22 Sekunden bei 48 kHz).
 pub const MAX_LATENCY: u32 = 1 << 20;
 
+/// Größter Zustand eines Plugins in Bytes (`clap.state`), der übertragen wird. Sampler mit
+/// eingebetteten Samples brauchen viel, ohne Grenze könnte ein Plugin die DAW sprengen.
+pub const MAX_STATE: usize = 64 << 20;
+
 /// Ein Parameter eines Plugins, aus der Erweiterung `clap.params`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamInfo {
@@ -35,6 +39,34 @@ pub struct ParamInfo {
     pub default: f64,
     /// Aktueller Wert, wie ihn das Plugin meldet.
     pub value: f64,
+    /// Nur ganze Werte.
+    pub stepped: bool,
+    /// Nicht zum Verstellen gedacht: versteckt oder nur zum Lesen.
+    pub hidden: bool,
+    /// Aktueller Wert als Text des Plugins, leer wenn es keinen liefert.
+    pub text: String,
+}
+
+/// Was der Host nach dem Laden über das Plugin weiß.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// Hat ein eigenes Fenster, das hier geöffnet werden kann.
+    pub gui: bool,
+    /// Nimmt Noten an.
+    pub notes: bool,
+    /// Kann seinen Zustand sichern.
+    pub state: bool,
+}
+
+/// Laufender Stand einer Instanz.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// Latenz in Frames.
+    pub latency: u32,
+    /// Ob das Fenster offen ist.
+    pub gui_open: bool,
+    /// Ob sich der Zustand seit der letzten Abfrage geändert hat.
+    pub changed: bool,
 }
 
 /// Nachricht der DAW an den Host.
@@ -51,6 +83,18 @@ pub enum Request {
     },
     /// Latenz des Plugins, Antwort [`Reply::Latency`].
     Latency,
+    /// Laufender Stand, Antwort [`Reply::Status`].
+    Status,
+    /// Zustand sichern, Antwort [`Reply::State`] und direkt danach so viele rohe Bytes.
+    SaveState,
+    /// Zustand laden. Direkt nach der Zeile folgen so viele rohe Bytes. Antwort [`Reply::Ok`]
+    /// oder [`Reply::Error`].
+    LoadState(usize),
+    /// Öffnet das Fenster des Plugins mit diesem Titel, Antwort [`Reply::Ok`] oder
+    /// [`Reply::Error`].
+    OpenGui(String),
+    /// Schließt das Fenster, Antwort [`Reply::Ok`].
+    CloseGui,
     /// Beendet den Host, Antwort [`Reply::Bye`].
     Shutdown,
 }
@@ -62,12 +106,20 @@ impl Request {
             Self::Params => "params".into(),
             Self::Set { id, value } => format!("set {id} {value}"),
             Self::Latency => "latency".into(),
+            Self::Status => "status".into(),
+            Self::SaveState => "save".into(),
+            Self::LoadState(len) => format!("load {len}"),
+            Self::OpenGui(title) => format!("open {}", escape(title)),
+            Self::CloseGui => "close".into(),
             Self::Shutdown => "shutdown".into(),
         }
     }
 
     /// Liest eine Zeile aus [`Request::encode`].
     pub fn parse(line: &str) -> Option<Self> {
+        if let Some(title) = line.strip_prefix("open ") {
+            return Some(Self::OpenGui(unescape(title)?));
+        }
         let mut parts = line.split(' ');
         let request = match parts.next()? {
             "params" => Self::Params,
@@ -76,6 +128,10 @@ impl Request {
                 value: finite(parts.next()?)?,
             },
             "latency" => Self::Latency,
+            "status" => Self::Status,
+            "save" => Self::SaveState,
+            "load" => Self::LoadState(state_len(parts.next()?)?),
+            "close" => Self::CloseGui,
             "shutdown" => Self::Shutdown,
             _ => return None,
         };
@@ -92,8 +148,10 @@ pub enum Reply {
         channels: u32,
         /// Latenz in Frames.
         latency: u32,
+        /// Was das Plugin kann.
+        caps: Caps,
     },
-    /// Das Plugin passt nicht, etwa weil es keinen Stereo Ein und Ausgang hat.
+    /// Das Plugin passt nicht, etwa weil es keinen Audio Ausgang hat.
     Unsupported(String),
     /// Fehler, beim Start oder auf eine Anfrage.
     Error(String),
@@ -105,6 +163,10 @@ pub enum Reply {
     Ok,
     /// Latenz in Frames.
     Latency(u32),
+    /// Laufender Stand.
+    Status(Status),
+    /// Zustand, direkt nach der Zeile folgen so viele rohe Bytes.
+    State(usize),
     /// Der Host endet gleich.
     Bye,
 }
@@ -113,21 +175,40 @@ impl Reply {
     /// Die Zeile ohne Zeilenende.
     pub fn encode(&self) -> String {
         match self {
-            Self::Ready { channels, latency } => format!("ready {channels} {latency}"),
+            Self::Ready {
+                channels,
+                latency,
+                caps,
+            } => format!(
+                "ready {channels} {latency} {} {} {}",
+                u8::from(caps.gui),
+                u8::from(caps.notes),
+                u8::from(caps.state)
+            ),
             Self::Unsupported(text) => format!("unsupported {}", escape(text)),
             Self::Error(text) => format!("error {}", escape(text)),
             Self::Param(p) => format!(
-                "param {} {} {} {} {} {}",
+                "param {} {} {} {} {} {} {} {}\t{}",
                 p.id,
                 p.min,
                 p.max,
                 p.default,
                 p.value,
-                escape(&p.name)
+                u8::from(p.stepped),
+                u8::from(p.hidden),
+                escape(&p.name.replace('\t', " ")),
+                escape(&p.text)
             ),
             Self::End => "end".into(),
             Self::Ok => "ok".into(),
             Self::Latency(n) => format!("latency {n}"),
+            Self::Status(s) => format!(
+                "status {} {} {}",
+                s.latency,
+                u8::from(s.gui_open),
+                u8::from(s.changed)
+            ),
+            Self::State(len) => format!("state {len}"),
             Self::Bye => "bye".into(),
         }
     }
@@ -137,10 +218,15 @@ impl Reply {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let reply = match word {
             "ready" => {
-                let (channels, latency) = rest.split_once(' ')?;
+                let [channels, latency, gui, notes, state] = fields(rest)?;
                 Self::Ready {
                     channels: channels.parse().ok()?,
                     latency: latency_value(latency)?,
+                    caps: Caps {
+                        gui: flag(gui)?,
+                        notes: flag(notes)?,
+                        state: flag(state)?,
+                    },
                 }
             }
             "unsupported" => Self::Unsupported(unescape(rest)?),
@@ -149,6 +235,15 @@ impl Reply {
             "end" if rest.is_empty() => Self::End,
             "ok" if rest.is_empty() => Self::Ok,
             "latency" => Self::Latency(latency_value(rest)?),
+            "status" => {
+                let [latency, gui_open, changed] = fields(rest)?;
+                Self::Status(Status {
+                    latency: latency_value(latency)?,
+                    gui_open: flag(gui_open)?,
+                    changed: flag(changed)?,
+                })
+            }
+            "state" => Self::State(state_len(rest)?),
             "bye" if rest.is_empty() => Self::Bye,
             _ => return None,
         };
@@ -160,18 +255,39 @@ fn finite(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// Genau `N` Wörter, durch einzelne Leerzeichen getrennt.
+fn fields<const N: usize>(text: &str) -> Option<[&str; N]> {
+    let words: Vec<_> = text.split(' ').take(N + 1).collect();
+    words.try_into().ok()
+}
+
+fn flag(text: &str) -> Option<bool> {
+    match text {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+fn state_len(text: &str) -> Option<usize> {
+    text.parse().ok().filter(|&n| n <= MAX_STATE)
+}
+
 fn latency_value(text: &str) -> Option<u32> {
     text.parse().ok().filter(|&n| n <= MAX_LATENCY)
 }
 
 fn parse_param(text: &str) -> Option<ParamInfo> {
-    let mut parts = text.splitn(6, ' ');
+    let mut parts = text.splitn(8, ' ');
     let id = parts.next()?.parse().ok()?;
     let min = finite(parts.next()?)?;
     let max = finite(parts.next()?)?;
     let default = finite(parts.next()?)?;
     let value = finite(parts.next()?)?;
-    let name = unescape(parts.next()?)?;
+    let stepped = flag(parts.next()?)?;
+    let hidden = flag(parts.next()?)?;
+    let (name, shown) = parts.next()?.split_once('\t')?;
+    let (name, shown) = (unescape(name)?, unescape(shown)?);
     (min <= max).then_some(ParamInfo {
         id,
         name,
@@ -179,6 +295,9 @@ fn parse_param(text: &str) -> Option<ParamInfo> {
         max,
         default,
         value,
+        stepped,
+        hidden,
+        text: shown,
     })
 }
 
@@ -226,6 +345,11 @@ mod tests {
             Request::Params,
             Request::Set { id: 7, value: 0.25 },
             Request::Latency,
+            Request::Status,
+            Request::SaveState,
+            Request::LoadState(MAX_STATE),
+            Request::OpenGui("Spur 1: Hall\nneu".into()),
+            Request::CloseGui,
             Request::Shutdown,
         ] {
             assert_eq!(Request::parse(&r.encode()), Some(r));
@@ -233,6 +357,11 @@ mod tests {
         assert_eq!(Request::parse("set 1 NaN"), None);
         assert_eq!(Request::parse("set 1 0.5 x"), None);
         assert_eq!(Request::parse("bogus"), None);
+        assert_eq!(
+            Request::parse(&format!("load {}", MAX_STATE + 1)),
+            None,
+            "Zustand zu groß"
+        );
     }
 
     #[test]
@@ -241,7 +370,18 @@ mod tests {
             Reply::Ready {
                 channels: 2,
                 latency: 64,
+                caps: Caps {
+                    gui: true,
+                    notes: false,
+                    state: true,
+                },
             },
+            Reply::Status(Status {
+                latency: 9,
+                gui_open: true,
+                changed: false,
+            }),
+            Reply::State(12),
             Reply::Unsupported("mono\nnur".into()),
             Reply::Error("kaputt \\ sehr".into()),
             Reply::Param(ParamInfo {
@@ -251,6 +391,9 @@ mod tests {
                 max: 1e9,
                 default: 0.1,
                 value: 0.30000000000000004,
+                stepped: true,
+                hidden: false,
+                text: "30 %".into(),
             }),
             Reply::End,
             Reply::Ok,
@@ -264,9 +407,14 @@ mod tests {
     #[test]
     fn foreign_replies_out_of_bounds_are_rejected() {
         for line in [
-            "param 1 0 1 0.5 inf Gain",
-            "param 1 2 1 1 1 umgekehrt",
-            "param x 0 1 0 0 Gain",
+            "param 1 0 1 0.5 inf 0 0 Gain\t",
+            "param 1 2 1 1 1 0 0 umgekehrt\t",
+            "param x 0 1 0 0 0 0 Gain\t",
+            "param 1 0 1 0 0 0 2 Gain\t",
+            "param 1 0 1 0 0 0 0 ohne Text",
+            "state 99999999999",
+            "status 1 1",
+            "status 1 1 1 1",
             "param 1 0 1 0 0",
             "latency 99999999",
             "latency -1",

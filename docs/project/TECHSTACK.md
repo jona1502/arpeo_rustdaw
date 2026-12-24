@@ -133,7 +133,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * LV2 über livi 0.9.0 für das Hosting, lv2 0.6.0 für eigene Plugins, beide MIT
 * Windows Plugins laufen über yabridge und Wine als eigener Prozess, die GPL von yabridge betrifft uns nicht, solange wir es nicht einbinden
 * Plugins laufen in eigenen Prozessen, Audio über geteilten Speicher, Steuerung über einen eigenen Kanal
-* Plugin Fenster werden in eigene Fenster eingebettet, unter Wayland und X11 getrennt zu lösen, die schwierigste Stelle im ganzen Stack
+* Plugin Fenster sind eigene X11 Fenster des Host Prozesses, unter Wayland über XWayland (ADR 0057)
 * Prozess Modell, Scan und Sperrliste siehe ADR 0023
 * Status CLAP gewählt, VST3 und LV2 Kandidaten
 
@@ -202,7 +202,7 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 4. Projektformat als Ordner oder als einzelne Datei
 5. Zeit Dehnung, Bibliothek oder eigener Algorithmus
 6. Tempo Erkennung selbst bauen oder lokales Modell, und welche Modelle mit welcher Lizenz erlaubt sind
-7. Plugin Prozess Modell, beantwortet durch ADR 0023 (Vorschlag): ein Prozess pro Instanz, Scan in eigenem Prozess. Offen bleibt, wie Fenster eingebettet werden
+7. Plugin Prozess Modell, beantwortet durch ADR 0023 (Vorschlag): ein Prozess pro Instanz, Scan in eigenem Prozess. Fenster zeichnet das Plugin im Host Prozess in ein eigenes X11 Fenster (ADR 0057)
 8. Encoder für MP3, FLAC und OGG
 9. Welche Bibliothek für Standard MIDI Dateien
 

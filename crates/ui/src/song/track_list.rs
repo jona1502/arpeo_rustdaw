@@ -16,19 +16,20 @@ use crate::assets::{Icon, icon};
 use crate::design::{
     CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL,
     HEADER_INSERTS_TOGGLE_PAD_R, HEADER_LABEL_H, HEADER_SENDS_TOGGLE_PAD_R, HEADER_TRACK_PAD_L,
-    ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, PICKER_CELL,
-    PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING, REC_RING,
-    SENDS_PAD_L, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_PAD_L,
-    TRACK_ROW_H, TRACK_SWATCH,
+    ICON_S, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H,
+    PICKER_CELL, PICKER_COLUMNS, PICKER_DOT, PICKER_GAP, PICKER_OFFSET, PICKER_PAD, PICKER_RING,
+    REC_RING, SENDS_PAD_L, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP,
+    TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
 };
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::mixer::view::NameTip;
 use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::song::colors::swatches;
-use crate::song::inserts::{self, EFFECTS, chip_menu, is_bypassed};
+use crate::song::inserts::{self, chip_menu, is_bypassed};
 use crate::song::lane_rows::{LanesShown, has_add_row, visible_lanes, visible_master_lanes};
 use crate::song::lane_rows_view;
+use crate::song::plugin_choice::{choice, choices};
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{can_have_sends, nth_free_slot};
 use crate::song::slot_widgets;
@@ -1089,9 +1090,12 @@ pub fn insert_menu(
         }
     };
     let panel = div()
+        .id("insert-menu")
         .flex()
         .flex_col()
         .w(px(INSERT_MENU_W))
+        .max_h(px(MENU_MAX_H))
+        .overflow_y_scroll()
         .py_1()
         .occlude()
         .rounded(px(FIELD_RADIUS))
@@ -1116,15 +1120,16 @@ pub fn insert_menu(
         p
     } else {
         let mut p = panel;
-        for (i, effect) in EFFECTS.iter().enumerate() {
+        for i in choices(track.kind == TrackKind::Midi) {
+            let Some(effect) = choice(i) else { continue };
             p = p.child(
                 row(format!("insert-menu-effect-{i}"), true)
-                    .child(effect.short)
+                    .child(effect.short())
                     .child(
                         div()
                             .text_size(px(FONT_SMALL))
                             .text_color(Hsla::from(t.text_muted))
-                            .child(effect.long),
+                            .child(effect.detail()),
                     )
                     .on_click(cx.listener(move |page, _, _window, cx| page.pick_effect(i, cx))),
             );
@@ -1205,6 +1210,7 @@ mod tests {
                 *slot = Slot::Plugin {
                     name: (*plugin).to_string(),
                     bypass: false,
+                    external: None,
                 };
             }
             for (slot, (target, level_db)) in t.sends.iter_mut().zip(sends) {
@@ -1369,10 +1375,12 @@ mod tests {
         t.inserts[5] = Slot::Plugin {
             name: "Limiter".into(),
             bypass: false,
+            external: None,
         };
         t.inserts[4] = Slot::Plugin {
             name: "Sat".into(),
             bypass: true,
+            external: None,
         };
         assert_eq!(
             insert_cells(&t, SlotWindow::AE),

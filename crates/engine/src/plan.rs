@@ -279,6 +279,21 @@ impl TempoTable {
             .saturating_add((exact - EPS).ceil().max(0.0) as u64)
     }
 
+    /// Genaue Lage von `sample` in Ticks mit Bruchteil und die Dauer eines Ticks dort.
+    ///
+    /// Ohne Allokation und ohne Panic.
+    pub fn at_sample(&self, sample: u64) -> (f64, f64) {
+        let i = self
+            .segments
+            .partition_point(|s| s.sample <= sample)
+            .saturating_sub(1);
+        let Some(seg) = self.segments.get(i) else {
+            return (0.0, DEFAULT_SAMPLES_PER_TICK);
+        };
+        let into = sample.saturating_sub(seg.sample) as f64 / seg.samples_per_tick;
+        (seg.tick as f64 + into, seg.samples_per_tick)
+    }
+
     /// Tick, in dem `sample` liegt.
     ///
     /// Ohne Allokation und ohne Panic, ein Ueberlauf saettigt.

@@ -58,6 +58,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0054 | Song offline als WAV oder FLAC exportieren, Stems, nie überschreiben | [0054-export.md](0054-export.md) |
 | 0055 | Latenzausgleich der Inserts (braucht Spur A) | [0055-latenzausgleich.md](0055-latenzausgleich.md) |
 | 0056 | Projektdatei Format (Vorschlag, braucht beide) | [0056-projektdatei.md](0056-projektdatei.md) |
+| 0057 | Plugins im Song (CLAP, `model` braucht beide) | [0057-plugins-im-song.md](0057-plugins-im-song.md) |
 
 ## Vorlage
 

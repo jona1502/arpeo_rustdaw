@@ -16,12 +16,27 @@ cargo run --release -p rustdaw-app --bin daw
 # Oberfläche mit Transport und Pegel über der Engine (Feature gui, Leertaste ist Play und Stop)
 cargo run -p rustdaw-app --features gui --bin arpeo
 
+# Scanner und Host für Plugins, sie müssen neben `arpeo` liegen (einmal bauen reicht)
+cargo build -p rustdaw-plugins --bins
+
 # Tests
 cargo test --workspace
 
 # Ohne Audio Feature und damit ohne alsa-lib bauen
 cargo build --workspace --no-default-features
 ```
+
+## Installieren (Arch, CachyOS)
+
+```
+cd packaging/arch && makepkg -si
+```
+
+Das Paket bringt `arpeo`, den Plugin Scanner, den Plugin Host und einen Eintrag im Startmenü mit.
+
+## Plugins
+
+Arpeo lädt CLAP Plugins, Effekte und Instrumente. Gesucht wird in `$CLAP_PATH`, `~/.clap`, `/usr/lib/clap` und `/usr/local/lib/clap`, weitere Ordner stehen in den Einstellungen unter "Plugins". Die Suche läuft bei jedem Start im Hintergrund. Gefundene Plugins stehen in jedem Menü eines Insert Platzes und links im Browser, Instrumente nur auf MIDI Spuren. VST3 und LV2 lädt Arpeo noch nicht.
 
 ## Dokumentation
 

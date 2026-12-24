@@ -71,6 +71,8 @@ pub struct EffectInfo {
     pub effect: String,
     /// Ob der Effekt umgangen wird.
     pub bypass: bool,
+    /// Die Instanz, wenn es ein Plugin des Systems ist.
+    pub instance: Option<u64>,
 }
 
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
@@ -123,13 +125,19 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         }
         InsertOwner::Master => ("Master", &project.master_inserts),
     };
-    let Slot::Plugin { name, bypass } = slots.get(key.1)? else {
+    let Slot::Plugin {
+        name,
+        bypass,
+        external,
+    } = slots.get(key.1)?
+    else {
         return None;
     };
     Some(EffectInfo {
         title: effect_title(owner_name, key.1, name),
         effect: name.clone(),
         bypass: *bypass,
+        instance: external.as_ref().map(|p| p.instance),
     })
 }
 
@@ -264,10 +272,12 @@ mod tests {
         p.tracks[0].inserts[2] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         p.tracks[1].inserts[0] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
+            external: None,
         };
         p
     }
@@ -328,6 +338,7 @@ mod tests {
         p.master_inserts[3] = Slot::Plugin {
             name: "Limiter".into(),
             bypass: true,
+            external: None,
         };
         let m: Key = (InsertOwner::Master, 3);
         let i = info(&p, m).expect("belegt");

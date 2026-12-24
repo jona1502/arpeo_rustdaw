@@ -62,6 +62,7 @@ impl SongPage {
     pub fn project_document(
         &self,
         values: &FxValues,
+        plugins: Vec<rustdaw_model::PluginState>,
         master_volume_db: f32,
         bpm: f32,
         cx: &App,
@@ -70,6 +71,7 @@ impl SongPage {
             project: &self.project,
             assets: &self.assets.borrow(),
             values,
+            plugins,
             master_volume_db,
             bpm,
             loop_range: self.loop_range(cx),
@@ -167,6 +169,7 @@ mod tests {
             project: empty_project(),
             assets: Vec::new(),
             inserts: Vec::new(),
+            plugins: Vec::new(),
             master_volume_db: 0.0,
         }
     }

@@ -43,6 +43,7 @@ pub mod pages;
 pub mod palette;
 pub mod persist;
 pub mod piano_roll;
+pub mod plugin_instances;
 pub mod plugin_settings;
 pub mod popup;
 pub mod prefs;
@@ -241,6 +242,7 @@ pub fn run_with_detector(
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
+            plugin_instances: Rc::new(plugin_instances::NoInstances),
         },
     );
 }
@@ -283,6 +285,8 @@ pub struct Ports {
     /// Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen (siehe
     /// [`plugin_settings::PluginPort`]).
     pub plugins: Rc<dyn plugin_settings::PluginPort>,
+    /// Die Plugins des laufenden Projekts (siehe [`plugin_instances::PluginInstances`]).
+    pub plugin_instances: Rc<dyn plugin_instances::PluginInstances>,
 }
 
 impl Default for Ports {
@@ -306,6 +310,7 @@ impl Default for Ports {
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
             plugins: Rc::new(plugin_settings::NoPlugins),
+            plugin_instances: Rc::new(plugin_instances::NoInstances),
         }
     }
 }
@@ -334,6 +339,7 @@ pub fn run_with_ports(
         freezer,
         exporter,
         plugins,
+        plugin_instances,
         store,
     } = ports;
     application()
@@ -375,6 +381,7 @@ pub fn run_with_ports(
                         shell.set_clip_stretcher(stretcher, cx);
                         shell.set_track_freezer(freezer, cx);
                         shell.set_exporter(exporter);
+                        shell.set_plugin_instances(plugin_instances);
                         shell.set_plugin_port(plugins);
                         shell.set_project_store(store);
                         shell

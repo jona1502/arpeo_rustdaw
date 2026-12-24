@@ -8,6 +8,7 @@
 use crate::analysis::{ANALYSIS_FRAMES, AnalysisTap, ProbeControl, probe_pair};
 use crate::delay_comp::{LatencyReader, MAX_COMPENSATION_FRAMES};
 use crate::delay_line::{Line, Tap};
+use crate::external::ExternalFx;
 use crate::insert::{InsertChain, InsertFx, InsertKind, InsertTarget};
 use crate::live::{LIVE_BLOCK_EVENTS, LiveNote, LiveNoteInput, LiveNoteReader, live_pair};
 use crate::meter::{ChunkStats, MeterReader, MeterWriter};
@@ -230,6 +231,28 @@ impl CommandSender {
             self.fx.push(fx).map_err(|_| CommandQueueFull)?;
         }
         self.cmds.push(cmd).map_err(|_| CommandQueueFull)
+    }
+
+    /// Setzt eine fertige fremde Instanz (`external`) in einen Insert Platz. Sie heisst dort
+    /// `InsertKind::External` mit ihrer Kennung. Ist ein Ring voll, geht sie verloren und wird
+    /// hier freigegeben.
+    pub fn install_external(
+        &mut self,
+        target: InsertTarget,
+        slot: usize,
+        fx: Box<dyn ExternalFx>,
+    ) -> Result<(), CommandQueueFull> {
+        self.reclaim();
+        if self.cmds.slots() == 0 || self.fx.slots() == 0 {
+            return Err(CommandQueueFull);
+        }
+        let kind = Some(InsertKind::External(fx.token()));
+        self.fx
+            .push(Box::new(InsertFx::external(fx)))
+            .map_err(|_| CommandQueueFull)?;
+        self.cmds
+            .push(Command::SetInsertKind { target, slot, kind })
+            .map_err(|_| CommandQueueFull)
     }
 
     /// Reicht einen neuen Wiedergabeplan an die Engine. Der Plan wird vorher normalisiert

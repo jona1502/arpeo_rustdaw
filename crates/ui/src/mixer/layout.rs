@@ -90,7 +90,7 @@ pub fn slot_rows_of(slots: &[Slot], window: SlotWindow) -> Vec<SlotRow> {
         .range()
         .map(|slot| {
             let (plugin, bypass) = match slots.get(slot) {
-                Some(Slot::Plugin { name, bypass }) => (Some(name.clone()), *bypass),
+                Some(Slot::Plugin { name, bypass, .. }) => (Some(name.clone()), *bypass),
                 _ => (None, false),
             };
             SlotRow {
@@ -167,6 +167,7 @@ mod tests {
             t.inserts[i] = rustdaw_model::Slot::Plugin {
                 name: name.to_string(),
                 bypass,
+                external: None,
             };
         }
         t

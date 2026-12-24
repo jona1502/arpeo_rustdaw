@@ -20,7 +20,10 @@ pub const VERSION: u32 = 2;
 /// Endung der Projektdatei.
 pub const EXTENSION: &str = "rustdaw";
 /// Größte Projektdatei, die gelesen wird.
-pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+///
+/// Zustände von Plugins stehen als Base64 darin, einer darf allein 64 MiB haben.
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+const _: () = assert!(MAX_BYTES > 4 * (rustdaw_plugins::control::MAX_STATE as u64 * 4 / 3));
 
 /// Ein Schritt, der einen Stand der Version `i + 1` in die Version `i + 2` überführt und
 /// meldet, was dabei nicht mitkommen konnte.

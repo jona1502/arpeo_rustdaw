@@ -2,6 +2,7 @@
 //! Stems in eigenen Engines und schreibt sie (ADR 0054).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustdaw_io::{FlacDepth, WavFormat, WriteOptions, write_flac, write_wav_with};
@@ -20,6 +21,7 @@ use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
 use crate::insert_model::insert_kind;
 use crate::plan_build::AssetTiming;
+use crate::plugin_rack::{NamedPlugin, PluginRack, REFRESH};
 use crate::project_dirs::{self, CurrentProject, timestamp_name};
 use crate::stretch_file::engine_rate;
 
@@ -34,15 +36,23 @@ const NAME_BYTES: usize = 120;
 const TRACK_BYTES: usize = 80;
 
 /// Export der Oberfläche.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct FileExporter {
     /// Das laufende Projekt, sein Ordner wechselt mit Speichern und Öffnen.
     current: CurrentProject,
     /// Vorschlag für den Zielordner, solange das Projekt keinen Ordner hat.
     fallback: Option<PathBuf>,
+    /// Die Plugins des Projekts.
+    rack: Option<Arc<PluginRack>>,
 }
 
 impl FileExporter {
+    /// Exportiert auch die Plugins in `rack`.
+    pub fn with_rack(mut self, rack: Arc<PluginRack>) -> Self {
+        self.rack = Some(rack);
+        self
+    }
+
     /// Export mit dem Zielordner `dir` als Vorschlag.
     pub fn new(dir: Option<PathBuf>) -> Self {
         Self::following(CurrentProject::default(), dir)
@@ -50,7 +60,11 @@ impl FileExporter {
 
     /// Export in den Ordner des Projekts `current`, ohne Ordner nach `fallback`.
     pub fn following(current: CurrentProject, fallback: Option<PathBuf>) -> Self {
-        Self { current, fallback }
+        Self {
+            current,
+            fallback,
+            rack: None,
+        }
     }
 
     /// `Bounced Files` des laufenden Projekts (ADR 0051), ohne Ordner
@@ -115,6 +129,9 @@ impl Exporter for FileExporter {
             false => Ok(()),
         };
         check()?;
+        if let Some(rack) = &self.rack {
+            rack.refresh(REFRESH);
+        }
 
         // Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
         let _held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
@@ -148,6 +165,7 @@ impl Exporter for FileExporter {
             inserts: &inserts,
             master_inserts: &master_inserts,
             master_gain: request.master_gain,
+            rack: self.rack.as_deref(),
         };
         let mut audio = |a| loader.source(a);
         let range = span(&job, settings.range == ExportRange::Loop).map_err(|e| e.to_string())?;
@@ -262,8 +280,8 @@ fn used_assets(project: &Project) -> std::collections::BTreeSet<rustdaw_model::A
         .collect()
 }
 
-/// Die belegten Plätze mit den Reglerwerten der Oberfläche. Plätze ohne eingebauten Effekt
-/// bleiben leer wie live, nicht umgangene hat [`export_blockers`] schon abgelehnt.
+/// Die belegten Plätze mit den Reglerwerten der Oberfläche. Plätze mit unbekanntem
+/// Namen bleiben leer wie live, nicht umgangene hat [`export_blockers`] schon abgelehnt.
 fn settings_of<'a>(
     slots: &[Slot],
     knobs: impl Iterator<Item = &'a SlotValues> + Clone,
@@ -272,9 +290,12 @@ fn settings_of<'a>(
         .iter()
         .enumerate()
         .filter_map(|(slot, s)| {
-            let Slot::Plugin { name, bypass } = s else {
+            let Slot::Plugin { name, bypass, .. } = s else {
                 return None;
             };
+            if let Some(plugin) = NamedPlugin::of(s) {
+                return Some(plugin.setting(slot, *bypass));
+            }
             let kind = FxKind::from_name(name)?;
             let values = knobs
                 .clone()
@@ -285,6 +306,7 @@ fn settings_of<'a>(
                 kind: insert_kind(kind),
                 bypass: *bypass,
                 values,
+                plugin: None,
             })
         })
         .collect()

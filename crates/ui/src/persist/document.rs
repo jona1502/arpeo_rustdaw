@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use rustdaw_model::{AssetEntry, InsertValues, Project, ProjectDocument, Slot, Tick, TrackId};
+use rustdaw_model::{
+    AssetEntry, InsertValues, PluginState, Project, ProjectDocument, Slot, Tick, TrackId,
+};
 
 use crate::fx_params::FxKind;
 use crate::fx_values::{FxValues, defaults};
@@ -86,6 +88,8 @@ pub struct Parts<'a> {
     pub master_volume_db: f32,
     /// Tempo der Transportleiste.
     pub bpm: f32,
+    /// Zustände der Plugins, auch solcher, die nur noch Rückgängig kennt.
+    pub plugins: Vec<PluginState>,
     /// Schleifenbereich der Zeitleiste.
     pub loop_range: Option<(Tick, Tick)>,
 }
@@ -113,8 +117,25 @@ pub fn build(parts: &Parts<'_>) -> ProjectDocument {
         inserts: insert_values(&project, parts.values),
         master_volume_db: parts.master_volume_db,
         assets,
+        plugins: plugin_states(&project, &parts.plugins),
         project,
     }
+}
+
+/// Die Zustände der Plugins, die im Projekt stecken, in fester Reihenfolge.
+fn plugin_states(project: &Project, known: &[PluginState]) -> Vec<PluginState> {
+    let tracks = project.tracks.iter().flat_map(|t| &t.inserts);
+    let used: BTreeSet<u64> = tracks
+        .chain(&project.master_inserts)
+        .filter_map(|s| s.external().map(|p| p.instance))
+        .collect();
+    let mut states: Vec<PluginState> = known
+        .iter()
+        .filter(|s| used.contains(&s.instance))
+        .cloned()
+        .collect();
+    states.sort_by_key(|s| s.instance);
+    states
 }
 
 /// Die Tabelle der Dateien zu einem gelesenen Inhalt. `probed` sind die Angaben der Leseschicht.
@@ -143,6 +164,7 @@ pub fn asset_table(document: &ProjectDocument, probed: Vec<Probed>) -> AssetTabl
 pub fn changed(saved: &ProjectDocument, now: &ProjectDocument) -> bool {
     if saved.assets != now.assets
         || saved.inserts != now.inserts
+        || saved.plugins != now.plugins
         || saved.master_volume_db != now.master_volume_db
     {
         return true;

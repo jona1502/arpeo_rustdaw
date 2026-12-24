@@ -125,6 +125,31 @@ impl Promoter for Rtkit {
     }
 }
 
+/// Befördert den Thread `tid` des Kindprozesses `pid` (der Audio Thread eines Plugin Hosts), wie
+/// [`Rtkit`]. Beide Kennungen sind die des Systems. Aufruf außerhalb des Audio Threads.
+pub fn promote_other(pid: u32, tid: u32, sample_rate: u32, frames: u32) -> Result<(), String> {
+    Rtkit.promote(foreign_info(pid, tid)?, sample_rate, frames)
+}
+
+/// Die Kennung eines fremden Threads im Aufbau von `audio_thread_priority` (Quelle der Crate:
+/// Thread, `pthread_t`, Prozess, dann Regel und Priorität vor der Beförderung). Die Felder nach
+/// dem Prozess braucht nur das Zurücknehmen, das es hier nicht gibt.
+fn foreign_info(pid: u32, tid: u32) -> Result<Info, String> {
+    let mut info = capture_current().ok_or("keine Kennung")?;
+    // `/proc/thread-self` ist ein Verweis auf `<pid>/task/<tid>`.
+    let own: i64 = std::fs::read_link("/proc/thread-self")
+        .ok()
+        .and_then(|p| p.file_name()?.to_str()?.parse().ok())
+        .ok_or("keine Kennung")?;
+    // Passt der Aufbau nicht mehr zur Crate, wird nichts befördert statt das Falsche.
+    if info[..8] != own.to_ne_bytes() || info[16..20] != std::process::id().to_ne_bytes() {
+        return Err("unbekannter Aufbau der Kennung".to_owned());
+    }
+    info[..8].copy_from_slice(&i64::from(tid).to_ne_bytes());
+    info[16..20].copy_from_slice(&pid.to_ne_bytes());
+    Ok(info)
+}
+
 /// Baut die Callback Seite für einen neuen Stream und startet den Kontroll Thread, der
 /// befördert und einen Fehler einmal ausgibt. Aufruf außerhalb des Audio Threads.
 pub fn guard(sample_rate: u32) -> Publisher<fn() -> Option<Info>> {
@@ -168,6 +193,14 @@ mod tests {
     }
 
     const POLL: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_foreign_thread_keeps_the_layout_of_the_crate() {
+        let info = foreign_info(4711, 4712).expect("Aufbau bekannt");
+        assert_eq!(info[..8], 4712i64.to_ne_bytes());
+        assert_eq!(info[16..20], 4711u32.to_ne_bytes());
+        assert_eq!(info[20..], capture_current().expect("Kennung")[20..]);
+    }
 
     #[test]
     fn the_callback_side_only_publishes_and_never_promotes() {

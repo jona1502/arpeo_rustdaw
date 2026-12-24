@@ -211,6 +211,7 @@ mod tests {
         let slot = Slot::Plugin {
             name: "Hall".into(),
             bypass: false,
+            external: None,
         };
         assert_eq!(slot_heap(&slot), 4);
     }

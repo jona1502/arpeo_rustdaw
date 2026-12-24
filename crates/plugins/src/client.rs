@@ -26,14 +26,14 @@
 //! nicht am Prozess). Den geteilten Speicher und den Steuerkanal erbt der Host als Deskriptoren,
 //! deren Nummern auf der Befehlszeile stehen.
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -41,10 +41,10 @@ use std::time::Duration;
 use rustix::process::{Pid, Signal, kill_process_group};
 use rustix::thread::futex;
 
-use crate::control::{MAX_PARAMS, ParamInfo, Reply, Request, read_line};
+use crate::control::{Caps, MAX_PARAMS, MAX_STATE, ParamInfo, Reply, Request, Status, read_line};
 use crate::plugin_host::CHANNELS;
 use crate::scanner::bin_candidates;
-use crate::shm::{MAX_FRAMES, RESULT_OK, SharedBlock, now_ns};
+use crate::shm::{MAX_FRAMES, NOTE_RING, PackedNote, RESULT_OK, SharedBlock, now_ns};
 
 /// Name des Host Programms.
 pub const HOST_BIN: &str = "rustdaw-plugin-host";
@@ -52,6 +52,9 @@ pub const HOST_BIN: &str = "rustdaw-plugin-host";
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Standard Frist für eine Antwort auf dem Steuerkanal.
 pub const DEFAULT_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Kürzeste Frist für Anfragen, bei denen das Plugin viel tun darf: Zustand laden und sichern,
+/// Fenster öffnen. Sampler laden dabei ganze Bibliotheken.
+const SLOW_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 /// So lange darf der Host nach `shutdown` brauchen, dann wird er beendet.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
@@ -99,6 +102,9 @@ pub struct HostConfig {
     pub startup_timeout: Duration,
     /// Frist für jede Antwort auf dem Steuerkanal.
     pub reply_timeout: Duration,
+    /// Rechnet für einen Export statt für die Wiedergabe. Plugins dürfen dann langsamer und
+    /// genauer rechnen.
+    pub offline: bool,
 }
 
 impl HostConfig {
@@ -111,6 +117,7 @@ impl HostConfig {
             max_frames,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             reply_timeout: DEFAULT_REPLY_TIMEOUT,
+            offline: false,
         }
     }
 }
@@ -155,9 +162,19 @@ struct Shared {
     shm: SharedBlock,
     dead: AtomicBool,
     misses: AtomicU64,
+    /// Zahl der bisher ausgegebenen [`PluginAudio`]. Nur die jüngste rechnet.
+    generation: AtomicU32,
 }
 
 impl Shared {
+    /// Lässt alle Noten des Plugins los, spätestens mit dem nächsten Block.
+    fn panic(&self) {
+        let header = self.shm.header();
+        let write = header.note_write.load(Ordering::Acquire);
+        header.note_panic_at.store(write, Ordering::Relaxed);
+        header.note_panic.fetch_add(1, Ordering::AcqRel);
+    }
+
     fn mark_dead(&self) {
         self.dead.store(true, Ordering::Release);
         let _ = futex::wake(&self.shm.header().done, futex::Flags::empty(), u32::MAX);
@@ -197,6 +214,13 @@ pub fn spawn(
         .arg(shm_raw.to_string())
         .arg("--control-fd")
         .arg(control_raw.to_string())
+        .args(
+            config
+                .offline
+                .then_some(["--offline", "1"])
+                .iter()
+                .flatten(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .process_group(0);
@@ -226,6 +250,7 @@ pub fn spawn(
         shm,
         dead: AtomicBool::new(false),
         misses: AtomicU64::new(0),
+        generation: AtomicU32::new(0),
     });
     let (exit_tx, exit_rx) = mpsc::channel();
     let watcher = {
@@ -254,10 +279,16 @@ pub fn spawn(
         exit: exit_rx,
         exit_status: None,
         latency: 0,
+        caps: Caps::default(),
+        reply_timeout: config.reply_timeout,
     };
     control.set_timeout(config.startup_timeout)?;
     match control.read_reply()? {
-        Reply::Ready { channels, latency } if channels == CHANNELS => control.latency = latency,
+        Reply::Ready {
+            channels,
+            latency,
+            caps,
+        } if channels == CHANNELS => (control.latency, control.caps) = (latency, caps),
         Reply::Ready { channels, .. } => {
             return Err(control.fail(HostError::Protocol(format!("{channels} Kanäle"))));
         }
@@ -266,12 +297,7 @@ pub fn spawn(
         other => return Err(control.fail(HostError::Protocol(format!("{other:?}")))),
     }
     control.set_timeout(config.reply_timeout)?;
-    let audio = PluginAudio {
-        shared,
-        seq: 0,
-        max_frames: config.max_frames as usize,
-        timing: None,
-    };
+    let audio = control.audio();
     Ok((control, audio))
 }
 
@@ -285,9 +311,110 @@ pub struct PluginControl {
     exit: mpsc::Receiver<Option<ExitStatus>>,
     exit_status: Option<Option<ExitStatus>>,
     latency: u32,
+    caps: Caps,
+    reply_timeout: Duration,
 }
 
 impl PluginControl {
+    /// Eine neue Hälfte für den Audio Thread. Die vorige rechnet ab jetzt nicht mehr und lässt
+    /// das Signal trocken ([`DryReason::Superseded`]). So wandert ein Plugin auf einen anderen
+    /// Platz oder überlebt den Neustart der Engine, ohne neu zu laden. Klingende Noten enden.
+    pub fn audio(&self) -> PluginAudio {
+        PluginAudio::of(&self.shared)
+    }
+
+    /// Was das Plugin kann.
+    pub fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    /// Kennung des Audio Threads im Host (`gettid`), damit die DAW ihm Echtzeit Priorität geben
+    /// kann. `None`, solange er nicht läuft. Der Wert kommt aus dem fremden Prozess, deshalb nur
+    /// zusammen mit [`PluginControl::pid`] verwenden.
+    pub fn audio_thread(&self) -> Option<u32> {
+        let tid = self.shared.shm.header().host_tid.load(Ordering::Acquire);
+        (tid != 0).then_some(tid)
+    }
+
+    /// Laufender Stand: Latenz, Fenster, geänderter Zustand. Setzt `changed` im Host zurück.
+    pub fn status(&mut self) -> Result<Status, HostError> {
+        match self.request(&Request::Status)? {
+            Reply::Status(status) => {
+                self.latency = status.latency;
+                Ok(status)
+            }
+            other => Err(self.unexpected(other)),
+        }
+    }
+
+    /// Sichert den Zustand des Plugins (`clap.state`). Das Format gehört dem Plugin.
+    pub fn save_state(&mut self) -> Result<Vec<u8>, HostError> {
+        self.slow(|this| match this.request(&Request::SaveState)? {
+            Reply::State(len) => {
+                let mut data = vec![0u8; len];
+                match this.reader.read_exact(&mut data) {
+                    Ok(()) => Ok(data),
+                    Err(_) => Err(this.fail(HostError::Timeout)),
+                }
+            }
+            Reply::Error(text) => Err(HostError::Failed(text)),
+            other => Err(this.unexpected(other)),
+        })
+    }
+
+    /// Lädt einen Zustand aus [`PluginControl::save_state`].
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), HostError> {
+        if data.len() > MAX_STATE {
+            return Err(HostError::Invalid(format!("{} Bytes Zustand", data.len())));
+        }
+        if self.is_dead() {
+            return Err(HostError::Exited);
+        }
+        self.slow(|this| {
+            this.send(&Request::LoadState(data.len()))?;
+            let written = this.writer.write_all(data);
+            written.map_err(|e| this.write_failed(&e))?;
+            let reply = this.read_reply()?;
+            this.done(reply)
+        })
+    }
+
+    /// Öffnet das eigene Fenster des Plugins oder holt es wieder hervor.
+    pub fn open_gui(&mut self, title: &str) -> Result<(), HostError> {
+        let title = title.chars().take(200).collect();
+        self.slow(|this| {
+            let reply = this.request(&Request::OpenGui(title))?;
+            this.done(reply)
+        })
+    }
+
+    /// Schließt das Fenster. Ist keines offen, passiert nichts.
+    pub fn close_gui(&mut self) -> Result<(), HostError> {
+        self.slow(|this| {
+            let reply = this.request(&Request::CloseGui)?;
+            this.done(reply)
+        })
+    }
+
+    fn done(&self, reply: Reply) -> Result<(), HostError> {
+        match reply {
+            Reply::Ok => Ok(()),
+            Reply::Error(text) => Err(HostError::Failed(text)),
+            other => Err(self.unexpected(other)),
+        }
+    }
+
+    /// Führt `f` mit der längeren Frist aus.
+    fn slow<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, HostError>,
+    ) -> Result<T, HostError> {
+        self.set_timeout(self.reply_timeout.max(SLOW_REPLY_TIMEOUT))?;
+        let result = f(self);
+        self.set_timeout(self.reply_timeout)?;
+        result
+    }
+
     /// Prozess ID des Hosts, zugleich seine Prozessgruppe.
     pub fn pid(&self) -> u32 {
         self.group.as_raw_nonzero().get() as u32
@@ -341,11 +468,8 @@ impl PluginControl {
         if !value.is_finite() {
             return Err(HostError::Invalid(format!("Wert {value}")));
         }
-        match self.request(&Request::Set { id, value })? {
-            Reply::Ok => Ok(()),
-            Reply::Error(text) => Err(HostError::Failed(text)),
-            other => Err(self.unexpected(other)),
-        }
+        let reply = self.request(&Request::Set { id, value })?;
+        self.done(reply)
     }
 
     /// Beendet den Host sauber und wartet auf sein Ende, nach `SHUTDOWN_GRACE` mit
@@ -382,18 +506,29 @@ impl PluginControl {
     }
 
     fn set_timeout(&mut self, timeout: Duration) -> Result<(), HostError> {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+        let timeout = Some(timeout.max(Duration::from_millis(1)));
+        let socket = self.reader.get_ref();
+        socket
+            .set_read_timeout(timeout)
+            .and_then(|()| socket.set_write_timeout(timeout))
             .map_err(|e| HostError::Spawn(e.to_string()))
     }
 
     fn send(&mut self, request: &Request) -> Result<(), HostError> {
         let mut line = request.encode();
         line.push('\n');
-        self.writer
-            .write_all(line.as_bytes())
-            .map_err(|_| HostError::Exited)
+        let written = self.writer.write_all(line.as_bytes());
+        written.map_err(|e| self.write_failed(&e))
+    }
+
+    /// Nimmt der Host nichts mehr an, hängt er: beenden wie bei einer fehlenden Antwort.
+    fn write_failed(&self, e: &std::io::Error) -> HostError {
+        match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                self.fail(HostError::Timeout)
+            }
+            _ => HostError::Exited,
+        }
     }
 
     fn request(&mut self, request: &Request) -> Result<Reply, HostError> {
@@ -455,6 +590,8 @@ pub enum DryReason {
     Busy,
     /// Das Plugin meldete einen Fehler für diesen Block.
     PluginError,
+    /// Eine jüngere Hälfte hat übernommen, siehe [`PluginControl::audio`].
+    Superseded,
     /// Puffer leer, ungleich lang oder größer als `max_frames`.
     BadBlock,
 }
@@ -477,18 +614,55 @@ pub struct BlockTiming {
     pub round_trip: Duration,
 }
 
+/// Eine Note für das Plugin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    /// Frame im nächsten Block, ab dem sie gilt.
+    pub offset: u32,
+    /// MIDI Tonhöhe, 0 bis 127.
+    pub key: u8,
+    /// Anschlag 0 bis 1.
+    pub velocity: f32,
+    /// Beginn, sonst Ende.
+    pub on: bool,
+}
+
+/// Stand des Transports am Anfang eines Blocks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Transport {
+    /// Ob die Wiedergabe läuft.
+    pub playing: bool,
+    /// Tempo in Schlägen je Minute, 0 wenn unbekannt.
+    pub tempo: f64,
+    /// Position in Schlägen (Viertel).
+    pub beats: f64,
+    /// Position in Sekunden.
+    pub seconds: f64,
+}
+
 /// Hälfte für den Audio Thread.
 ///
 /// Gibt den geteilten Speicher frei, wenn sie als letzte fällt. Das ist ein `munmap` und gehört
 /// deshalb nicht in den Audio Thread: die Engine reicht die Hälfte zum Abbauen zurück.
 pub struct PluginAudio {
     shared: Arc<Shared>,
-    seq: u32,
+    generation: u32,
     max_frames: usize,
     timing: Option<BlockTiming>,
 }
 
 impl PluginAudio {
+    fn of(shared: &Arc<Shared>) -> Self {
+        let generation = shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        shared.panic();
+        Self {
+            generation,
+            max_frames: shared.shm.layout().max_frames as usize,
+            shared: shared.clone(),
+            timing: None,
+        }
+    }
+
     /// Größter Block in Frames.
     pub fn max_frames(&self) -> usize {
         self.max_frames
@@ -507,6 +681,62 @@ impl PluginAudio {
     /// Zeiten des letzten nassen Blocks, `None` wenn der Host unplausible Zeiten schrieb.
     pub fn last_timing(&self) -> Option<BlockTiming> {
         self.timing
+    }
+
+    /// Legt eine Note für den nächsten Block bereit. Echtzeit sicher. Die Noten eines Blocks
+    /// kommen in der Reihenfolge ihrer `offset`. Fällt der Block aus, holt der Host sie mit dem
+    /// nächsten nach. Ist kein Platz mehr, lässt das Plugin alle Noten los, damit keine hängt.
+    pub fn note(&mut self, note: Note) {
+        if !self.is_current() {
+            return;
+        }
+        let shm = &self.shared.shm;
+        let header = shm.header();
+        let write = header.note_write.load(Ordering::Relaxed);
+        let read = header.note_read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= NOTE_RING as u32 {
+            self.shared.panic();
+            return;
+        }
+        let packed = PackedNote {
+            offset: note.offset,
+            key: note.key,
+            velocity: note.velocity,
+            on: note.on,
+        };
+        shm.note(write).store(packed.pack(), Ordering::Relaxed);
+        header
+            .note_write
+            .store(write.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Lässt alle Noten los. Echtzeit sicher.
+    pub fn all_notes_off(&mut self) {
+        if self.is_current() {
+            self.shared.panic();
+        }
+    }
+
+    /// Setzt den Transport für den nächsten Block. Echtzeit sicher.
+    pub fn set_transport(&mut self, transport: Transport) {
+        if !self.is_current() {
+            return;
+        }
+        let header = self.shared.shm.header();
+        header
+            .playing
+            .store(u32::from(transport.playing), Ordering::Relaxed);
+        for (word, value) in [
+            (&header.tempo, transport.tempo),
+            (&header.beats, transport.beats),
+            (&header.seconds, transport.seconds),
+        ] {
+            word.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.shared.generation.load(Ordering::Acquire) == self.generation
     }
 
     /// Verarbeitet einen Stereo Block mit dem Plugin und wartet höchstens `timeout`.
@@ -533,9 +763,15 @@ impl PluginAudio {
         if self.is_dead() {
             return dry(input, output, DryReason::Dead);
         }
+        if !self.is_current() {
+            return dry(input, output, DryReason::Superseded);
+        }
         let shm = &self.shared.shm;
         let header = shm.header();
-        if header.done.load(Ordering::Acquire) != self.seq {
+        // Die Nummer steht im Kopf statt in der Hälfte: beim Tausch kann die alte noch einen Block
+        // anfordern, nachdem es die neue schon gibt.
+        let last = header.request.load(Ordering::Acquire);
+        if header.done.load(Ordering::Acquire) != last {
             self.shared.misses.fetch_add(1, Ordering::Relaxed);
             return dry(input, output, DryReason::Busy);
         }
@@ -547,15 +783,15 @@ impl PluginAudio {
         header.frames.store(frames as u32, Ordering::Relaxed);
         let start = now_ns();
         header.request_ns.store(start, Ordering::Relaxed);
-        self.seq = self.seq.wrapping_add(1);
-        header.request.store(self.seq, Ordering::Release);
+        let seq = last.wrapping_add(1);
+        header.request.store(seq, Ordering::Release);
         let _ = futex::wake(&header.request, futex::Flags::empty(), 1);
 
         let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
         let deadline = start.saturating_add(timeout_ns);
         loop {
             let done = header.done.load(Ordering::Acquire);
-            if done == self.seq {
+            if done == seq {
                 break;
             }
             if self.is_dead() {
@@ -625,6 +861,44 @@ mod tests {
         let cmd = HostCommand::new("/gibt/es/nicht/rustdaw-plugin-host");
         let got = spawn(&cmd, &HostConfig::new("/p/x.clap", "x", 48_000.0, 128));
         assert!(matches!(got, Err(HostError::Spawn(_))), "{:?}", got.err());
+    }
+
+    /// Der Tausch der Hälften mitten in einem Block: die alte fordert ihn an, nachdem die neue
+    /// schon da ist.
+    #[test]
+    fn a_new_half_follows_a_block_the_old_one_requested_late() {
+        let (shm, _fd) = SharedBlock::create(CHANNELS, 64).unwrap();
+        let shared = Arc::new(Shared {
+            shm,
+            dead: AtomicBool::new(false),
+            misses: AtomicU64::new(0),
+            generation: AtomicU32::new(0),
+        });
+        let mut new = PluginAudio::of(&shared);
+        let header = shared.shm.header();
+        header.request.store(1, Ordering::Release);
+        header.done.store(1, Ordering::Release);
+        let host = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let header = shared.shm.header();
+                let until = std::time::Instant::now() + Duration::from_secs(5);
+                while header.request.load(Ordering::Acquire) != 2 {
+                    if std::time::Instant::now() > until {
+                        return;
+                    }
+                    std::thread::yield_now();
+                }
+                header.result.store(RESULT_OK, Ordering::Relaxed);
+                header.done.store(2, Ordering::Release);
+                let _ = futex::wake(&header.done, futex::Flags::empty(), 1);
+            })
+        };
+        let silent = [0.0f32; 64];
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+        let got = new.process([&silent, &silent], [&mut l, &mut r], Duration::from_secs(5));
+        host.join().unwrap();
+        assert_eq!(got, Processed::Wet);
     }
 
     #[test]

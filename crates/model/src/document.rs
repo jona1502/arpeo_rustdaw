@@ -3,9 +3,11 @@
 //! Master Lautstärke). Reine Daten, Lesen und Schreiben macht `app`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::base64;
 use crate::clip::ClipContent;
 use crate::id::{AssetId, TrackId};
 use crate::project::Project;
@@ -38,6 +40,64 @@ pub struct InsertValues {
     pub values: Vec<f32>,
 }
 
+/// Der Zustand eines Plugins, undurchsichtige Bytes im Format des Plugins.
+///
+/// Kopien teilen sich den Speicher: die Oberfläche baut den Inhalt der Projektdatei oft, um
+/// Änderungen zu erkennen, und ein Sampler kann viele Megabyte sichern. In der Datei steht er als
+/// Base64 Text.
+#[derive(Clone, Default, Eq)]
+pub struct StateBlob(Arc<[u8]>);
+
+impl StateBlob {
+    /// Die Bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Vec<u8>> for StateBlob {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+}
+
+impl PartialEq for StateBlob {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl std::fmt::Debug for StateBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StateBlob({} Bytes)", self.0.len())
+    }
+}
+
+impl Serialize for StateBlob {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64::encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for StateBlob {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        base64::decode(&text)
+            .map(Self::from)
+            .ok_or_else(|| serde::de::Error::custom("kein gültiges Base64"))
+    }
+}
+
+/// Der gesicherte Zustand einer Plugin Instanz.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginState {
+    /// Kennung der Instanz, wie in [`crate::PluginRef::instance`].
+    pub instance: u64,
+    /// Der Zustand.
+    pub state: StateBlob,
+}
+
 /// Alles, was eine Projektdatei enthält.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +109,8 @@ pub struct ProjectDocument {
     pub assets: Vec<AssetEntry>,
     /// Reglerwerte der Inserts, nur Plätze mit eigenen Werten.
     pub inserts: Vec<InsertValues>,
+    /// Zustände der Plugins, nur für Instanzen im Projekt.
+    pub plugins: Vec<PluginState>,
     /// Master Lautstärke in dB, `f32::NEG_INFINITY` für stumm.
     #[serde(with = "db")]
     pub master_volume_db: f32,
@@ -79,5 +141,25 @@ impl ProjectDocument {
             .chain(self.assets.iter().map(|a| a.id))
             .max();
         AssetId(highest.map_or(0, |a| a.0.saturating_add(1)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plugin_state_survives_the_file_as_base64() {
+        let state = PluginState {
+            instance: u64::MAX,
+            state: vec![0, 255, 7, 8].into(),
+        };
+        let text = serde_json::to_string(&state).expect("schreiben");
+        assert!(text.contains("\"AP8HCA==\""), "{text}");
+        assert_eq!(
+            serde_json::from_str::<PluginState>(&text).expect("lesen"),
+            state
+        );
+        assert!(serde_json::from_str::<PluginState>("{\"instance\":1,\"state\":\"?\"}").is_err());
     }
 }

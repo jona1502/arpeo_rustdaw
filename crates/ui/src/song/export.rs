@@ -237,6 +237,7 @@ pub fn export_blockers(project: &Project, range: ExportRange) -> Vec<String> {
             if let Slot::Plugin {
                 name,
                 bypass: false,
+                external: None,
             } = slot
                 && FxKind::from_name(name).is_none()
             {
@@ -320,6 +321,7 @@ mod tests {
         Slot::Plugin {
             name: name.into(),
             bypass,
+            external: None,
         }
     }
 

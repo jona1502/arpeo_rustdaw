@@ -1,16 +1,13 @@
 //! Die Master Plätze des Modells für die Engine (ADR 0019, Nachtrag "Master Inserts").
 //!
 //! Wie [`crate::insert_model`] für die Spuren: das Modell trägt je Platz nur Name und Bypass,
-//! [`master_slots`] liest daraus Art und Bypass je Master Platz (über dieselbe Abbildung
-//! [`insert_kind`]), wie [`crate::master_sync::MasterMirror`] sie braucht. Ein Name ohne
+//! [`master_slots`] liest daraus Art und Bypass je Master Platz (über dieselbe Abbildung), wie [`crate::master_sync::MasterMirror`] sie braucht. Ein Name ohne
 //! eingebauten Effekt bleibt in der Engine ein leerer Platz.
 
 use rustdaw_engine::INSERT_SLOTS;
-use rustdaw_model::{Project, Slot};
-use rustdaw_ui::fx_params::FxKind;
+use rustdaw_model::Project;
 
-use crate::insert_model::insert_kind;
-use crate::insert_sync::SlotState;
+use crate::insert_model::slot_state;
 use crate::master_sync::MasterSlots;
 
 /// Art und Bypass jedes Master Platzes des Projekts.
@@ -22,18 +19,11 @@ pub fn master_slots(project: &Project) -> MasterSlots {
     slots
 }
 
-/// Art und Bypass eines Platzes, `None` für leer oder einen Namen ohne eingebauten Effekt.
-fn slot_state(slot: &Slot) -> SlotState {
-    match slot {
-        Slot::Empty => None,
-        Slot::Plugin { name, bypass } => FxKind::from_name(name).map(|k| (insert_kind(k), *bypass)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustdaw_engine::InsertKind;
+    use rustdaw_model::Slot;
 
     #[test]
     fn named_builtins_become_engine_kinds_and_unknown_names_stay_empty() {
@@ -41,14 +31,17 @@ mod tests {
         p.master_inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         p.master_inserts[3] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
+            external: None,
         };
         p.master_inserts[9] = Slot::Plugin {
             name: "Fremdes Plugin".into(),
             bypass: false,
+            external: None,
         };
         let s = master_slots(&p);
         assert_eq!(s[0], Some((InsertKind::Eq, false)));
@@ -64,6 +57,7 @@ mod tests {
             p.master_inserts[0] = Slot::Plugin {
                 name: effect.short.into(),
                 bypass: false,
+                external: None,
             };
             assert!(master_slots(&p)[0].is_some(), "{}", effect.short);
         }

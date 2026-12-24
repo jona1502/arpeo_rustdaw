@@ -130,7 +130,7 @@ pub fn info(
     let inserts = (0..t.inserts.len())
         .map(|slot| {
             let (name, bypass) = match &t.inserts[slot] {
-                Slot::Plugin { name, bypass } => (Some(name.clone()), *bypass),
+                Slot::Plugin { name, bypass, .. } => (Some(name.clone()), *bypass),
                 Slot::Empty => (None, false),
             };
             InsertRow {
@@ -385,6 +385,7 @@ mod tests {
         p.tracks[0].inserts[2] = Slot::Plugin {
             name: "EQ".into(),
             bypass: true,
+            external: None,
         };
         p
     }
@@ -564,7 +565,8 @@ mod tests {
             p.track(A).expect("Spur").inserts[0],
             Slot::Plugin {
                 name: EFFECTS[1].short.to_string(),
-                bypass: false
+                bypass: false,
+                external: None
             }
         );
     }

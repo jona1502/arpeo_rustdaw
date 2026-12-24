@@ -25,7 +25,8 @@ use crate::assets::{Icon, icon};
 use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
 use crate::fxdrop::{self, FxDrag, FxSource};
 use crate::prefs::{MemoryPreferences, Preferences};
-use crate::song::inserts::{EFFECTS, Effect};
+use crate::song::inserts::EFFECTS;
+use crate::song::plugin_choice::{Choice, choice, choices};
 use crate::theme::Theme;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
@@ -147,18 +148,17 @@ fn section_title(label: &'static str, t: Theme) -> impl IntoElement {
 }
 
 /// Ob der Effekt zum Filtertext passt (klein geschrieben), leer passt auf alle.
-fn effect_matches(effect: &Effect, needle: &str) -> bool {
+fn effect_matches(effect: &Choice, needle: &str) -> bool {
     needle.is_empty()
-        || effect.short.to_lowercase().contains(needle)
-        || effect.long.to_lowercase().contains(needle)
+        || effect.short().to_lowercase().contains(needle)
+        || effect.detail().to_lowercase().contains(needle)
 }
 
-/// Ein ziehbarer eingebauter Effekt: auf Spurkopf, Kanalzug, Master oder Insert Platz ablegen.
-fn effect_row(index: usize, t: Theme) -> impl IntoElement {
-    let effect = EFFECTS[index];
+/// Ein ziehbarer Effekt oder ein Plugin: auf Spurkopf, Kanalzug, Master oder Insert Platz ablegen.
+fn effect_row(index: usize, effect: &Choice, t: Theme) -> impl IntoElement {
     let drag = FxDrag {
         source: FxSource::Kind(index),
-        label: effect.short.to_string(),
+        label: effect.short(),
     };
     let row = div()
         .id(("browser-effect", index))
@@ -168,7 +168,10 @@ fn effect_row(index: usize, t: Theme) -> impl IntoElement {
         .truncate()
         .cursor_grab()
         .hover(|s| s.bg(Hsla::from(t.background)))
-        .child(format!("{} ({})", effect.long, effect.short));
+        .child(match effect {
+            Choice::BuiltIn(_) => format!("{} ({})", effect.detail(), effect.short()),
+            Choice::Plugin(_) => format!("{} ({})", effect.short(), effect.detail()),
+        });
     fxdrop::drag_source(row, drag, t)
 }
 
@@ -662,14 +665,21 @@ impl Render for Browser {
             }
         }
         let needle = self.filter.to_lowercase();
-        let effects: Vec<usize> = (0..EFFECTS.len())
-            .filter(|&i| effect_matches(&EFFECTS[i], &needle))
+        let effects: Vec<(usize, Choice)> = choices(true)
+            .into_iter()
+            .filter_map(|i| Some((i, choice(i)?)))
+            .filter(|(_, c)| effect_matches(c, &needle))
             .collect();
         let any_effect = !effects.is_empty();
-        if any_effect {
-            list = list.child(div().mt_2().child(section_title("Effekte", t)));
-            for i in effects {
-                list = list.child(effect_row(i, t));
+        let (built_in, plugins): (Vec<_>, Vec<_>) =
+            effects.into_iter().partition(|(i, _)| *i < EFFECTS.len());
+        for (title, group) in [("Effekte", built_in), ("Plugins", plugins)] {
+            if group.is_empty() {
+                continue;
+            }
+            list = list.child(div().mt_2().child(section_title(title, t)));
+            for (i, effect) in &group {
+                list = list.child(effect_row(*i, effect, t));
             }
         }
         if filtering && !any_placed && !any_tree && !any_effect {
@@ -755,7 +765,7 @@ mod tests {
 
     #[test]
     fn effect_filter_matches_short_and_long_names_without_case() {
-        let reverb = EFFECTS[4];
+        let reverb = choice(4).expect("Hall");
         assert!(effect_matches(&reverb, ""));
         assert!(effect_matches(&reverb, "rev"));
         assert!(effect_matches(&reverb, "hall"));

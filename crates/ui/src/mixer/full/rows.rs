@@ -38,7 +38,7 @@ pub fn insert_rows(track: &Track, rows: Rows) -> Vec<InsertRow> {
 /// Wie [`insert_rows`], für beliebige Plätze (etwa die des Masters).
 pub fn insert_rows_of(slots: &[Slot], rows: Rows) -> Vec<InsertRow> {
     let plugin = |slot: usize| match slots.get(slot) {
-        Some(Slot::Plugin { name, bypass }) => Some(InsertRow::Plugin {
+        Some(Slot::Plugin { name, bypass, .. }) => Some(InsertRow::Plugin {
             slot,
             name: name.clone(),
             bypass: *bypass,
@@ -198,6 +198,7 @@ mod tests {
         Slot::Plugin {
             name: name.into(),
             bypass,
+            external: None,
         }
     }
 

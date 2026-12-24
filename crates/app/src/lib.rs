@@ -48,8 +48,10 @@ pub mod plan_lanes;
 pub mod plan_link;
 pub mod plan_live;
 pub mod plugin_catalog;
+pub mod plugin_fx;
 #[cfg(feature = "gui")]
 pub mod plugin_port;
+pub mod plugin_rack;
 pub mod proc_load;
 pub mod project_dirs;
 pub mod project_file;

@@ -166,7 +166,11 @@ pub fn freeze_blocker(
         }
     }
     for slot in &t.inserts {
-        if let Slot::Plugin { name, .. } = slot
+        if let Slot::Plugin {
+            name,
+            external: None,
+            ..
+        } = slot
             && FxKind::from_name(name).is_none()
         {
             return Some(format!(
@@ -395,6 +399,7 @@ mod tests {
         a.inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         a.output = Some(TrackId(3));
         let mut b = Track::new(TrackId(2), "b", Rgb(1, 2, 3), TrackKind::Audio);
@@ -438,12 +443,14 @@ mod tests {
         insert.tracks[0].inserts[1] = Slot::Plugin {
             name: "Delay".into(),
             bypass: false,
+            external: None,
         };
         assert_ne!(track_hash(&insert, TrackId(1)), Some(base), "Insert");
         let mut bypass = p.clone();
         bypass.tracks[0].inserts[0] = Slot::Plugin {
             name: "EQ".into(),
             bypass: true,
+            external: None,
         };
         assert_ne!(track_hash(&bypass, TrackId(1)), Some(base), "Bypass");
         let mut tempo = p.clone();
@@ -578,6 +585,7 @@ mod tests {
         plugin.tracks[1].inserts[2] = Slot::Plugin {
             name: "Surge XT".into(),
             bypass: false,
+            external: None,
         };
         assert!(
             freeze_blocker(&plugin, TrackId(2), has)

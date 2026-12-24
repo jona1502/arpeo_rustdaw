@@ -13,6 +13,7 @@
 //! ([`crate::plan_live`]), ohne Plan Tausch. Meldet die Brücke eine neue Engine
 //! ([`ChannelSink::rate_notifier`]), lädt der Lader auf deren Rate und der Plan wird neu gebaut.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -32,6 +33,7 @@ use crate::metronome::{Click, add_clicks, add_count_in};
 use crate::plan_build::{AssetTiming, PlanIds, build_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
+use crate::plugin_rack::PluginRack;
 
 /// Wie oft der Thread nach fertigen Ladevorgängen schaut, solange etwas lädt.
 pub const LOAD_POLL: Duration = Duration::from_millis(20);
@@ -101,6 +103,8 @@ pub struct SongOwner {
     inserts: Option<Vec<TrackInserts>>,
     /// Die zuletzt an die Brücke geschickten Master Plätze.
     master: Option<MasterSlots>,
+    /// Die Plugins des Projekts, `None` ohne (Tests).
+    rack: Option<Arc<PluginRack>>,
 }
 
 impl SongOwner {
@@ -114,7 +118,14 @@ impl SongOwner {
             ids: PlanIds::new(),
             inserts: None,
             master: None,
+            rack: None,
         }
+    }
+
+    /// Hält ab jetzt auch die Plugins in `rack` auf dem Stand des Songs.
+    pub fn use_rack(&mut self, rack: Arc<PluginRack>) {
+        rack.set_rate(self.sync.loader().sample_rate());
+        self.rack = Some(rack);
     }
 
     /// Übernimmt einen neuen Stand und gleicht den Lader damit ab. Gibt die Zahl der neu
@@ -126,6 +137,9 @@ impl SongOwner {
                 .iter()
                 .map(|asset| (asset.id, asset.path.as_path())),
         );
+        if let Some(rack) = &self.rack {
+            rack.sync(&snapshot.project);
+        }
         self.latest = Some(snapshot);
         started
     }
@@ -155,6 +169,9 @@ impl SongOwner {
     /// hat noch keinen.
     pub fn set_engine_rate(&mut self, sample_rate: u32) {
         self.sync.set_sample_rate(sample_rate);
+        if let Some(rack) = &self.rack {
+            rack.set_rate(sample_rate);
+        }
         self.planned = None;
     }
 
@@ -268,15 +285,20 @@ impl SongOwner {
 }
 
 /// Wie [`spawn`], schreibt aber nach jeder Runde den Ladezustand nach `status` (siehe
-/// [`LoadStatus::publish`]), erst nachdem Plan oder Live Werte an `plans` gegangen sind.
+/// [`LoadStatus::publish`]), erst nachdem Plan oder Live Werte an `plans` gegangen sind. Die
+/// Plugins in `rack` folgen jedem Stand des Songs.
 pub fn spawn_with_status(
     sample_rate: u32,
     plans: PlanOutbox,
     status: LoadStatus,
+    rack: Option<Arc<PluginRack>>,
 ) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
     let loader = ClipLoader::new(sample_rate, DEFAULT_WORKERS)?;
     let (sink, rx) = ChannelSink::channel();
     let mut owner = SongOwner::new(loader);
+    if let Some(rack) = rack {
+        owner.use_rack(rack);
+    }
     let thread = std::thread::Builder::new()
         .name("arpeo-song".to_string())
         .spawn(move || run(&mut owner, &rx, &plans, &status))?;
@@ -290,7 +312,7 @@ pub fn spawn(
     sample_rate: u32,
     plans: PlanOutbox,
 ) -> std::io::Result<(ChannelSink, JoinHandle<()>)> {
-    spawn_with_status(sample_rate, plans, LoadStatus::new())
+    spawn_with_status(sample_rate, plans, LoadStatus::new(), None)
 }
 
 /// Schleife des Threads: wartet auf Nachrichten, schaut nach Ladevorgängen, solange etwas lädt,
@@ -554,7 +576,7 @@ mod tests {
         let a = write_fixture(&dir, "a.wav", 4_800);
         let (plans, mut inbox) = crate::plan_link::plan_channel();
         let status = LoadStatus::new();
-        let (sink, thread) = spawn_with_status(48_000, plans, status.clone()).unwrap();
+        let (sink, thread) = spawn_with_status(48_000, plans, status.clone(), None).unwrap();
         assert_eq!(status.snapshot().revision, 0);
         sink.publish(clip_snapshot(1, &a));
         let deadline = std::time::Instant::now() + WAIT;
@@ -828,6 +850,7 @@ mod tests {
             p.tracks[0].inserts[1] = rustdaw_model::Slot::Plugin {
                 name: "EQ".into(),
                 bypass: false,
+                external: None,
             };
         }));
         let second = o.next_inserts().expect("geändert");
@@ -916,6 +939,7 @@ mod tests {
             p.master_inserts[9] = Slot::Plugin {
                 name: "Limiter".into(),
                 bypass: true,
+                external: None,
             };
         }));
         let slots = o.next_master().expect("geändert");
@@ -935,6 +959,7 @@ mod tests {
             p.master_inserts[2] = Slot::Plugin {
                 name: "Reverb".into(),
                 bypass: false,
+                external: None,
             };
         }));
         let deadline = std::time::Instant::now() + WAIT;

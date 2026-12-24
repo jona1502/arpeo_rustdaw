@@ -1,5 +1,7 @@
 //! Spuren des Songs mit Mixer Zustand, Inserts und Sends.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::automation::AutoLane;
@@ -34,24 +36,63 @@ pub enum TrackKind {
     Bus,
 }
 
-/// Ein Insert Platz: leer oder mit einem Plugin belegt.
-///
-/// Nur ein Platzhalter für die Anzeige, die Plugin Logik gehört nicht ins Modell.
+/// Ein Plugin aus einer Datei des Systems (ADR 0057). Das Modell benennt es nur, geladen wird es in
+/// `app`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PluginRef {
+    /// Kennung des Plugins in seiner Datei, bei CLAP etwa `com.u-he.Diva`.
+    pub id: String,
+    /// Die Datei, in der es beim Einsetzen lag. Fehlt sie, sucht `app` nach der Kennung.
+    #[serde(default)]
+    pub path: PathBuf,
+    /// Kennung dieser Instanz. Jeder Platz hat seine eigene, der Zustand in der Projektdatei
+    /// ([`crate::PluginState`]) hängt daran und wandert so beim Verschieben mit.
+    pub instance: u64,
+    /// Das Plugin ist ein Instrument und spielt die Noten der Spur.
+    #[serde(default)]
+    pub instrument: bool,
+}
+
+/// Ein Insert Platz: leer, mit einem eingebauten Effekt oder mit einem Plugin des Systems.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     /// Nichts eingesteckt.
     #[default]
     Empty,
-    /// Ein Plugin.
+    /// Ein eingebauter Effekt (`external` ist `None`, der Name bestimmt ihn) oder ein Plugin.
     Plugin {
-        /// Anzeigename.
+        /// Anzeigename, bei eingebauten Effekten zugleich ihre Kennung.
         #[serde(default)]
         name: String,
         /// Plugin ist umgangen.
         #[serde(default)]
         bypass: bool,
+        /// Das Plugin des Systems, `None` bei eingebauten Effekten.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        external: Option<PluginRef>,
     },
+}
+
+impl Slot {
+    /// Ein eingebauter Effekt mit diesem Namen, nicht umgangen.
+    #[must_use]
+    pub fn built_in(name: impl Into<String>) -> Self {
+        Self::Plugin {
+            name: name.into(),
+            bypass: false,
+            external: None,
+        }
+    }
+
+    /// Das Plugin des Systems in diesem Platz, `None` bei leer oder eingebaut.
+    #[must_use]
+    pub fn external(&self) -> Option<&PluginRef> {
+        match self {
+            Self::Plugin { external, .. } => external.as_ref(),
+            Self::Empty => None,
+        }
+    }
 }
 
 /// Ein Send Platz: ein Pegel an eine andere Spur, meist einen Bus.

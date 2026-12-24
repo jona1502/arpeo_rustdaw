@@ -73,6 +73,7 @@ fn random_slot(r: &mut Rng) -> Slot {
         Slot::Plugin {
             name: r.name(),
             bypass: r.flag(),
+            external: None,
         }
     } else {
         Slot::Empty
@@ -291,6 +292,10 @@ fn random_document(seed: u64) -> ProjectDocument {
         }
     }
     ProjectDocument {
+        plugins: vec![rustdaw_model::PluginState {
+            instance: 7,
+            state: vec![1, 2, 3].into(),
+        }],
         project: p,
         assets,
         inserts,

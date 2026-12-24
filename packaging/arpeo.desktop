@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Arpeo
+GenericName=Digital Audio Workstation
+GenericName[de]=Musikproduktion
+Comment=Arrange, record and mix songs
+Comment[de]=Songs arrangieren, aufnehmen und mischen
+Exec=arpeo
+Icon=arpeo
+Terminal=false
+Categories=AudioVideo;Audio;Sequencer;
+Keywords=daw;music;audio;midi;clap;
+StartupWMClass=arpeo

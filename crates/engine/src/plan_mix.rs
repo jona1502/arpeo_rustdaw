@@ -99,6 +99,7 @@ use crate::delay_comp::{Compensation, Feed};
 use crate::delay_removed::Exit;
 use crate::engine::PARAM_RAMP_MS;
 use crate::engine::PLAN_FADE_FRAMES;
+use crate::external::{ExternalNote, ExternalTransport};
 use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
@@ -823,7 +824,9 @@ impl PlanMixer {
         self.span = span.max(self.next_span);
         self.next_span = span;
         let span = self.span;
-        self.eval_lanes(plan, at, chunk, master);
+        let mut master = master;
+        self.eval_lanes(plan, at, chunk, master.as_deref_mut());
+        self.set_transport(plan, at, master);
         let solo = plan.tracks.iter().any(|t| t.solo);
         for (i, route) in self.route.iter_mut().enumerate().take(span) {
             *route = plan.tracks.get(i).and_then(|t| t.inserts);
@@ -935,6 +938,67 @@ impl PlanMixer {
         }
         clear(&mut self.used, span);
         clear(&mut self.content, span);
+    }
+
+    /// Reicht Position und Tempo an die fremden Instanzen der Ketten (`external`).
+    fn set_transport(
+        &mut self,
+        plan: &Plan,
+        at: Option<(u64, u64)>,
+        master: Option<&mut InsertChain>,
+    ) {
+        let transport = || {
+            let (pos, frames) = at.unwrap_or_default();
+            let (ticks, samples_per_tick) = plan.tempo.at_sample(pos);
+            ExternalTransport {
+                playing: frames > 0,
+                ticks,
+                samples_per_tick,
+                seconds: pos as f64 / f64::from(plan.sample_rate.max(1)),
+            }
+        };
+        for chain in plan.tracks.iter().filter_map(|t| t.inserts) {
+            if let Some(chain) = self.chains.get_mut(chain) {
+                chain.set_transport(transport);
+            }
+        }
+        if let Some(master) = master {
+            master.set_transport(transport);
+        }
+    }
+
+    /// Gibt eine Note an das fremde Instrument in der Kette der Spur. `false`, wenn sie keines
+    /// hat. Weckt die Kette, sie laeuft danach auch ohne Signal im Bus.
+    pub(crate) fn external_note(&mut self, plan: &Plan, track: usize, note: ExternalNote) -> bool {
+        let Some(number) = plan.tracks.get(track).and_then(|t| t.inserts) else {
+            return false;
+        };
+        let Some(chain) = self.chains.get(number) else {
+            return false;
+        };
+        if !chain.has_instrument() {
+            return false;
+        }
+        // Erst wecken: das Aufwachen loescht Puffer und haengende Noten.
+        self.wake(number);
+        self.chains
+            .get_mut(number)
+            .is_some_and(|c| c.external_note(note))
+    }
+
+    /// Laesst die Noten der fremden Instanzen einer Spur los.
+    pub(crate) fn external_track_off(&mut self, plan: &Plan, track: usize) {
+        let chain = plan.tracks.get(track).and_then(|t| t.inserts);
+        if let Some(chain) = chain.and_then(|c| self.chains.get_mut(c)) {
+            chain.external_notes_off();
+        }
+    }
+
+    /// Laesst die Noten aller fremden Instrumente los.
+    pub(crate) fn external_notes_off(&mut self) {
+        for chain in &mut self.chains {
+            chain.external_notes_off();
+        }
     }
 
     /// Solange `on`, meinen [`PlanMixer::bus`], [`PlanMixer::is_silent`] und
@@ -1262,7 +1326,7 @@ impl PlanMixer {
                 if !is_used {
                     // Ist die Fahne lange genug verklungen, schlaeft die Kette.
                     let loud = bl.iter().chain(br.iter()).any(|s| s.abs() > TAIL_FLOOR);
-                    if loud {
+                    if loud || chain.holds_notes() {
                         *quiet = 0;
                     } else {
                         *quiet = quiet.saturating_add(n as u32);

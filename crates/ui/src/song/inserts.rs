@@ -8,6 +8,7 @@
 use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
+use crate::song::plugin_choice::fits;
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 
 /// Ein eingebauter Effekt in der Auswahl.
@@ -19,7 +20,14 @@ pub struct Effect {
     pub long: &'static str,
 }
 
-/// Die eingebauten Effekte in der Reihenfolge der Auswahl.
+impl From<&Effect> for Slot {
+    fn from(effect: &Effect) -> Self {
+        Self::built_in(effect.short)
+    }
+}
+
+/// Die eingebauten Effekte in der Reihenfolge der Auswahl. Dahinter kommen die installierten
+/// Plugins, siehe [`crate::song::plugin_choice`].
 pub const EFFECTS: [Effect; 13] = [
     Effect {
         short: "EQ",
@@ -239,26 +247,25 @@ impl Edit for MoveSlotEdit {
 }
 
 /// Der Edit, der `effect` in den freien Platz `slot` setzt. `None`, wenn es die Spur nicht
-/// gibt, der Platz außerhalb von 0 bis 9 liegt oder schon belegt ist.
+/// gibt, der Platz außerhalb von 0 bis 9 liegt oder schon belegt ist, und bei einem Instrument
+/// auf einer Spur ohne Noten.
 pub fn insert_edit(
     project: &Project,
     track: TrackId,
     slot: usize,
-    effect: &Effect,
+    effect: impl Into<Slot>,
 ) -> Option<SetSlotEdit> {
     let t = project.track(track)?;
     if !matches!(t.inserts.get(slot)?, Slot::Empty) {
         return None;
     }
-    Some(SetSlotEdit {
+    let new = effect.into();
+    fits(t, &new).then(|| SetSlotEdit {
         track,
         name: t.name.clone(),
         slot,
         old: Slot::Empty,
-        new: Slot::Plugin {
-            name: effect.short.to_string(),
-            bypass: false,
-        },
+        new,
     })
 }
 
@@ -282,18 +289,17 @@ pub fn remove_edit(project: &Project, track: TrackId, slot: usize) -> Option<Set
 pub fn bypass_edit(project: &Project, track: TrackId, slot: usize) -> Option<SetSlotEdit> {
     let t = project.track(track)?;
     let old = t.inserts.get(slot)?;
-    let Slot::Plugin { name, bypass } = old else {
+    let mut new = old.clone();
+    let Slot::Plugin { bypass, .. } = &mut new else {
         return None;
     };
+    *bypass = !*bypass;
     Some(SetSlotEdit {
         track,
         name: t.name.clone(),
         slot,
         old: old.clone(),
-        new: Slot::Plugin {
-            name: name.clone(),
-            bypass: !bypass,
-        },
+        new,
     })
 }
 
@@ -384,6 +390,7 @@ mod tests {
         Slot::Plugin {
             name: name.to_string(),
             bypass,
+            external: None,
         }
     }
 
@@ -399,6 +406,26 @@ mod tests {
 
     fn slots(p: &Project) -> Vec<Slot> {
         p.track(T).map(|t| t.inserts.to_vec()).unwrap_or_default()
+    }
+
+    #[test]
+    fn bypass_keeps_the_plugin_and_its_instance() {
+        let reference = rustdaw_model::PluginRef {
+            id: "org.x".into(),
+            path: "/p/x.clap".into(),
+            instance: 7,
+            instrument: false,
+        };
+        let slot = Slot::Plugin {
+            name: "X".into(),
+            bypass: false,
+            external: Some(reference.clone()),
+        };
+        let mut p = project_with(TrackKind::Audio, &[(1, slot)]);
+        let edit = bypass_edit(&p, T, 1).expect("Edit");
+        edit.apply_project(&mut p);
+        assert_eq!(slots(&p)[1].external(), Some(&reference));
+        assert!(is_bypassed(p.track(T).expect("Spur"), 1));
     }
 
     #[test]

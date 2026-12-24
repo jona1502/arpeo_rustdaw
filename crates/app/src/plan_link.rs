@@ -35,6 +35,7 @@
 //! eingehängten Engine. Der Thread des Songs lädt dann auf diese Rate und baut den Plan neu, denn
 //! die neue Engine hat noch keinen.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use rustdaw_engine::{
@@ -44,6 +45,7 @@ use rustdaw_model::TrackId;
 
 use crate::insert_sync::{InsertMirror, TrackInserts};
 use crate::master_sync::{MasterMirror, MasterSlots};
+use crate::plugin_rack::PluginRack;
 use rustdaw_engine::InsertKind;
 
 /// Eine Nachricht vom Thread des Songs an die Brücke, in der Reihenfolge des Sendens.
@@ -58,7 +60,7 @@ enum Message {
     /// Art und Bypass der Insert Plätze aller Spuren aus dem Modell.
     Inserts(Vec<TrackInserts>),
     /// Art und Bypass der Master Plätze aus dem Modell.
-    Master(MasterSlots),
+    Master(Box<MasterSlots>),
 }
 
 /// Ziel einer Lane des übergebenen Plans, soweit die Brücke es für den Override braucht.
@@ -152,7 +154,7 @@ impl PlanOutbox {
     /// Schickt Art und Bypass der Master Plätze, wie das Modell sie gerade trägt. `false`, wenn
     /// die Brücke weg ist.
     pub fn send_master(&self, slots: MasterSlots) -> bool {
-        self.tx.send(Message::Master(slots)).is_ok()
+        self.tx.send(Message::Master(Box::new(slots))).is_ok()
     }
 }
 
@@ -177,6 +179,8 @@ pub struct PlanInbox {
     lanes: Vec<LaneInfo>,
     /// Lanes, deren Override an ist (wie die Oberfläche ihn geschaltet hat).
     overrides: Vec<u32>,
+    /// Die Plugins des Projekts, `None` ohne (Tests).
+    rack: Option<Arc<PluginRack>>,
 }
 
 /// Ein neuer Kanal für Pläne.
@@ -195,11 +199,17 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             master: MasterMirror::new(),
             lanes: Vec::new(),
             overrides: Vec::new(),
+            rack: None,
         },
     )
 }
 
 impl PlanInbox {
+    /// Setzt die Plugins, die in die Insert Plätze der Engine kommen.
+    pub fn use_rack(&mut self, rack: Arc<PluginRack>) {
+        self.rack = Some(rack);
+    }
+
     /// Setzt den Empfänger für die Rate einer neuen Engine (siehe [`PlanInbox::engine_changed`]).
     pub fn on_engine_rate(&mut self, listener: impl FnMut(u32) + 'static) {
         self.rate_listener = Some(Box::new(listener));
@@ -226,7 +236,7 @@ impl PlanInbox {
                     self.live.extend(values);
                 }
                 Message::Inserts(tracks) => self.inserts.set_model(tracks),
-                Message::Master(slots) => self.master.set_model(slots),
+                Message::Master(slots) => self.master.set_model(*slots),
             }
         }
     }
@@ -274,8 +284,8 @@ impl PlanInbox {
             // Ein voller Ring verliert den Wert, der nächste Plan bringt ihn mit.
             let _ = tx.send(Command::SetPlanTrack { track, value });
         }
-        self.inserts.reconcile(tx);
-        self.master.reconcile(tx);
+        self.inserts.reconcile(tx, self.rack.as_deref());
+        self.master.reconcile(tx, self.rack.as_deref());
         tx.reclaim();
         delivered
     }
@@ -335,11 +345,11 @@ impl PlanInbox {
             Some(LaneKind::Insert { track, slot, param }) => {
                 self.inserts
                     .restore_param(track, usize::from(slot), param, false);
-                self.inserts.reconcile(tx);
+                self.inserts.reconcile(tx, self.rack.as_deref());
             }
             Some(LaneKind::MasterInsert { slot, param }) => {
                 self.master.restore_param(usize::from(slot), param, false);
-                self.master.reconcile(tx);
+                self.master.reconcile(tx, self.rack.as_deref());
             }
             Some(LaneKind::MasterVolume | LaneKind::Other) | None => {}
         }
@@ -373,7 +383,7 @@ impl PlanInbox {
     ) {
         self.receive();
         self.inserts.set_param(track, slot, kind, param, value);
-        self.inserts.reconcile(tx);
+        self.inserts.reconcile(tx, self.rack.as_deref());
     }
 
     /// Ein Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`. Geht sofort
@@ -388,7 +398,7 @@ impl PlanInbox {
     ) {
         self.receive();
         self.master.set_param(slot, kind, param, value);
-        self.master.reconcile(tx);
+        self.master.reconcile(tx, self.rack.as_deref());
     }
 
     /// Tempo Tabelle des Plans, den die Engine zuletzt bekam, und seine Rate. Ohne Plan `None`.

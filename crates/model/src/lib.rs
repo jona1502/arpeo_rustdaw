@@ -16,6 +16,7 @@
 
 mod arrange;
 mod automation;
+mod base64;
 mod check;
 mod chord;
 mod clip;
@@ -39,7 +40,7 @@ pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCur
 pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use chord::{ChordEvent, ChordSym, KeyChange, KeyMode};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};
-pub use document::{AssetEntry, InsertValues, ProjectDocument};
+pub use document::{AssetEntry, InsertValues, PluginState, ProjectDocument, StateBlob};
 pub use frozen::FrozenTrack;
 pub use id::{
     AssetId, ChordId, ClipId, MarkerId, PadId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,
@@ -55,5 +56,5 @@ pub use time::{
     BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoCurve, TempoMap, TempoPoint, Tick, TimeSig,
     TimeSigChange, TimeSigError,
 };
-pub use track::{INSERT_SLOTS, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};
+pub use track::{INSERT_SLOTS, PluginRef, Rgb, SEND_SLOTS, Send, Slot, Track, TrackKind};
 pub use warp::{Warp, WarpQuality};

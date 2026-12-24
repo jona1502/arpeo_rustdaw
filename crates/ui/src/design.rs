@@ -304,6 +304,8 @@ pub const PLUS_MIN_W: f32 = 12.0;
 pub const CHIP_RADIUS: f32 = 4.0;
 /// Breite des kleinen Menüs an einem Insert Platz (Effektauswahl und Chip Menü).
 pub const INSERT_MENU_W: f32 = 190.0;
+/// Größte Höhe eines Menüs mit Effekten und Plugins, danach rollt es.
+pub const MENU_MAX_H: f32 = 420.0;
 /// Höhe einer Zeile im Insert Menü.
 pub const INSERT_MENU_ITEM_H: f32 = 26.0;
 /// Seitlicher Innenabstand einer Zeile im Insert Menü.

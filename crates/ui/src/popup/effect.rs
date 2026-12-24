@@ -11,7 +11,8 @@
 //! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen). Jede Änderung geht über
 //! [`crate::link::EngineLink::set_insert_param`] an die Engine, bei Spuren wie beim Master (ADR
 //! 0019, Nachträge Inserts der Plan Spuren und Master Inserts), Art und Bypass kommen mit dem
-//! Song Stand. Nur Fenster ohne eingebauten Effekt tragen einen Hinweis, dass nichts wirkt.
+//! Song Stand. Ein Plugin des Systems zeigt [`crate::popup::effect_plugin`]. Nur Fenster mit einem
+//! unbekannten Namen tragen einen Hinweis, dass nichts wirkt.
 
 use std::collections::HashMap;
 
@@ -27,10 +28,12 @@ use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
 use crate::link::SpectrumFrame;
+use crate::plugin_instances::{PluginInstances, PluginView};
 use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
     EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
 };
+use crate::popup::effect_plugin::{ParamDrag, plugin_body};
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
@@ -54,6 +57,8 @@ pub struct EffectLayer {
     windows: EffectWindows,
     focus: HashMap<Key, FocusHandle>,
     drag: Option<Drag>,
+    /// Ein laufender Zug an einem Parameter eines Plugins.
+    param_drag: Option<ParamDrag>,
     /// Ein Öffnen, das die Shell beim nächsten Zeichnen ausführt (dort gibt es das Fenster).
     pending: Option<Key>,
     /// Reglerwerte je Platz, nur für die Sitzung (siehe [`crate::fx_values`]).
@@ -191,6 +196,11 @@ impl EffectLayer {
             .retain(|&key, set| kind_of(key) == Some(set.kind));
     }
 
+    /// Beginnt den Zug an einem Parameter eines Plugins.
+    pub fn start_param_drag(&mut self, drag: ParamDrag) {
+        self.param_drag = Some(drag);
+    }
+
     /// Die offenen Fenster, von hinten nach vorn.
     pub fn keys(&self) -> &[Key] {
         self.windows.keys()
@@ -262,6 +272,7 @@ impl EffectLayer {
     pub fn render(
         &self,
         infos: &[(Key, EffectInfo)],
+        plugins: &dyn PluginInstances,
         theme: &Theme,
         window: &Window,
         cx: &mut Context<Shell>,
@@ -276,18 +287,19 @@ impl EffectLayer {
                 continue;
             };
             let fx = self.knobs.get(key).map(|set| (set, &self.values));
+            let view = info.instance.and_then(|i| plugins.view(i));
             let width = self.windows.size(*key).0;
             out.push(effect_window(
                 *key,
                 info,
                 (pos, width),
                 focus,
-                fx,
+                (fx, view.as_ref()),
                 theme,
                 cx,
             ));
         }
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.param_drag.is_some() {
             out.push(drag_surface(window, cx));
         }
         out
@@ -338,9 +350,16 @@ fn drag_surface(window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                     .on_mouse_move(cx.listener(|shell, e: &MouseMoveEvent, window, cx| {
                         if e.pressed_button == Some(MouseButton::Left) {
                             shell.effects.drag_to(mouse(e.position), window);
+                            if let Some(d) = &mut shell.effects.param_drag
+                                && let Some(value) = d.to(f32::from(e.position.x))
+                            {
+                                let (instance, id) = (d.instance, d.id);
+                                shell.set_plugin_param(instance, id, value, cx);
+                            }
                         } else {
                             // Die Taste wurde außerhalb losgelassen.
                             shell.effects.drag = None;
+                            shell.effects.param_drag = None;
                         }
                         cx.notify();
                     }))
@@ -348,6 +367,7 @@ fn drag_surface(window: &Window, cx: &mut Context<Shell>) -> AnyElement {
                         MouseButton::Left,
                         cx.listener(|shell, _: &MouseUpEvent, _, cx| {
                             shell.effects.drag = None;
+                            shell.effects.param_drag = None;
                             cx.notify();
                         }),
                     ),
@@ -363,7 +383,7 @@ fn effect_window(
     info: &EffectInfo,
     (pos, width): ((f32, f32), f32),
     focus: &FocusHandle,
-    fx: Option<(&KnobSet, &FxValues)>,
+    (fx, plugin): (Option<(&KnobSet, &FxValues)>, Option<&PluginView>),
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -489,6 +509,10 @@ fn effect_window(
     let (content, hint) = match fx {
         // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
         Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
+        None if let Some(instance) = info.instance => (
+            plugin_body(key, instance, &info.title, plugin, &t, cx),
+            None,
+        ),
         None => (
             param_labels(&info.effect)
                 .iter()

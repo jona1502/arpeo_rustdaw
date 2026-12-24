@@ -9,6 +9,7 @@ use rustdaw_plugins::client::{HostCommand, HostConfig, PluginAudio, PluginContro
 
 pub const GAIN_ID: &str = "org.rustdaw.test.gain";
 pub const MONO_ID: &str = "org.rustdaw.test.mono";
+pub const SYNTH_ID: &str = "org.rustdaw.test.synth";
 pub const GAIN: u32 = 1;
 pub const SLEEP: u32 = 2;
 pub const LATENCY: u32 = 64;

@@ -1,0 +1,37 @@
+# Baut Arpeo aus diesem Checkout, ohne Netz außer für die Crates:
+#   cd packaging/arch && makepkg -si
+pkgname=arpeo
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Musikproduktion mit Timeline, Mixer und CLAP Plugins'
+arch=('x86_64')
+url='https://github.com/jona1502/arpeo_rustdaw'
+license=('LicenseRef-custom')
+depends=('alsa-lib' 'dbus' 'fontconfig' 'freetype2' 'gcc-libs' 'glibc' 'libxcb' 'libxkbcommon'
+         'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland')
+makedepends=('pkgconf' 'rustup')
+optdepends=('pipewire-alsa: Ton über PipeWire'
+            'realtime-privileges: Echtzeit Priorität ohne rtkit'
+            'rtkit: Echtzeit Priorität für den Ton'
+            'xdg-desktop-portal: Dateidialoge'
+            'xorg-xwayland: Fenster der Plugins unter Wayland')
+options=('!debug' '!lto')
+_root="$startdir/../.."
+
+build() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked -p rustdaw-app --features gui --bin arpeo
+  cargo build --release --locked -p rustdaw-plugins --bins
+}
+
+package() {
+  # Scanner und Host sucht Arpeo neben dem eigenen Programm.
+  for program in arpeo rustdaw-plugin-scan rustdaw-plugin-host; do
+    install -Dm755 "$srcdir/target/release/$program" "$pkgdir/usr/bin/$program"
+  done
+  install -Dm644 "$_root/packaging/arpeo.desktop" "$pkgdir/usr/share/applications/arpeo.desktop"
+  install -Dm644 "$_root/packaging/arpeo.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/arpeo.svg"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/arpeo/LICENSE"
+}

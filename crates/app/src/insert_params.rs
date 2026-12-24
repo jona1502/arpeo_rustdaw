@@ -197,6 +197,8 @@ fn spec(kind: InsertKind, param: u8) -> Option<Spec> {
             fixed(toggle()),
         ],
         InsertKind::Denoise => &[UNIT, UNIT],
+        // Plugins haben eigene Regler, die nicht über die Engine gehen.
+        InsertKind::External(_) => &[],
     };
     table.get(i).copied()
 }

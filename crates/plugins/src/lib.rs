@@ -17,11 +17,13 @@ pub mod client;
 pub mod control;
 pub mod discover;
 pub mod harden;
+pub mod host_callbacks;
 pub mod info;
 pub mod plugin_host;
 pub mod private_fs;
 pub mod record;
 pub mod scanner;
 pub mod shm;
+pub mod x11;
 
 pub use info::{AudioPortsSummary, PluginFormat, PluginInfo, PluginKind};

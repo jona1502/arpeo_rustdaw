@@ -13,7 +13,8 @@ pub mod strip;
 pub mod view;
 pub mod wiring;
 
-use crate::song::inserts::EFFECTS;
+use crate::fxdrop::FxOwner;
+use crate::song::plugin_choice::{choice, choices};
 use crate::widgets::slider::{MAX_DB, Scale};
 
 /// Wert, auf den ein Doppelklick den Fader zurücksetzt: 0 dB.
@@ -25,34 +26,50 @@ pub const PAN_RESET: f32 = 0.0;
 /// Was der Nutzer im Menü eines Insert Platzes gewählt hat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertChoice {
-    /// Der Effekt mit diesem Index in [`crate::song::inserts::EFFECTS`] in den freien Platz.
+    /// Der Effekt mit diesem Index in [`crate::song::plugin_choice`] in den freien Platz.
     Effect(usize),
+    /// Eine Kopie des belegten Platzes in den freien Platz.
+    Copy(FxOwner, usize),
     /// Das Plugin aus dem Platz nehmen.
     Remove,
 }
 
-/// Die Einträge des Menüs für den Platz `slot` der Spur: bei freiem Platz alle eingebauten
-/// Effekte, bei belegtem nur "Entfernen" (wie das Chip Menü der Spurliste, ohne Bypass und
+/// Die Einträge des Menüs für den Platz `slot` der Spur: bei freiem Platz alle Effekte
+/// und Plugins, bei belegtem nur "Entfernen" (wie das Chip Menü der Spurliste, ohne Bypass und
 /// Verschieben). Leer, wenn der Platz nicht existiert.
 pub fn slot_menu(track: &rustdaw_model::Track, slot: usize) -> Vec<InsertChoice> {
-    slot_menu_of(&track.inserts, slot)
+    slot_menu_with(
+        &track.inserts,
+        slot,
+        track.kind == rustdaw_model::TrackKind::Midi,
+    )
 }
 
-/// Wie [`slot_menu`], für beliebige Plätze (etwa die des Masters).
+/// Wie [`slot_menu`], für Plätze ohne Noten (etwa die des Masters).
 pub fn slot_menu_of(slots: &[rustdaw_model::Slot], slot: usize) -> Vec<InsertChoice> {
+    slot_menu_with(slots, slot, false)
+}
+
+fn slot_menu_with(
+    slots: &[rustdaw_model::Slot],
+    slot: usize,
+    instruments: bool,
+) -> Vec<InsertChoice> {
     match slots.get(slot) {
         None => Vec::new(),
-        Some(rustdaw_model::Slot::Empty) => (0..EFFECTS.len()).map(InsertChoice::Effect).collect(),
+        Some(rustdaw_model::Slot::Empty) => choices(instruments)
+            .into_iter()
+            .map(InsertChoice::Effect)
+            .collect(),
         Some(rustdaw_model::Slot::Plugin { .. }) => vec![InsertChoice::Remove],
     }
 }
 
 /// Beschriftung eines Menü Eintrags: Kurzname des Effekts oder "Entfernen".
-pub fn choice_label(choice: InsertChoice) -> String {
-    match choice {
-        InsertChoice::Effect(i) => EFFECTS
-            .get(i)
-            .map_or(String::new(), |e| e.short.to_string()),
+pub fn choice_label(picked: InsertChoice) -> String {
+    match picked {
+        InsertChoice::Effect(i) => choice(i).map_or(String::new(), |c| c.short()),
+        InsertChoice::Copy(..) => "Kopie".to_string(),
         InsertChoice::Remove => "Entfernen".to_string(),
     }
 }
@@ -210,6 +227,7 @@ mod tests {
         t.inserts[3] = Slot::Plugin {
             name: "EQ".into(),
             bypass: false,
+            external: None,
         };
         assert_eq!(slot_menu(&t, 3), [InsertChoice::Remove]);
         assert!(slot_menu(&t, 10).is_empty());

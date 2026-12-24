@@ -287,6 +287,7 @@ mod tests {
         t.inserts[0] = Slot::Plugin {
             name: "Limiter".to_owned(),
             bypass: false,
+            external: None,
         };
         p.tracks.push(t);
         let mut menu = LaneMenu {
