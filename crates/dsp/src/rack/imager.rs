@@ -1,4 +1,164 @@
-//! Platzhalter.
+//! Breite des Stereobilds, getrennt fuer Tiefen und Hoehen.
+//!
+//! Verfahren: Aus Links und Rechts werden Mitte (halbe Summe) und Seite (halbe Differenz). Nur
+//! die Seite wird bearbeitet, die Mitte laeuft unveraendert durch. Deshalb bleibt die
+//! Monosumme bei jeder Einstellung genau erhalten, nur der Ausgangspegel wirkt auf sie.
+//!
+//! Ein Tiefpass teilt die Seite an der Trennfrequenz, die Hoehen sind der Rest zum Ganzen. Bei
+//! gleicher Breite beider Teile ergibt die Summe wieder die urspruengliche Seite, ohne
+//! Phasendrehung. Der Uebergang ist dafuer sanft (6 dB je Oktave auf der Seite der Hoehen).
+//!
+//! Die Drehung gibt einen Anteil der Mitte auf die Seite. Eine echte Drehung der Ebene wuerde
+//! die Monosumme aendern, diese Scherung tut es nicht. Bei 45 Grad liegt eine mittige Quelle
+//! ganz auf einer Seite, dort 6 dB lauter, die Summe ist dieselbe.
+//!
+//! Unterhalb der Mono Frequenz nimmt ein Hochpass vierter Ordnung die Seite weg, nach Breite
+//! und Drehung. Ganz links (20 Hz) ist er aus.
+
+use super::{Param, RackEffect, Unit};
+use crate::biquad::{Biquad, FilterKind};
+use crate::effect::Effect;
+use crate::sanitize::sanitize;
+use crate::smooth::{Ramp, ramp_len};
+
+/// Regler, die Reihenfolge ist Teil der Projektdatei.
+pub const PARAMS: [Param; 6] = [
+    Param::linear("Breite tief", (0.0, 2.0), 1.0, Unit::Percent),
+    Param::linear("Breite hoch", (0.0, 2.0), 1.3, Unit::Percent),
+    Param::log("Trennung", (100.0, 8_000.0), 600.0, Unit::Hz),
+    Param::linear("Drehung", (-45.0, 45.0), 0.0, Unit::None),
+    Param::log("Mono unter", (20.0, 500.0), 100.0, Unit::Hz),
+    Param::linear("Ausgang", (-24.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Dauer der Uebergaenge in Sekunden.
+const GLIDE_SECS: f32 = 0.02;
+/// Bis zu dieser Frequenz ist der Mono Bereich aus.
+const MONO_OFF_HZ: f32 = 20.5;
+/// Guete der beiden Stufen eines Butterworth Filters vierter Ordnung.
+const BUTTER4_Q: [f32; 2] = [0.541_2, 1.306_6];
+/// Eingang wird begrenzt, damit nichts ueberlaeuft.
+const INPUT_LIMIT: f32 = 1_000.0;
+
+/// Stereobild Effekt.
+pub struct Imager {
+    values: [f32; PARAMS.len()],
+    primed: bool,
+    low_width: Ramp,
+    high_width: Ramp,
+    rotation: Ramp,
+    mono: Ramp,
+    output: Ramp,
+    split: Biquad,
+    cut: [Biquad; 2],
+}
+
+impl Imager {
+    /// Baut den Effekt mit den Vorgaben der Tabelle.
+    #[must_use]
+    pub fn new(sample_rate: f32) -> Self {
+        let values = PARAMS.map(|p| p.default);
+        let len = ramp_len(GLIDE_SECS, sample_rate);
+        let mut fx = Self {
+            values,
+            primed: false,
+            low_width: Ramp::new(1.0, len),
+            high_width: Ramp::new(1.0, len),
+            rotation: Ramp::new(0.0, len),
+            mono: Ramp::new(0.0, len),
+            output: Ramp::new(1.0, len),
+            split: Biquad::new(sample_rate, FilterKind::LowPass, values[2], 0.5, 0.0),
+            cut: BUTTER4_Q
+                .map(|q| Biquad::new(sample_rate, FilterKind::HighPass, values[4], q, 0.0)),
+        };
+        fx.apply();
+        fx
+    }
+
+    fn apply(&mut self) {
+        let [low, high, split, angle, mono, output] = self.values;
+        self.low_width.set_target(low);
+        self.high_width.set_target(high);
+        self.rotation.set_target(angle.to_radians().tan());
+        self.mono
+            .set_target(if mono > MONO_OFF_HZ { 1.0 } else { 0.0 });
+        self.output.set_target(10.0f32.powf(output / 20.0));
+        self.split.set_params(split, 0.5, 0.0);
+        for (f, q) in self.cut.iter_mut().zip(BUTTER4_Q) {
+            f.set_params(mono, q, 0.0);
+        }
+        if !self.primed {
+            self.snap();
+        }
+    }
+
+    fn snap(&mut self) {
+        for r in [
+            &mut self.low_width,
+            &mut self.high_width,
+            &mut self.rotation,
+            &mut self.mono,
+            &mut self.output,
+        ] {
+            r.snap();
+        }
+        self.split.snap();
+        self.cut.iter_mut().for_each(Biquad::snap);
+    }
+}
+
+impl Effect for Imager {
+    fn reset(&mut self) {
+        self.primed = false;
+        self.snap();
+        self.split.reset();
+        self.cut.iter_mut().for_each(Biquad::reset);
+    }
+
+    fn set_sample_rate(&mut self, sr: f32) {
+        if sr.is_finite() && sr >= 1_000.0 {
+            let values = self.values;
+            *self = Self::new(sr);
+            self.values = values;
+            self.apply();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.primed = true;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = sanitize(*l).clamp(-INPUT_LIMIT, INPUT_LIMIT);
+            let in_r = sanitize(*r).clamp(-INPUT_LIMIT, INPUT_LIMIT);
+            let mid = 0.5 * (in_l + in_r);
+            let side = 0.5 * (in_l - in_r);
+            let low = self.split.process_sample(side);
+            let (low_width, high_width) = (self.low_width.tick(), self.high_width.tick());
+            // Bei gleicher Breite faellt der Tiefpass heraus.
+            let wide = side * high_width + low * (low_width - high_width);
+            let turned = wide + mid * self.rotation.tick();
+            let cut = self.cut.iter_mut().fold(turned, |v, f| f.process_sample(v));
+            let side = turned + (cut - turned) * self.mono.tick();
+            let out = self.output.tick();
+            *l = sanitize((mid + side) * out);
+            *r = sanitize((mid - side) * out);
+        }
+    }
+}
+
+impl RackEffect for Imager {
+    fn params(&self) -> &'static [Param] {
+        &PARAMS
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if let (Some(p), Some(slot)) = (PARAMS.get(index), self.values.get_mut(index))
+            && let Some(value) = p.accept(value)
+        {
+            *slot = value;
+            self.apply();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
