@@ -770,4 +770,13 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_memory_of_a_rejected_spot_never_becomes_denormal() {
+        let mut fx = Declick::new(SR);
+        fx.channels[0].rejected = 2e-30;
+        let (mut l, mut r) = ([0.0; 4_800], [0.0; 4_800]);
+        fx.process(&mut l, &mut r);
+        assert_eq!(fx.channels[0].rejected, 0.0);
+    }
 }
