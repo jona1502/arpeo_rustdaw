@@ -356,4 +356,22 @@ mod tests {
         });
         assert!(max_step(&out) < 0.05, "{}", max_step(&out));
     }
+
+    #[test]
+    fn moving_the_frequency_does_not_click() {
+        let input: Vec<f32> = sine(50.0, 36_000).iter().map(|v| v * 0.3).collect();
+        for (from, to) in [(40.0, 250.0), (250.0, 40.0)] {
+            let fixed = |freq| {
+                let values = [freq, 0.4, 1.0, 0.0, 0.0];
+                max_step(&run_with_change(&mut build(values), &input, 0, |_| {})[12_000..])
+            };
+            let mut fx = build([from, 0.4, 1.0, 0.0, 0.0]);
+            let out = run_with_change(&mut fx, &input, 24_000, |fx| fx.set_param(0, to));
+            let (step, steady) = (max_step(&out[24_000..]), fixed(from).max(fixed(to)));
+            assert!(
+                step < 1.5 * steady,
+                "{from} auf {to}: {step} statt {steady}"
+            );
+        }
+    }
 }
