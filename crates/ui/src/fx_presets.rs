@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use crate::fx_params::FxKind;
-use crate::fx_values::defaults;
+use crate::fx_values::{defaults, normalize};
 use crate::history::{Commands, Edit, InsertState};
 use crate::popup::effect_logic::Key;
 
@@ -18,6 +18,9 @@ pub use factory::{FactoryPreset, factory};
 
 /// Längster Name eines Presets in Zeichen.
 pub const NAME_CHARS: usize = 60;
+/// Längster Name in Bytes. Ein Dateiname fasst 255, Endung und Zusatz beim Schreiben brauchen
+/// auch Platz.
+const NAME_BYTES: usize = 180;
 
 /// Ein Preset: Name und Werte nach Reglername (siehe [`FxKind::param_label`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,7 +84,7 @@ impl EffectPresets for MemoryPresets {
     fn save(&self, effect: &str, preset: &Preset, overwrite: bool) -> Result<(), SaveError> {
         let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (effect.to_owned(), preset.name.clone());
-        if !overwrite && stored.len() == usize::MAX {
+        if !overwrite && stored.contains_key(&key) {
             return Err(SaveError::Exists);
         }
         stored.insert(key, preset.clone());
@@ -140,26 +143,56 @@ impl Edit for LoadPresetEdit {
 /// ohne Punkt am Anfang, höchstens [`NAME_CHARS`] lang. `None`, wenn nichts übrig bleibt. Ein
 /// zweiter Durchlauf ändert nichts mehr.
 pub fn clean_name(input: &str) -> Option<String> {
-    Some(input.to_owned())
+    let mapped: String = input
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let words = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = words.trim_start_matches(['.', ' ']);
+    let mut out = String::new();
+    for c in start.chars().take(NAME_CHARS) {
+        if out.len() + c.len_utf8() > NAME_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    let end = out.trim_end_matches(['.', ' ']).len();
+    out.truncate(end);
+    (!out.is_empty()).then_some(out)
 }
 
 /// Die Werte der Art `kind` nach Reglername.
 pub fn named_values(kind: FxKind, values: &[f32]) -> Vec<(String, f32)> {
-    let _ = (kind, values);
-    Vec::new()
+    values
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| Some((kind.param_label(i)?, *v)))
+        .collect()
 }
 
 /// Die Werte in der Reihenfolge der Engine zu den benannten. Fehlt ein Regler, gilt seine
 /// Vorgabe, unbekannte Namen zählen nicht, jeder Wert kommt in den Bereich seines Reglers.
 pub fn values_of(kind: FxKind, named: &[(String, f32)]) -> Vec<f32> {
-    let _ = named;
-    defaults(kind)
+    let mut out = defaults(kind);
+    for (index, slot) in out.iter_mut().enumerate() {
+        let label = kind.param_label(index);
+        let found = named.iter().rev().find(|(n, _)| Some(n) == label.as_ref());
+        if let (Some((_, value)), Some(param)) = (found, kind.param(index))
+            && value.is_finite()
+        {
+            *slot = normalize(&param, *value);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fx_values::normalize;
     use crate::song::inserts::EFFECTS;
 
     fn kinds() -> impl Iterator<Item = (&'static str, FxKind)> {
