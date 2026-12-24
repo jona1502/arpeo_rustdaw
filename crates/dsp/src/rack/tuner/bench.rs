@@ -64,6 +64,10 @@ pub struct Style {
     pub bleed: f64,
     /// Pegel springt von Ton zu Ton um so viele dB.
     pub jumps: f64,
+    /// So viele Halbtoene rutscht ein Ton bis zu seinem Ende weg, abwechselnd nach unten und oben.
+    pub slide: f64,
+    /// Unregelmaessiges Zittern der Tonhoehe in Halbtoenen (Standardabweichung).
+    pub shake: f64,
 }
 
 pub const CLEAN: Style = Style {
@@ -77,6 +81,8 @@ pub const CLEAN: Style = Style {
     room: 0.0,
     bleed: 0.0,
     jumps: 0.0,
+    slide: 0.0,
+    shake: 0.0,
 };
 
 pub struct Take {
@@ -133,6 +139,7 @@ pub fn sing(notes: &[Note], style: Style, seed: u32) -> Take {
     let mut state = [[0.0f64; 2]; 4];
     let mut formants = VOWELS[0];
     let (mut last_noise, mut wander) = (0.0, 0.0);
+    let mut shake = (0.0, 0.0);
     let mut before: Option<f64> = None;
     let mut level = 1.0;
     for (n, note) in notes.iter().enumerate() {
@@ -152,6 +159,11 @@ pub fn sing(notes: &[Note], style: Style, seed: u32) -> Take {
             (-style.jumps / 20.0 * std::f64::consts::LN_10).exp()
         } else {
             1.0
+        };
+        let slide = if n % 2 == 1 {
+            style.slide
+        } else {
+            -style.slide
         };
         for i in 0..rest + len {
             let noise = dice.roll();
@@ -180,7 +192,13 @@ pub fn sing(notes: &[Note], style: Style, seed: u32) -> Take {
                 turn += TAU * (5.5 + 0.8 * (0.9 * t).sin()) / RATE;
                 let sway = style.vibrato * smooth((t - 0.15) / 0.2) * turn.sin();
                 wander += (dice.roll() * 0.9 - wander) * 4.0e-5;
-                let sung = note.midi + style.off / 100.0 + glide + sway + 4.0 * wander;
+                if style.shake > 0.0 {
+                    // Zwei Tiefpaesse bei 4 Hz, auf Streuung 1 gebracht.
+                    shake.0 += (dice.roll() - shake.0) * 5.2e-4;
+                    shake.1 += (shake.0 - shake.1) * 5.2e-4;
+                }
+                let loose = 152.0 * style.shake * shake.1 + slide * i as f64 / len as f64;
+                let sung = note.midi + style.off / 100.0 + glide + sway + 4.0 * wander + loose;
                 now = (sung, note.midi);
                 phase += pulse.0 * note_hz(sung) / RATE;
                 if phase >= 1.0 {
@@ -225,7 +243,7 @@ pub fn sing(notes: &[Note], style: Style, seed: u32) -> Take {
             take.pitch.push(now.0 as f32);
             take.want.push(now.1 as f32);
         }
-        before = Some(note.midi);
+        before = Some(note.midi + slide);
     }
     for v in [&mut take.pitch, &mut take.want, &mut take.x] {
         v.extend([0.0; 4_800]);
@@ -514,6 +532,108 @@ pub fn cases() -> [(&'static str, Style); 9] {
             Style {
                 bleed: 0.032,
                 ..real
+            },
+        ),
+    ]
+}
+
+/// Eine einfache Melodie in Dur ueber `root` mit gehaltenen Toenen und einem Lauf.
+pub fn tune(root: f64) -> Vec<Note> {
+    use Lead::{Breath, Hiss, Legato, Stop};
+    [
+        (0.0, 0.6, 0, Hiss),
+        (2.0, 0.5, 1, Breath),
+        (4.0, 0.8, 2, Stop),
+        (5.0, 0.5, 3, Legato),
+        (4.0, 0.5, 4, Legato),
+        (2.0, 0.9, 0, Breath),
+        (7.0, 0.7, 5, Stop),
+        (9.0, 0.5, 1, Legato),
+        (7.0, 0.5, 2, Legato),
+        (5.0, 0.12, 0, Legato),
+        (4.0, 0.12, 3, Legato),
+        (2.0, 0.12, 1, Legato),
+        (0.0, 0.9, 0, Legato),
+        (-1.0, 0.4, 5, Breath),
+        (0.0, 0.9, 2, Legato),
+    ]
+    .map(|(up, secs, vowel, lead)| Note {
+        midi: root + up,
+        secs,
+        vowel,
+        lead,
+    })
+    .to_vec()
+}
+
+/// Stimmen, die den Ton nicht treffen oder nicht halten.
+pub fn untrained() -> [(&'static str, Style); 13] {
+    let plain = Style {
+        jitter: 0.008,
+        shimmer: 0.06,
+        breath: 0.05,
+        vibrato: 0.1,
+        scoop: 0.6,
+        ..CLEAN
+    };
+    let off = |off| Style { off, ..plain };
+    [
+        ("trifft", plain),
+        ("-30 Cent", off(-30.0)),
+        ("-50 Cent", off(-50.0)),
+        ("-80 Cent", off(-80.0)),
+        ("+80 Cent", off(80.0)),
+        ("-120 Cent", off(-120.0)),
+        (
+            "rutscht 50",
+            Style {
+                slide: 0.5,
+                ..plain
+            },
+        ),
+        (
+            "rutscht 100",
+            Style {
+                slide: 1.0,
+                ..plain
+            },
+        ),
+        (
+            "schleift",
+            Style {
+                scoop: 2.5,
+                ..plain
+            },
+        ),
+        (
+            "zittert 20",
+            Style {
+                shake: 0.2,
+                ..plain
+            },
+        ),
+        (
+            "zittert 40",
+            Style {
+                shake: 0.4,
+                ..plain
+            },
+        ),
+        (
+            "zittert 60",
+            Style {
+                shake: 0.6,
+                ..plain
+            },
+        ),
+        (
+            "bruechig, hauchig",
+            Style {
+                breath: 0.25,
+                creak: 0.6,
+                jitter: 0.02,
+                shake: 0.2,
+                ..plain
             },
         ),
     ]
