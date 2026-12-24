@@ -665,6 +665,11 @@ impl ShellState {
         self.link.take_controls()
     }
 
+    /// Zählt neu verbundene MIDI Eingänge, siehe [`EngineLink::controls_epoch`].
+    pub fn controls_epoch(&self) -> u64 {
+        self.link.controls_epoch()
+    }
+
     /// Beansprucht Controller für die Oberfläche, siehe [`EngineLink::claim_controls`].
     pub fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
         self.link.claim_controls(controls, learning);

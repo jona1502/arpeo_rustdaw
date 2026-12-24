@@ -220,6 +220,12 @@ pub trait EngineLink: 'static {
         Vec::new()
     }
 
+    /// Ändert sich, wenn ein MIDI Eingang neu verbunden wurde. Die Regler eines anderen Geräts
+    /// stehen anders, was die Oberfläche über ihre Stellung weiß, gilt dann nicht mehr.
+    fn controls_epoch(&self) -> u64 {
+        0
+    }
+
     /// Diese Controller gehören ab jetzt der Oberfläche statt dem Instrument, mit `learning`
     /// vorübergehend alle. Ersetzt den vorigen Aufruf.
     fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
@@ -278,6 +284,7 @@ mod recording {
         controls: Vec<ControlMove>,
         claimed: Vec<MidiControl>,
         learning: bool,
+        epoch: u64,
         insert_params: Vec<InsertParam>,
         master_params: Vec<(usize, FxKind, usize, f32)>,
         record_calls: Vec<&'static str>,
@@ -354,6 +361,11 @@ mod recording {
                 inner.controls.push(ControlMove { control, value });
             }
             wanted
+        }
+
+        /// Verbindet einen anderen MIDI Eingang.
+        pub(crate) fn switch_input(&self) {
+            self.0.borrow_mut().epoch += 1;
         }
 
         /// Die beanspruchten Controller und ob gelernt wird.
@@ -442,6 +454,10 @@ mod recording {
 
         fn take_controls(&mut self) -> Vec<ControlMove> {
             std::mem::take(&mut self.0.borrow_mut().controls)
+        }
+
+        fn controls_epoch(&self) -> u64 {
+            self.0.borrow().epoch
         }
 
         fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {

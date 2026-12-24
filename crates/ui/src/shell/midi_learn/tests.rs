@@ -393,3 +393,88 @@ fn a_step_of_the_beat_page_comes_after_the_running_move(cx: &mut TestAppContext)
     shell.update(cx, |s, cx| s.undo(cx));
     assert_eq!(frac(&shell, cx, VOLUME), start);
 }
+
+/// Lernt CC 7 auf die Lautstärke und führt sie auf 0,4.
+fn held_at_04(shell: &Entity<Shell>, link: &RecordingLink, cx: &mut VisualTestContext) {
+    learn(shell, link, cx, VOLUME, cc(7), 0.0);
+    turn(shell, link, cx, cc(7), 1.0);
+    turn(shell, link, cx, cc(7), 0.4);
+    assert!((frac(shell, cx, VOLUME) - 0.4).abs() < 0.001);
+}
+
+/// Der Controller steht inzwischen woanders und muss den Regler neu abholen.
+fn picks_up_again(shell: &Entity<Shell>, link: &RecordingLink, cx: &mut VisualTestContext) {
+    turn(shell, link, cx, cc(7), 0.96);
+    assert!((frac(shell, cx, VOLUME) - 0.4).abs() < 0.001, "springt");
+    turn(shell, link, cx, cc(7), 0.38);
+    assert!((frac(shell, cx, VOLUME) - 0.38).abs() < 0.001, "abgeholt");
+}
+
+#[gpui::test]
+fn no_jump_after_the_track_was_gone(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    held_at_04(&shell, &link, cx);
+    shell.update(cx, |s, cx| {
+        s.apply_mixer(&MixerEvent::Delete { track: TrackId(1) }, cx);
+    });
+    tick(&shell, cx, Duration::ZERO);
+    assert!(!link.turn(cc(7), 0.95), "gehört dem Instrument");
+    shell.update(cx, |s, cx| s.undo(cx));
+    tick(&shell, cx, Duration::ZERO);
+    picks_up_again(&shell, &link, cx);
+}
+
+#[gpui::test]
+fn no_jump_after_values_were_dropped_while_learning(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    held_at_04(&shell, &link, cx);
+    shell.update(cx, |s, cx| s.start_midi_learn(PAN, cx));
+    link.turn(cc(3), 0.5);
+    link.turn(cc(7), 0.95);
+    tick(&shell, cx, Duration::ZERO);
+    picks_up_again(&shell, &link, cx);
+}
+
+#[gpui::test]
+fn no_jump_after_another_input_was_connected(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    held_at_04(&shell, &link, cx);
+    link.switch_input();
+    picks_up_again(&shell, &link, cx);
+}
+
+/// Solange die app ein Plugin noch nicht kennt, gehen die Werte seines Controllers verloren.
+#[gpui::test]
+fn no_jump_after_the_target_was_unreachable(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    let plugin = Rc::new(crate::shell::project::tests::OnePlugin::default());
+    let target = ControlTarget::Plugin {
+        instance: 5,
+        param: 700,
+    };
+    shell.update(cx, |s, cx| {
+        s.set_plugin_instances(plugin.clone());
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                p.tracks[0].inserts[3] = Slot::Plugin {
+                    name: "Hall".to_owned(),
+                    bypass: false,
+                    external: Some(rustdaw_model::PluginRef {
+                        id: "a.b".to_owned(),
+                        path: "/x.vst3".into(),
+                        instance: 5,
+                        instrument: false,
+                    }),
+                };
+            });
+        });
+    });
+    learn(&shell, &link, cx, target, cc(7), 0.0);
+    turn(&shell, &link, cx, cc(7), 1.0);
+    let none = Rc::new(crate::plugin_instances::NoInstances);
+    shell.update(cx, |s, _| s.set_plugin_instances(none));
+    turn(&shell, &link, cx, cc(7), 0.1);
+    shell.update(cx, |s, _| s.set_plugin_instances(plugin.clone()));
+    turn(&shell, &link, cx, cc(7), 0.2);
+    assert_eq!(*plugin.0.borrow(), [(700, 10.0)], "springt");
+}
