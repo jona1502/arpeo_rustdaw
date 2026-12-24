@@ -9,10 +9,11 @@
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
     StatefulInteractiveElement, Styled, TextOverflow, Window, div, px,
 };
 
+use crate::assets::FONT_FAMILY;
 use crate::assets::{Icon, icon};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_presets::{Preset, PresetEntry, PresetList, clean_name};
@@ -22,7 +23,9 @@ use crate::widgets::field_bg;
 /// Breite der Liste in Pixeln.
 pub const PANEL_W: f32 = 300.0;
 /// Größte Höhe des Teils, der rollt.
-const LIST_H: f32 = 260.0;
+const LIST_H: f32 = 340.0;
+/// Platz für Überschrift, Meldung, Fußzeile und Rand der Liste. In kleinen Fenstern bleibt er frei.
+const AROUND_LIST: f32 = 170.0;
 const ROW_H: f32 = 24.0;
 /// So viele übersprungene Dateien nennt die Liste einzeln.
 const SKIPPED_SHOWN: usize = 3;
@@ -359,13 +362,14 @@ impl<T: PresetEntry> PresetPanel<T> {
             .child(text)
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let muted = Hsla::from(self.theme.text_muted);
         let mut list = div()
             .id("preset-list")
+            .debug_selector(|| "preset-list".into())
             .flex()
             .flex_col()
-            .max_h(px(LIST_H))
+            .max_h(room.min(px(LIST_H)).max(px(3.0 * ROW_H)))
             .overflow_y_scroll()
             .text_size(px(FONT_CHIP))
             .child(self.heading("Ab Werk"));
@@ -494,6 +498,7 @@ impl<T: PresetEntry> Render for PresetPanel<T> {
                 .text_color(Hsla::from(color))
                 .child(text.clone())
         });
+        let room = window.viewport_size().height - px(AROUND_LIST);
         let title = self.content.title.clone().map(|title| {
             one_line(title)
                 .flex_none()
@@ -504,6 +509,8 @@ impl<T: PresetEntry> Render for PresetPanel<T> {
         });
         div()
             .id("preset-panel")
+            // Die Liste liegt neben der Wurzel der Shell, von dort erbt sie die Schrift nicht.
+            .font_family(FONT_FAMILY)
             .key_context("PresetPanel")
             .track_focus(&self.focus)
             .occlude()
@@ -532,7 +539,7 @@ impl<T: PresetEntry> Render for PresetPanel<T> {
                 }),
             )
             .children(title)
-            .child(self.list(cx))
+            .child(self.list(room, cx))
             .children(self.skipped())
             .children(message)
             .child(self.footer(window, cx))
