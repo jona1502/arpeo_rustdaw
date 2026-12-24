@@ -16,7 +16,7 @@ const PROGRESS_POLL: Duration = Duration::from_millis(100);
 
 /// Was die Shell zum Export hält.
 pub(super) struct ExportHost {
-    port: Arc<dyn Exporter>,
+    pub(super) port: Arc<dyn Exporter>,
     /// Ein Befehl will das Fenster öffnen, geöffnet wird beim nächsten Zeichnen.
     pub(super) requested: bool,
     /// Das offene Fenster samt Abo auf seine Meldungen.
@@ -73,7 +73,7 @@ impl Shell {
     }
 
     /// Der Auftrag mit dem Song, wie die Engine ihn gerade hat.
-    fn export_request(&self, settings: ExportSettings, cx: &App) -> ExportRequest {
+    pub(super) fn export_request(&self, settings: ExportSettings, cx: &App) -> ExportRequest {
         let snapshot = self.song_page.read(cx).song_snapshot(
             0,
             self.state.transport.bpm,

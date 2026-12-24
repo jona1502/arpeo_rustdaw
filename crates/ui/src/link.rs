@@ -209,6 +209,29 @@ pub trait EngineLink: 'static {
         None
     }
 
+    /// Was der Lautheitsmesser im Insert Platz gemessen hat (ADR 0076), `None` ohne einen. Auf dem
+    /// Master ist es die Messung des Ausgangs. Wer nichts misst, ignoriert es (Voreinstellung).
+    fn insert_loudness(
+        &self,
+        target: (InsertOwner, usize),
+    ) -> Option<crate::loudness::LoudnessFrame> {
+        let _ = target;
+        None
+    }
+
+    /// Verwirft die Werte des Lautheitsmessers im Insert Platz, auch mit "Werte behalten". Wer
+    /// nichts misst, ignoriert es (Voreinstellung).
+    fn reset_insert_loudness(&mut self, target: (InsertOwner, usize)) {
+        let _ = target;
+    }
+
+    /// Solange `on` gilt, beginnt ein Sprung keine neue Messung der Lautheit: der Klick auf eine
+    /// Markierung im Verlauf soll den Verlauf nicht löschen. Wer nichts misst, ignoriert es
+    /// (Voreinstellung).
+    fn hold_loudness(&mut self, on: bool) {
+        let _ = on;
+    }
+
     /// Übergibt die seit dem letzten Aufruf beendeten Aufnahmen.
     fn take_recordings(&mut self) -> Vec<Recorded> {
         Vec::new()
@@ -347,6 +370,7 @@ mod recording {
         held: bool,
         pitch: Option<PitchFrame>,
         delay: Option<f32>,
+        loudness: Option<crate::loudness::LoudnessFrame>,
     }
 
     /// Ein mitgeteilter Reglerwert: Spur, Platz, Art, Index, Wert.
@@ -485,6 +509,11 @@ mod recording {
             self.0.borrow_mut().delay = ms;
         }
 
+        /// Was `insert_loudness` für jeden Platz liefert.
+        pub(crate) fn set_loudness(&self, frame: crate::loudness::LoudnessFrame) {
+            self.0.borrow_mut().loudness = Some(frame);
+        }
+
         /// Stellt ein Ereignis für den nächsten `poll` bereit.
         pub(crate) fn push_event(&self, event: Event) {
             self.0.borrow_mut().queued.push_back(event);
@@ -564,6 +593,25 @@ mod recording {
 
         fn insert_delay(&self, _: (InsertOwner, usize)) -> Option<f32> {
             self.0.borrow().delay
+        }
+
+        fn insert_loudness(
+            &self,
+            _: (InsertOwner, usize),
+        ) -> Option<crate::loudness::LoudnessFrame> {
+            self.0.borrow().loudness.clone()
+        }
+
+        fn reset_insert_loudness(&mut self, (_, slot): (InsertOwner, usize)) {
+            let mut inner = self.0.borrow_mut();
+            inner.order.push(format!("reset_loudness {slot}"));
+        }
+
+        fn hold_loudness(&mut self, on: bool) {
+            self.0
+                .borrow_mut()
+                .order
+                .push(format!("hold_loudness {on}"));
         }
 
         fn insert_reduction(&self, target: (InsertOwner, usize)) -> f32 {

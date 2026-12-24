@@ -12,6 +12,7 @@
 use crate::design::DROPDOWN_H;
 use crate::fx_params::{Control, FxKind, FxParam};
 use crate::popup::effect_logic::EFFECT_TITLE_H;
+use crate::popup::loudness_view;
 use crate::tune::TuneMap;
 use crate::widgets::knob::{KNOB_H, KNOB_LARGE_H, KNOB_STAR_H, KnobSpec, Unit};
 
@@ -125,6 +126,8 @@ pub enum Display {
     Clip,
     /// Note, Verlauf, Tonart und Klaviatur.
     Tune,
+    /// Spitze, Lautheit und Verlauf des Lautheitsmessers, in beiden Ansichten.
+    Loudness,
 }
 
 /// Beschreibung eines Fensters. Alle Namen stehen so in der Reglertabelle.
@@ -279,6 +282,32 @@ const LOOKS: &[(&str, Look)] = &[
                 ("Clipper", &["Eingang", "Schwelle"]),
                 (OUTPUT, &["Ausgang"]),
             ],
+            ..PLAIN
+        },
+    ),
+    (
+        "Loudness",
+        Look {
+            width: Some(Width::Large),
+            choice: Some("Vorgabe"),
+            hints: &[
+                ("Streaming", "-14 LUFS, -1 dBTP"),
+                ("Streaming laut", "-9 LUFS, -1 dBTP"),
+                ("Rundfunk", "-23 LUFS, -1 dBTP"),
+                ("Eigene", "Ziel und Grenze selbst stellen"),
+            ],
+            display: Display::Loudness,
+            idle: &[
+                ("Streaming", &["Lautheit", "Grenze"]),
+                ("Streaming laut", &["Lautheit", "Grenze"]),
+                ("Rundfunk", &["Lautheit", "Grenze"]),
+            ],
+            groups: &[("Eigene Vorgabe", &["Lautheit", "Grenze"])],
+            // Die Anzeige hat keine Regler, "Werte behalten" steht in ihr.
+            simple: Some(Simple {
+                knobs: &[],
+                noted: &["Lautheit", "Grenze"],
+            }),
             ..PLAIN
         },
     ),
@@ -552,6 +581,8 @@ pub fn shown_spec(name: &str, spec: KnobSpec) -> KnobSpec {
     let unit = match spec.unit {
         Unit::None if CENT_NAMES.contains(&name) => Unit::Cent,
         Unit::None if name == "Vibrato" && spec.min < 0.0 => Unit::Steps,
+        Unit::Db if name == "Lautheit" => Unit::Lufs,
+        Unit::Db if name == "Grenze" => Unit::Dbtp,
         Unit::None if SEMITONE_NAMES.contains(&name) => Unit::Semitones,
         unit => unit,
     };
@@ -687,6 +718,8 @@ pub struct SimplePlan {
     pub head: bool,
     /// Ob dazwischen der Balken der Absenkung steht.
     pub reduction: bool,
+    /// Höhe unter der flachen Zeile: die großen Regler oder eine eigene Anzeige.
+    body: f32,
 }
 
 impl SimplePlan {
@@ -706,11 +739,17 @@ impl SimplePlan {
         });
         let noted = noted.map(|(i, param)| (i, param.name, param.default_value()));
         let noted = noted.collect();
-        (!knobs.is_empty()).then_some(Self {
+        let own = look.display == Display::Loudness && !params.is_empty();
+        (own || !knobs.is_empty()).then_some(Self {
             knobs,
             noted,
             head: head.is_some() || look.display == Display::Tune,
             reduction,
+            body: if own {
+                loudness_view::SIMPLE_H
+            } else {
+                KNOB_STAR_H + 2.0 * STAR_PAD
+            },
         })
     }
 
@@ -728,7 +767,7 @@ impl SimplePlan {
         let width = STARS * STAR_W + 2.0 * PAD + 2.0;
         let part = |on: bool, height: f32| if on { height + GAP } else { 0.0 };
         let top = part(self.head, SIMPLE_ROW_H) + part(self.reduction, REDUCTION_H);
-        let content = top + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
+        let content = top + self.body + GAP;
         let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
         (width, height)
     }
@@ -778,8 +817,12 @@ impl Plan {
             });
         // Die Ansicht von Tune bedient Tonart und Noten selbst.
         let own = (look.display == Display::Tune).then(|| TuneMap::new(params.to_vec()));
+        // Den Schalter des Lautheitsmessers trägt seine Anzeige.
+        let meter = look.display == Display::Loudness;
         let groups = groups(look, params, |i| {
-            Some(i) == choice || own.as_ref().is_some_and(|map| map.claims(i))
+            Some(i) == choice
+                || meter && i == crate::loudness::KEEP
+                || own.as_ref().is_some_and(|map| map.claims(i))
         });
         let entries = choice.and_then(|i| params.get(i)).map_or(&[][..], labels);
         let idle: Vec<(usize, Vec<usize>)> = look
@@ -854,6 +897,7 @@ impl Plan {
             Display::Auto => 0.0,
             Display::Compressor | Display::Saturation | Display::Clip => CURVE_H,
             Display::Tune => TUNE_LIVE_H + GAP + TUNE_KEY_H,
+            Display::Loudness => loudness_view::FULL_H,
         }
     }
 
@@ -1095,7 +1139,9 @@ mod tests {
                     .flat_map(|c| c.lines.iter().flatten())
                     .filter(|item| item.index == i)
                     .count();
-                let elsewhere = plan.choice == Some(i) || own.as_ref().is_some_and(|m| m.claims(i));
+                let keep = plan.display == Display::Loudness && i == crate::loudness::KEEP;
+                let elsewhere =
+                    plan.choice == Some(i) || keep || own.as_ref().is_some_and(|m| m.claims(i));
                 assert_eq!(shown + usize::from(elsewhere), 1, "{name} {i}");
             }
         }
@@ -1157,7 +1203,9 @@ mod tests {
     #[test]
     fn effects_with_more_than_six_knobs_have_a_simple_view() {
         for (name, kind, plan) in plans() {
-            assert_eq!(plan.simple.is_some(), kind.param_count() > 6, "{name}");
+            // Der Lautheitsmesser hat wenige Regler, aber viele Werte.
+            let wanted = kind.param_count() > 6 || plan.display == Display::Loudness;
+            assert_eq!(plan.simple.is_some(), wanted, "{name}");
             if let Some(simple) = &plan.simple {
                 assert!(simple.size().1 < 400.0, "{name}");
                 // Sonst verdrängt der Umschalter den Namen aus der Titelleiste.

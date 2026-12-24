@@ -25,14 +25,16 @@ use crate::fx_look::{
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
 use crate::layer;
+use crate::loudness::is_loudness;
 use crate::midi_learn::ControlTarget;
-use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
+use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, InsertOwner, Key};
 use crate::popup::eq_plot::{EqPlot, EqPlotEvent};
 use crate::popup::fx_layout::{
     IDLE_OPACITY, control_card, display, field, main_choice, row, simple_view, small, surface,
     switch,
 };
 use crate::popup::gr_meter::GrMeter;
+use crate::popup::loudness_view::{LoudnessEvent, LoudnessView};
 use crate::popup::tune_view::{LiveSwitch, NoteLine, TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
@@ -84,6 +86,8 @@ pub struct KnobSet {
     pub(crate) meter: Option<Entity<GrMeter>>,
     /// Beim Tune Fenster Live Anzeige, Tonart und Klaviatur (ADR 0070).
     pub(crate) tune: Option<Entity<TuneView>>,
+    /// Beim Lautheitsmesser seine Anzeige (ADR 0076).
+    pub(crate) loudness: Option<Entity<LoudnessView>>,
     /// Die Noten am Rand der einfachen Ansicht.
     pub(crate) note: Option<Entity<NoteLine>>,
     /// Der Schalter "Live" neben der Hauptwahl mit seinem Engine Index.
@@ -142,6 +146,27 @@ impl KnobSet {
                         let target = ControlTarget::Effect { key, kind, index };
                         shell.open_midi_menu(target, *at, cx);
                     }
+                },
+            ));
+            view
+        });
+        let loudness = is_loudness(kind).then(|| {
+            let master = key.0 == InsertOwner::Master;
+            let view = cx.new(|_| LoudnessView::new(values, master, *theme));
+            subscriptions.push(cx.subscribe(
+                &view,
+                move |shell: &mut Shell, _, event: &LoudnessEvent, cx| match *event {
+                    LoudnessEvent::Param { index, value } => {
+                        shell.set_effect_param(key, kind, index, value, cx);
+                    }
+                    LoudnessEvent::Menu { index, at } => {
+                        let target = ControlTarget::Effect { key, kind, index };
+                        shell.open_midi_menu(target, at, cx);
+                    }
+                    LoudnessEvent::Reset => shell.reset_loudness_of(key),
+                    LoudnessEvent::Measure => shell.measure_song(cx),
+                    LoudnessEvent::Abort => shell.abort_measuring(),
+                    LoudnessEvent::Jump(tick) => shell.jump_keeping_loudness(tick, cx),
                 },
             ));
             view
@@ -216,6 +241,7 @@ impl KnobSet {
             plot,
             meter,
             tune,
+            loudness,
             note,
             live,
             _subscriptions: subscriptions,
@@ -246,6 +272,10 @@ impl KnobSet {
         if let Some(tune) = &self.tune {
             let simple = simple.is_some();
             tune.update(cx, |t, cx| t.set_simple(simple, cx));
+        }
+        if let Some(loudness) = &self.loudness {
+            let simple = simple.is_some();
+            loudness.update(cx, |l, cx| l.set_simple(simple, cx));
         }
     }
 
@@ -294,6 +324,9 @@ impl KnobSet {
         if let Some(tune) = &self.tune {
             tune.update(cx, |t, cx| t.set_theme(*theme, cx));
         }
+        if let Some(loudness) = &self.loudness {
+            loudness.update(cx, |l, cx| l.set_theme(*theme, cx));
+        }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_theme(*theme, cx));
         }
@@ -311,6 +344,9 @@ impl KnobSet {
         }
         if let Some(tune) = &self.tune {
             tune.update(cx, |t, cx| t.set_value(index, value, cx));
+        }
+        if let Some(loudness) = &self.loudness {
+            loudness.update(cx, |l, cx| l.set_value(index, value, cx));
         }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_value(index, value, cx));
@@ -447,8 +483,12 @@ pub fn fx_body(
     if let Some(simple) = set.simple() {
         let main = plan.choice.and_then(|index| {
             let (name, labels, options, active) = choice(index)?;
+            // Der Lautheitsmesser hat in der Zeile nichts daneben und lange Namen.
+            let width = match set.loudness {
+                Some(_) => SIMPLE_W,
+                None => SIMPLE_CHOICE_W * labels.len() as f32,
+            };
             let set = pick(index, options);
-            let width = SIMPLE_CHOICE_W * labels.len() as f32;
             let main = segmented_sized(name, labels, active, width, theme, set);
             Some(midi(index, tight(), main.into_any_element()))
         });
@@ -462,6 +502,15 @@ pub fn fx_body(
             .meter
             .clone()
             .map(|meter| display(SIMPLE_W, REDUCTION_H, meter.into_any_element(), theme));
+        if let Some(loudness) = set.loudness.clone() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(GAP))
+                .children(head)
+                .child(loudness)
+                .into_any_element();
+        }
         let knobs = simple.knobs.iter();
         let knobs =
             knobs.filter_map(|&(index, _)| Some(midi(index, tight(), fade(index, knob(index)?))));
@@ -490,6 +539,7 @@ pub fn fx_body(
     let width = span_w(plan.width.columns());
     let display = match plan.display {
         Display::Tune => set.tune.as_ref().map(|t| t.clone().into_any_element()),
+        Display::Loudness => set.loudness.as_ref().map(|l| l.clone().into_any_element()),
         Display::Compressor => {
             let head = compressor_head(&current, set.meter.as_ref(), theme);
             Some(display(width, CURVE_H, head, theme))
