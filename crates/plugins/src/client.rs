@@ -380,7 +380,8 @@ impl PluginControl {
         }
         self.slow(|this| {
             this.send(&Request::LoadState(data.len()))?;
-            this.writer.write_all(data).map_err(|_| HostError::Exited)?;
+            let written = this.writer.write_all(data);
+            written.map_err(|e| this.write_failed(&e))?;
             let reply = this.read_reply()?;
             this.done(reply)
         })
@@ -513,18 +514,29 @@ impl PluginControl {
     }
 
     fn set_timeout(&mut self, timeout: Duration) -> Result<(), HostError> {
-        self.reader
-            .get_ref()
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+        let timeout = Some(timeout.max(Duration::from_millis(1)));
+        let socket = self.reader.get_ref();
+        socket
+            .set_read_timeout(timeout)
+            .and_then(|()| socket.set_write_timeout(timeout))
             .map_err(|e| HostError::Spawn(e.to_string()))
     }
 
     fn send(&mut self, request: &Request) -> Result<(), HostError> {
         let mut line = request.encode();
         line.push('\n');
-        self.writer
-            .write_all(line.as_bytes())
-            .map_err(|_| HostError::Exited)
+        let written = self.writer.write_all(line.as_bytes());
+        written.map_err(|e| self.write_failed(&e))
+    }
+
+    /// Nimmt der Host nichts mehr an, hängt er: beenden wie bei einer fehlenden Antwort.
+    fn write_failed(&self, e: &std::io::Error) -> HostError {
+        match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                self.fail(HostError::Timeout)
+            }
+            _ => HostError::Exited,
+        }
     }
 
     fn request(&mut self, request: &Request) -> Result<Reply, HostError> {
