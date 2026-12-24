@@ -40,6 +40,9 @@ pub const PARAMS: [Param; 8] = [
 ];
 
 const GLIDE_SECS: f32 = 0.02;
+/// Dauer einer Fahrt der Filter in Sekunden und Abstand ihrer Schritte in Samples.
+const SWEEP_SECS: f32 = 0.1;
+const SWEEP_EVERY: u32 = 8;
 /// Zeitkonstante, mit der die Lesestelle einer neuen Zeit folgt, und ihr groesstes Tempo in
 /// Samples je Sample (0,5 ist eine Quinte nach oben oder eine Oktave nach unten).
 const SLEW_SECS: f32 = 0.12;
@@ -51,6 +54,56 @@ const FLUTTER: (f32, f32) = (6.1, 0.000_08);
 const SPARE_MS: f32 = 4.0;
 const BUTTER2_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const INPUT_LIMIT: f32 = 1_000.0;
+
+/// Grenzfrequenz, die in Oktaven gleitet.
+///
+/// [`Biquad`] blendet bei neuen Werten in 5 ms die Koeffizienten ueber. Bei grossen Spruengen
+/// eines Hochpasses liegen dazwischen Filter mit starker Ueberhoehung. Hier wandert stattdessen
+/// die Frequenz, jeder Zwischenstand ist ein normales Filter.
+pub(super) struct Sweep {
+    pitch: Ramp,
+    until_update: u32,
+}
+
+impl Sweep {
+    pub(super) fn new(hz: f32, sr: f32) -> Self {
+        Self {
+            pitch: Ramp::new(hz.log2(), ramp_len(SWEEP_SECS, sr)),
+            until_update: 0,
+        }
+    }
+
+    pub(super) fn set(&mut self, hz: f32) {
+        self.pitch.set_target(hz.log2());
+    }
+
+    /// Springt auf das Ziel und liefert es.
+    pub(super) fn snap(&mut self) -> f32 {
+        self.pitch.snap();
+        self.until_update = 0;
+        self.pitch.get().exp2()
+    }
+
+    /// Ein Sample weiter. Liefert alle [`SWEEP_EVERY`] Samples eine neue Frequenz, solange sie sich
+    /// bewegt, zuletzt genau das Ziel.
+    pub(super) fn tick(&mut self) -> Option<f32> {
+        if self.pitch.is_settled() && self.until_update == 0 {
+            return None;
+        }
+        self.pitch.tick();
+        if self.until_update == 0 {
+            self.until_update = SWEEP_EVERY;
+        }
+        self.until_update -= 1;
+        (self.until_update == 0).then(|| self.pitch.get().exp2())
+    }
+}
+
+/// Stellt Filter ohne eigene Ueberblendung auf `hz`.
+pub(super) fn tune_now(filter: &mut Biquad, hz: f32, q: f32) {
+    filter.set_params(hz, q, 0.0);
+    filter.snap();
+}
 
 /// Kennlinie des Bandes: Steigung 1, linear bis `knee / drive`, Grenze bei `1 / drive`.
 fn tape(x: f32, drive: f32, knee: f32) -> f32 {
@@ -108,6 +161,8 @@ pub struct TapeEcho {
     cross: Ramp,
     dry: Ramp,
     wet: Ramp,
+    high: Sweep,
+    low: Sweep,
     high_pass: [Biquad; 2],
     low_pass: [Biquad; 2],
 }
@@ -142,6 +197,8 @@ impl TapeEcho {
             cross: Ramp::new(0.0, 1),
             dry: Ramp::new(1.0, 1),
             wet: Ramp::new(0.0, 1),
+            high: Sweep::new(values[2], sr),
+            low: Sweep::new(values[3], sr),
             high_pass: filter(FilterKind::HighPass, values[2]),
             low_pass: filter(FilterKind::LowPass, values[3]),
         };
@@ -159,12 +216,8 @@ impl TapeEcho {
         self.cross.set_target(ping_pong);
         self.dry.set_target((2.0 - 2.0 * mix).min(1.0));
         self.wet.set_target((2.0 * mix).min(1.0));
-        for f in &mut self.high_pass {
-            f.set_params(high, BUTTER2_Q, 0.0);
-        }
-        for f in &mut self.low_pass {
-            f.set_params(low, BUTTER2_Q, 0.0);
-        }
+        self.high.set(high);
+        self.low.set(low);
         if !self.primed {
             self.snap();
         }
@@ -185,8 +238,16 @@ impl TapeEcho {
     fn snap(&mut self) {
         self.delay = self.target;
         self.ramps().into_iter().for_each(Ramp::snap);
-        self.high_pass.iter_mut().for_each(Biquad::snap);
-        self.low_pass.iter_mut().for_each(Biquad::snap);
+        let (high, low) = (self.high.snap(), self.low.snap());
+        self.tune(Some(high), Some(low));
+    }
+
+    fn tune(&mut self, high: Option<f32>, low: Option<f32>) {
+        for (filters, hz) in [(&mut self.high_pass, high), (&mut self.low_pass, low)] {
+            if let Some(hz) = hz {
+                filters.iter_mut().for_each(|f| tune_now(f, hz, BUTTER2_Q));
+            }
+        }
     }
 
     /// Lesestelle des naechsten Samples mit Gleichlauf.
@@ -234,6 +295,8 @@ impl Effect for TapeEcho {
         for r in self.ramps() {
             *r = Ramp::new(r.target(), ramp_len(GLIDE_SECS, sr));
         }
+        self.high = Sweep::new(self.values[2], sr);
+        self.low = Sweep::new(self.values[3], sr);
         for f in self.high_pass.iter_mut().chain(&mut self.low_pass) {
             f.set_sample_rate(sr);
         }
@@ -248,6 +311,8 @@ impl Effect for TapeEcho {
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT));
             let delay = self.next_delay();
+            let (high, low) = (self.high.tick(), self.low.tick());
+            self.tune(high, low);
             let mut echo = [0.0; 2];
             for ((e, line), (hp, lp)) in echo
                 .iter_mut()
