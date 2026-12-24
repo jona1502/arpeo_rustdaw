@@ -325,6 +325,45 @@ fn a_deleted_track_comes_back_with_its_knobs(cx: &mut TestAppContext) {
     assert_eq!(t.first(t.key(0), COMP), -40.0);
 }
 
+/// Zieht den Effekt im Platz `slot` der Spur auf `target`.
+fn drop_on(t: &mut Setup, slot: usize, target: FxTarget, ctrl: bool) {
+    let owner = FxOwner::Track(t.track);
+    let drag = FxDrag {
+        source: FxSource::Slot { owner, slot },
+        label: String::new(),
+    };
+    t.mixer(MixerEvent::FxDrop { target, drag, ctrl });
+}
+
+/// Eine zweite Spur neben der ersten.
+fn other_track(t: &mut Setup) -> TrackId {
+    let track = t.track;
+    let other = t.shell.read_with(t.cx, |s, cx| {
+        let tracks = &s.song_page.read(cx).project().tracks;
+        tracks.iter().map(|x| x.id).find(|id| *id != track)
+    });
+    other.expect("zweite Spur")
+}
+
+#[gpui::test]
+fn a_bypassed_effect_stays_bypassed_on_another_track(cx: &mut TestAppContext) {
+    for ctrl in [false, true] {
+        let mut t = setup(cx, false, &["Comp", "Limiter"]);
+        t.menu(0, ChipAction::ToggleBypass);
+        let other = other_track(&mut t);
+        for (slot, target, key) in [
+            (0, FxTarget::Track(other), (InsertOwner::Track(other), 0)),
+            (1, FxTarget::Master, (InsertOwner::Master, 0)),
+        ] {
+            drop_on(&mut t, slot, target, ctrl);
+            let there = t.shell.read_with(t.cx, |s, cx| {
+                effect_logic::info(s.song_page.read(cx).project(), key).map(|i| i.bypass)
+            });
+            assert_eq!(there, Some(slot == 0), "{key:?}, Strg {ctrl}");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_copy_on_another_track_starts_with_the_same_knobs(cx: &mut TestAppContext) {
     for ctrl in [false, true] {
