@@ -37,6 +37,10 @@ const HOLD_SECS: f32 = 0.4;
 const RETURN_SECS: f32 = 0.5;
 /// Stellen, die so weit unter dem lauten Teil liegen, sind Ausklang oder Raum.
 const RELATIVE_DB: f32 = 15.0;
+/// So schnell darf der laute Teil steigen, in dB je Sekunde. Ein kurzer Knall hebt ihn kaum.
+const LOUDER_DB: f32 = 60.0;
+/// So weit ueber dem Punkt, an dem der Regler Runter ausgereizt ist, zaehlt ein Pegel noch.
+const EXCESS_DB: f32 = 3.0;
 /// So schnell vergisst die Messung den lauten Teil, in dB je Sekunde.
 const FORGET_DB: f32 = 6.0;
 
@@ -112,9 +116,16 @@ impl Rider {
         let rate = self.steps.rate(self.sr);
         let speed = self.knobs.get(SPEED).max(0.1);
         let power = std::mem::take(&mut self.sum) / std::mem::take(&mut self.count).max(1) as f32;
+        // Lauter aendert die Fahrt nicht mehr, wuerde sie nach einem Knall aber lange festhalten.
+        let most = self.knobs.get(TARGET) + self.knobs.get(DOWN) + EXCESS_DB;
+        let power = power.min(db_gain(2.0 * most));
         self.short = flush_denormal(self.short + coef(SHORT_SECS, rate) * (power - self.short));
         let short_db = power_db(self.short);
-        self.loud_db = short_db.max(self.loud_db - FORGET_DB / rate);
+        let louder = match self.long {
+            Some(_) => short_db.min(self.loud_db + LOUDER_DB / rate),
+            None => short_db,
+        };
+        self.loud_db = louder.max(self.loud_db - FORGET_DB / rate);
 
         let voice = short_db > self.knobs.get(SILENCE) && short_db > self.loud_db - RELATIVE_DB;
         if voice {

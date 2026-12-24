@@ -22,8 +22,9 @@ const PROTECT: usize = 3;
 const OUTPUT: usize = 4;
 const MIX: usize = 5;
 
-/// Halten und Abfall des Spitzenwerts in Sekunden.
-const HOLD_SECS: f32 = 0.01;
+/// Halten und Abfall des Spitzenwerts in Sekunden. Das Halten ueberbrueckt die halbe Periode von
+/// 25 Hz, sonst wellt der Spitzenwert im Takt tiefer Toene.
+const HOLD_SECS: f32 = 0.021;
 const FALL_SECS: f32 = 0.01;
 /// Anstieg der einen und Abfall der anderen traegen Kopie bei Tempo 1.
 const SLOW_ATTACK_SECS: f32 = 0.02;

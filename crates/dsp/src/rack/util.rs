@@ -162,8 +162,8 @@ impl<const N: usize> Knobs<N> {
     }
 }
 
-/// Spitzenwert, der kurz gehalten wird und dann abfaellt. Ein stehender Ton ab etwa 50 Hz
-/// ergibt so einen fast ruhigen Wert.
+/// Spitzenwert, der kurz gehalten wird und dann abfaellt. Ein stehender Ton, dessen
+/// halbe Periode in das Halten passt, ergibt so einen fast ruhigen Wert.
 #[derive(Clone, Copy)]
 pub(super) struct Peak {
     value: f32,
@@ -183,8 +183,9 @@ impl Peak {
     }
 
     pub(super) fn feed(&mut self, level: f32) -> f32 {
-        if level >= self.value {
-            self.value = level;
+        // Das Raster der Samples trifft die Spitzen eines Tons nie genau gleich hoch.
+        if level >= self.value * 0.99 {
+            self.value = level.max(self.value);
             self.left = self.hold;
         } else if self.left > 0 {
             self.left -= 1;
