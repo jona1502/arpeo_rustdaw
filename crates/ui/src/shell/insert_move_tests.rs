@@ -325,6 +325,45 @@ fn a_deleted_track_comes_back_with_its_knobs(cx: &mut TestAppContext) {
     assert_eq!(t.first(t.key(0), COMP), -40.0);
 }
 
+/// Zieht den Effekt im Platz `slot` der Spur auf `target`.
+fn drop_on(t: &mut Setup, slot: usize, target: FxTarget, ctrl: bool) {
+    let owner = FxOwner::Track(t.track);
+    let drag = FxDrag {
+        source: FxSource::Slot { owner, slot },
+        label: String::new(),
+    };
+    t.mixer(MixerEvent::FxDrop { target, drag, ctrl });
+}
+
+/// Eine zweite Spur neben der ersten.
+fn other_track(t: &mut Setup) -> TrackId {
+    let track = t.track;
+    let other = t.shell.read_with(t.cx, |s, cx| {
+        let tracks = &s.song_page.read(cx).project().tracks;
+        tracks.iter().map(|x| x.id).find(|id| *id != track)
+    });
+    other.expect("zweite Spur")
+}
+
+#[gpui::test]
+fn a_bypassed_effect_stays_bypassed_on_another_track(cx: &mut TestAppContext) {
+    for ctrl in [false, true] {
+        let mut t = setup(cx, false, &["Comp", "Limiter"]);
+        t.menu(0, ChipAction::ToggleBypass);
+        let other = other_track(&mut t);
+        for (slot, target, key) in [
+            (0, FxTarget::Track(other), (InsertOwner::Track(other), 0)),
+            (1, FxTarget::Master, (InsertOwner::Master, 0)),
+        ] {
+            drop_on(&mut t, slot, target, ctrl);
+            let there = t.shell.read_with(t.cx, |s, cx| {
+                effect_logic::info(s.song_page.read(cx).project(), key).map(|i| i.bypass)
+            });
+            assert_eq!(there, Some(slot == 0), "{key:?}, Strg {ctrl}");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_copy_on_another_track_starts_with_the_same_knobs(cx: &mut TestAppContext) {
     for ctrl in [false, true] {
@@ -350,11 +389,8 @@ fn a_copy_on_another_track_starts_with_the_same_knobs(cx: &mut TestAppContext) {
             t.mixer(MixerEvent::FxDrop { target, drag, ctrl });
             assert_eq!(t.first(key, COMP), -40.0);
             t.undo();
-            if ctrl {
-                // Verschieben sind zwei Schritte: Einsetzen und Entfernen.
-                assert_eq!(t.first(t.key(1), COMP), -40.0);
-                t.undo();
-            }
+            // Auch das Verschieben ist ein Schritt.
+            assert_eq!(t.first(t.key(1), COMP), -40.0);
             t.redo();
             assert_eq!(t.first(key, COMP), -40.0);
             t.undo();
@@ -379,4 +415,107 @@ fn the_knobs_go_out_again_once_the_song_has_arrived(cx: &mut TestAppContext) {
         s.project_tick(Instant::now() + Duration::from_secs(1), cx);
     });
     assert_eq!(count(&t), 2);
+}
+
+#[gpui::test]
+fn a_duplicated_track_has_the_knobs_of_the_original(cx: &mut TestAppContext) {
+    for bus in [false, true] {
+        let mut t = setup(cx, bus, &["Comp", "Limiter", "Comp"]);
+        let track = t.track;
+        t.turn(t.key(0), COMP, -40.0);
+        t.turn(t.key(1), LIMITER, -6.0);
+        t.mixer(MixerEvent::Duplicate { track });
+        let copy = t.shell.read_with(t.cx, |s, cx| {
+            let tracks = &s.song_page.read(cx).project().tracks;
+            let at = tracks.iter().position(|x| x.id == track).unwrap();
+            InsertOwner::Track(tracks[at + 1].id)
+        });
+        let knobs = |t: &mut Setup| {
+            [
+                t.first((copy, 0), COMP),
+                t.first((copy, 1), LIMITER),
+                t.first((copy, 2), COMP),
+            ]
+        };
+        assert_eq!(knobs(&mut t), [-40.0, -6.0, defaults(COMP)[0]]);
+        // Das Original geht danach eigene Wege.
+        t.turn(t.key(0), COMP, -10.0);
+        t.turn((copy, 1), LIMITER, -3.0);
+        t.undo();
+        assert_eq!(t.first(t.key(0), COMP), -10.0);
+        t.redo();
+        assert_eq!(knobs(&mut t), [-40.0, -3.0, defaults(COMP)[0]]);
+    }
+}
+
+#[gpui::test]
+fn the_automation_moves_with_its_effect_to_another_track(cx: &mut TestAppContext) {
+    for ctrl in [false, true] {
+        for master in [false, true] {
+            let mut t = setup(cx, false, &["Comp", "Limiter"]);
+            let (track, other) = (t.track, other_track(&mut t));
+            let own = |track, slot, param| AutoTarget::Insert {
+                track,
+                slot,
+                param: ParamId(param),
+            };
+            let there = |param| {
+                let param = ParamId(param);
+                match master {
+                    true => AutoTarget::MasterInsert { slot: 0, param },
+                    false => own(other, 0, param.0),
+                }
+            };
+            // Der Zielplatz hat noch eine Lane eines früheren Effekts, eine mit demselben Ziel.
+            t.act(|s, cx| {
+                s.song_page.update(cx, |page, cx| {
+                    page.edit_project(cx, |p| {
+                        let mut lane = |target| AutoLane::new(p.next_lane_id(), target);
+                        let source = vec![
+                            lane(own(track, 0, 3)),
+                            lane(own(track, 1, 0)),
+                            lane(own(track, 0, 5)),
+                        ];
+                        let target = vec![lane(there(3)), lane(there(8))];
+                        p.track_mut(track).unwrap().lanes = source;
+                        if master {
+                            p.master_lanes = target;
+                        } else {
+                            p.track_mut(other).unwrap().lanes = target;
+                        }
+                    });
+                });
+            });
+            let lanes = |t: &mut Setup| {
+                t.shell.read_with(t.cx, |s, cx| {
+                    let p = s.song_page.read(cx).project();
+                    let target = match master {
+                        true => &p.master_lanes,
+                        false => &p.track(other).unwrap().lanes,
+                    };
+                    let list = |l: &[AutoLane]| l.iter().map(|l| (l.id, l.target)).collect();
+                    let both: [Vec<_>; 2] = [list(&p.track(track).unwrap().lanes), list(target)];
+                    both
+                })
+            };
+            let before = lanes(&mut t);
+            let target = match master {
+                true => FxTarget::Master,
+                false => FxTarget::Track(other),
+            };
+            drop_on(&mut t, 0, target, ctrl);
+            let after = lanes(&mut t);
+            if ctrl {
+                let (a, b, c) = (before[0][0].0, before[0][1], before[0][2].0);
+                assert_eq!(after[0], [b]);
+                assert_eq!(after[1], [before[1][1], (a, there(3)), (c, there(5))]);
+            } else {
+                assert_eq!(after, before, "eine Kopie lässt die Automation stehen");
+            }
+            t.undo();
+            assert_eq!(lanes(&mut t), before);
+            t.redo();
+            assert_eq!(lanes(&mut t), after);
+        }
+    }
 }

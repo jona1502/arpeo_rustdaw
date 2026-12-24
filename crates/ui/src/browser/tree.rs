@@ -1,12 +1,12 @@
 //! Ordnerbaum des Browsers ohne gpui: Orte, Auf und Zuklappen, Sortierung und Eintragsgrenze.
 //!
-//! Ordner werden erst beim Aufklappen gelesen, auf dem UI Thread. Gezeigt werden nur Ordner und
-//! Audio Dateien, versteckte Einträge (Punkt am Namensanfang) bleiben weg.
+//! Ordner werden erst beim Aufklappen gelesen, auf dem UI Thread. Gezeigt werden nur Ordner,
+//! Audio und MIDI Dateien, versteckte Einträge (Punkt am Namensanfang) bleiben weg.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::dnd::is_audio_path;
+use crate::dnd::is_song_file;
 
 /// Höchstzahl der Einträge, die ein aufgeklappter Ordner zeigt.
 pub const MAX_ENTRIES: usize = 500;
@@ -16,18 +16,18 @@ pub const MAX_ENTRIES: usize = 500;
 pub enum EntryKind {
     /// Ein Ordner.
     Dir,
-    /// Eine Audio Datei.
-    Audio,
+    /// Eine Audio oder MIDI Datei.
+    File,
 }
 
-/// Ein Ordner oder eine Audio Datei in einem Ordner.
+/// Ein Ordner oder eine Datei in einem Ordner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// Voller Pfad.
     pub path: PathBuf,
     /// Anzeigename, nur der Dateiname.
     pub name: String,
-    /// Ordner oder Audio Datei.
+    /// Ordner oder Datei.
     pub kind: EntryKind,
 }
 
@@ -52,7 +52,7 @@ pub enum RowKind {
     Place,
     /// Ordner.
     Dir,
-    /// Audio Datei.
+    /// Audio oder MIDI Datei.
     File,
     /// Hinweis „nicht lesbar“.
     Unreadable,
@@ -80,7 +80,7 @@ pub fn sort_entries(entries: &mut [Entry]) {
     entries.sort_by_cached_key(|e| (e.kind != EntryKind::Dir, e.name.to_lowercase()));
 }
 
-/// Liest einen Ordner: Audio Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
+/// Liest einen Ordner: Audio und MIDI Dateien und Ordner, ohne versteckte, sortiert, auf [`MAX_ENTRIES`] begrenzt.
 ///
 /// Es liest alle Einträge, sortiert sie und kürzt erst dann. So bleiben Ordner auch in sehr
 /// großen Ordnern oben sichtbar (siehe ADR 0015).
@@ -96,7 +96,7 @@ pub fn read_listing(dir: &Path) -> Listing {
         }
         let path = item.path();
         // Der Dateityp kommt meist ohne Zugriff aus dem Verzeichniseintrag. Nur eine Verknüpfung
-        // wird verfolgt, ein kaputter Link zählt als Datei und fällt am Audio Test durch.
+        // wird verfolgt, ein kaputter Link zählt als Datei und fällt am Test der Endung durch.
         let is_dir = match item.file_type() {
             Ok(t) if t.is_dir() => true,
             Ok(t) if t.is_symlink() => path.is_dir(),
@@ -104,8 +104,8 @@ pub fn read_listing(dir: &Path) -> Listing {
         };
         let kind = if is_dir {
             EntryKind::Dir
-        } else if is_audio_path(&path) {
-            EntryKind::Audio
+        } else if is_song_file(&path) {
+            EntryKind::File
         } else {
             continue;
         };
@@ -291,7 +291,7 @@ impl TreeState {
                         EntryKind::Dir => {
                             self.push_row(rows, &e.path, e.name.clone(), child_depth, RowKind::Dir)
                         }
-                        EntryKind::Audio => rows.push(Row {
+                        EntryKind::File => rows.push(Row {
                             path: e.path.clone(),
                             name: e.name.clone(),
                             depth: child_depth,
@@ -389,9 +389,9 @@ mod tests {
     #[test]
     fn sort_puts_folders_first_and_ignores_case() {
         let mut v = vec![
-            entry("b.wav", EntryKind::Audio),
+            entry("b.wav", EntryKind::File),
             entry("Zeta", EntryKind::Dir),
-            entry("A.wav", EntryKind::Audio),
+            entry("A.wav", EntryKind::File),
             entry("alpha", EntryKind::Dir),
         ];
         sort_entries(&mut v);
@@ -400,15 +400,16 @@ mod tests {
     }
 
     #[test]
-    fn listing_keeps_only_folders_and_audio_and_skips_hidden() {
+    fn listing_keeps_only_folders_audio_and_midi_and_skips_hidden() {
         let t = TempDir::new("filter");
         t.file("kick.wav");
+        t.file("riff.mid");
         t.file("notes.txt");
         t.file(".hidden.wav");
         t.dir(".git");
         t.dir("Drums");
         let l = read_listing(t.path());
-        assert_eq!(names(&l), ["Drums", "kick.wav"]);
+        assert_eq!(names(&l), ["Drums", "kick.wav", "riff.mid"]);
     }
 
     #[test]

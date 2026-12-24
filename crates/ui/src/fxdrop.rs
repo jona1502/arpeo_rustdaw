@@ -13,6 +13,7 @@ use rustdaw_model::{Project, Slot, TrackId};
 use crate::design::{CHIP_RADIUS, FONT_CHIP};
 use crate::mixer::InsertChoice;
 use crate::mixer::view::MixerEvent;
+use crate::popup::effect_logic::InsertOwner;
 #[cfg(test)]
 use crate::song::inserts::EFFECTS;
 use crate::song::plugin_choice::{choice, fits};
@@ -25,6 +26,15 @@ pub enum FxOwner {
     Track(TrackId),
     /// Der Master.
     Master,
+}
+
+impl From<FxOwner> for InsertOwner {
+    fn from(owner: FxOwner) -> Self {
+        match owner {
+            FxOwner::Track(track) => Self::Track(track),
+            FxOwner::Master => Self::Master,
+        }
+    }
 }
 
 /// Woher der gezogene Effekt kommt.
@@ -81,16 +91,16 @@ pub fn slot_of(project: &Project, owner: FxOwner, slot: usize) -> Option<&Slot> 
 fn dropped(project: &Project, source: FxSource) -> Option<(InsertChoice, Slot)> {
     if let FxSource::Slot { owner, slot } = source {
         let from = slot_of(project, owner, slot)?;
-        if from.external().is_some() {
-            return Some((InsertChoice::Copy(owner, slot), from.clone()));
-        }
+        // Als Ganzes, samt Bypass. Einen unbekannten Namen kann niemand spielen.
+        let known = from.external().is_some() || effect_index(project, source).is_some();
+        return known.then(|| (InsertChoice::Copy(owner, slot), from.clone()));
     }
     let index = effect_index(project, source)?;
     Some((InsertChoice::Effect(index), choice(index)?.slot()))
 }
 
 /// Der Effekt hinter `source` als Index in [`crate::song::plugin_choice`], `None` bei leerem Platz
-/// und bei einem Platz mit Plugin (der wird als Ganzes kopiert).
+/// und bei einem Platz mit Plugin.
 pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
     match source {
         FxSource::Kind(i) => choice(i).map(|_| i),
@@ -114,7 +124,7 @@ pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
 /// zu tun ist.
 ///
 /// Ein Effekt aus dem Browser und ein Platz einer anderen Spur werden kopiert, mit `ctrl`
-/// wandert der Platz stattdessen (Einsetzen, dann Entfernen). Ein belegter Zielplatz oder ein
+/// wandert der Platz stattdessen in einem Schritt, samt Automation. Ein belegter Zielplatz oder ein
 /// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur auf einen Platz
 /// ordnet der Drop um, auf den Kopf der Spur selbst tut er nichts. Ein Instrument geht nur auf
 /// eine MIDI Spur.
@@ -179,28 +189,27 @@ pub fn plan_drop(
             None => return Vec::new(),
         },
     };
-    let mut plan = vec![match owner {
+    if let (
+        true,
+        FxSource::Slot {
+            owner: old,
+            slot: at,
+        },
+    ) = (ctrl, drag.source)
+    {
+        return vec![MixerEvent::MoveEffect {
+            from: (old, at),
+            to: (owner.map_or(FxOwner::Master, FxOwner::Track), slot),
+        }];
+    }
+    vec![match owner {
         Some(track) => MixerEvent::Insert {
             track,
             slot,
             choice,
         },
         None => MixerEvent::MasterInsert { slot, choice },
-    }];
-    if let (true, FxSource::Slot { owner, slot }) = (ctrl, drag.source) {
-        plan.push(match owner {
-            FxOwner::Track(track) => MixerEvent::Insert {
-                track,
-                slot,
-                choice: InsertChoice::Remove,
-            },
-            FxOwner::Master => MixerEvent::MasterInsert {
-                slot,
-                choice: InsertChoice::Remove,
-            },
-        });
-    }
-    plan
+    }]
 }
 
 /// Vorschau unter dem Zeiger beim Ziehen eines Effekts.
@@ -315,7 +324,7 @@ mod tests {
         p.track_mut(a).unwrap().inserts[2] = slot.clone();
         let drag = from_slot(FxOwner::Track(a), 2);
         let plan = plan_drop(&p, &drag, FxTarget::Track(b), true);
-        assert_eq!(plan.len(), 2);
+        assert_eq!(plan.len(), 1);
         for event in &plan {
             let edit = MixerEdit::from_event(&p, event).expect("Edit");
             edit.apply_project(&mut p);
@@ -468,7 +477,7 @@ mod tests {
             [MixerEvent::Insert {
                 track: b,
                 slot: 0,
-                choice: InsertChoice::Effect(1)
+                choice: InsertChoice::Copy(FxOwner::Track(a), 0)
             }]
         );
     }
@@ -485,18 +494,10 @@ mod tests {
         );
         assert_eq!(
             got,
-            [
-                MixerEvent::Insert {
-                    track: b,
-                    slot: 0,
-                    choice: InsertChoice::Effect(1)
-                },
-                MixerEvent::Insert {
-                    track: a,
-                    slot: 0,
-                    choice: InsertChoice::Remove
-                },
-            ]
+            [MixerEvent::MoveEffect {
+                from: (FxOwner::Track(a), 0),
+                to: (FxOwner::Track(b), 0)
+            }]
         );
     }
 
@@ -507,17 +508,10 @@ mod tests {
         let got = plan_drop(&p, &from_slot(FxOwner::Track(a), 3), FxTarget::Master, true);
         assert_eq!(
             got,
-            [
-                MixerEvent::MasterInsert {
-                    slot: 0,
-                    choice: InsertChoice::Effect(7)
-                },
-                MixerEvent::Insert {
-                    track: a,
-                    slot: 3,
-                    choice: InsertChoice::Remove
-                },
-            ]
+            [MixerEvent::MoveEffect {
+                from: (FxOwner::Track(a), 3),
+                to: (FxOwner::Master, 0)
+            }]
         );
     }
 
@@ -553,7 +547,7 @@ mod tests {
             [MixerEvent::Insert {
                 track: a,
                 slot: 1,
-                choice: InsertChoice::Effect(1)
+                choice: InsertChoice::Copy(FxOwner::Track(a), 0)
             }]
         );
     }

@@ -56,6 +56,12 @@ impl ParamRange {
         }
     }
 
+    /// Der Wert zum Anteil, die Umkehrung von [`Self::frac`], gestuft auf ganze Werte.
+    pub fn value_at(self, frac: f32) -> f64 {
+        let value = self.min + f64::from(frac.clamp(0.0, 1.0)) * (self.max - self.min);
+        if self.stepped { value.round() } else { value }
+    }
+
     /// Der Wert als Text. Die Einheit kennt nur das Plugin, ein Bereich von 0 bis 1 steht in
     /// Prozent.
     pub fn text(self, frac: f32) -> String {
