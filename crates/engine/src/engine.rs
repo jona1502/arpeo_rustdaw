@@ -243,14 +243,22 @@ impl CommandSender {
         slot: usize,
         fx: Box<dyn ExternalFx>,
     ) -> Result<(), CommandQueueFull> {
+        self.install(target, slot, InsertFx::external(fx))
+    }
+
+    /// Wie [`CommandSender::install_external`], fuer jede schon gebaute Instanz.
+    pub fn install(
+        &mut self,
+        target: InsertTarget,
+        slot: usize,
+        fx: InsertFx,
+    ) -> Result<(), CommandQueueFull> {
         self.reclaim();
         if self.cmds.slots() == 0 || self.fx.slots() == 0 {
             return Err(CommandQueueFull);
         }
-        let kind = Some(InsertKind::External(fx.token()));
-        self.fx
-            .push(Box::new(InsertFx::external(fx)))
-            .map_err(|_| CommandQueueFull)?;
+        let kind = Some(fx.kind());
+        self.fx.push(Box::new(fx)).map_err(|_| CommandQueueFull)?;
         self.cmds
             .push(Command::SetInsertKind { target, slot, kind })
             .map_err(|_| CommandQueueFull)

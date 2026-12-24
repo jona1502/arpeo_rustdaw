@@ -351,6 +351,13 @@ impl InsertFx {
         Self::External(ExternalInsert::new(fx))
     }
 
+    /// Verpackt einen Studio Effekt samt Trockenweg fuer seine groesste Latenz, hier wird
+    /// allokiert (nicht im Audio Thread).
+    pub fn rack(kind: RackKind, fx: Box<dyn RackEffect>) -> Self {
+        let dry = DryDelay::new(fx.max_latency_samples());
+        Self::Rack(kind, fx, dry)
+    }
+
     /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread). Eine fremde
     /// Instanz laesst sich so nicht bauen, `InsertKind::External` ergibt einen Durchgang.
     pub fn new(kind: InsertKind, sample_rate: f32) -> Self {
@@ -376,11 +383,7 @@ impl InsertFx {
                 let dry = DryDelay::new(fx.latency_samples());
                 Self::Denoise(fx, dry)
             }
-            InsertKind::Rack(kind) => {
-                let fx = kind.build(sample_rate);
-                let dry = DryDelay::new(fx.latency_samples());
-                Self::Rack(kind, fx, dry)
-            }
+            InsertKind::Rack(kind) => Self::rack(kind, kind.build(sample_rate)),
             InsertKind::External(token) => Self::External(ExternalInsert::absent(token)),
         }
     }
