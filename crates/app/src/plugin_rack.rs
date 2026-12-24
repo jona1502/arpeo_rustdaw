@@ -169,6 +169,8 @@ enum Job {
 struct Worker {
     tx: Sender<Job>,
     thread: JoinHandle<()>,
+    /// `Job::Stop` ist geschickt, der Thread sichert vielleicht noch.
+    stopping: bool,
 }
 
 struct Entry {
@@ -377,7 +379,7 @@ impl PluginRack {
             if entry
                 .worker
                 .as_ref()
-                .is_some_and(|w| !w.thread.is_finished())
+                .is_some_and(|w| !w.stopping && !w.thread.is_finished())
             {
                 continue;
             }
@@ -391,6 +393,8 @@ impl PluginRack {
                 shared: entry.shared.clone(),
                 instrument: reference.instrument,
                 rx,
+                keep_state: false,
+                promoted: None,
             };
             let spawned = std::thread::Builder::new()
                 .name("arpeo-plugin".into())
@@ -401,15 +405,25 @@ impl PluginRack {
                     worker.run();
                 });
             match spawned {
-                Ok(thread) => entry.worker = Some(Worker { tx, thread }),
+                Ok(thread) => {
+                    entry.worker = Some(Worker {
+                        tx,
+                        thread,
+                        stopping: false,
+                    })
+                }
                 Err(e) => entry.shared.health(Health::Failed(e.to_string())),
             }
             self.counters.engine.fetch_add(1, Ordering::Release);
         }
         for (instance, entry) in &mut inner.entries {
             if !wanted.contains(instance)
-                && let Some(worker) = &entry.worker
+                && let Some(worker) = &mut entry.worker
+                && !worker.stopping
             {
+                // Kommt die Instanz gleich zurück, startet ein Nachfolger, statt sich auf den
+                // endenden Thread zu verlassen.
+                worker.stopping = true;
                 let _ = worker.tx.send(Job::Stop);
             }
         }
@@ -623,6 +637,12 @@ struct Runner {
     shared: Arc<Shared>,
     instrument: bool,
     rx: Receiver<Job>,
+    /// Das Plugin hat den gespeicherten Zustand abgelehnt und läuft mit seinen Standardwerten.
+    /// Die dürfen ihn nicht überschreiben, bis der Nutzer etwas verstellt.
+    keep_state: bool,
+    /// Der Audio Thread des Hosts mit Echtzeit Priorität. Ein Neustart des Plugins im selben
+    /// Prozess bringt einen neuen Thread.
+    promoted: Option<u32>,
 }
 
 /// Warum der Host endet.
@@ -644,6 +664,15 @@ impl Runner {
                     Next::Wait
                 }
             };
+            if self.instrument {
+                // Die alte Hälfte ist vergeben. Ohne neue Kennung bliebe der Platz nach einem
+                // Umbau leer und das eingebaute Instrument spielte.
+                let mut inside = self.shared.lock();
+                inside.token = None;
+                inside.fx = None;
+                drop(inside);
+                self.shared.counters.engine.fetch_add(1, Ordering::Release);
+            }
             match next {
                 Next::Restart => {}
                 Next::Stop => break,
@@ -680,16 +709,19 @@ impl Runner {
         }
     }
 
-    fn start(&self) -> Result<PluginControl, String> {
+    fn start(&mut self) -> Result<PluginControl, String> {
         let (mut control, _) = spawn(&self.command, &self.config).map_err(|e| e.to_string())?;
         let state = self.shared.lock().state.clone();
         let mut note = None;
+        self.keep_state = false;
+        self.promoted = None;
         if let Some(state) = state
             && let Err(e) = control.load_state(state.bytes())
         {
             if control.is_dead() {
                 return Err(format!("beim Laden des Zustands: {e}"));
             }
+            self.keep_state = true;
             note = Some(format!("Zustand nicht übernommen: {e}"));
         }
         let status = control.status().map_err(|e| e.to_string())?;
@@ -712,9 +744,14 @@ impl Runner {
 
     /// Gibt dem Audio Thread des Hosts Echtzeit Priorität. Ohne sie verpasst er unter Last Fristen,
     /// spielt aber.
-    fn promote(&self, control: &PluginControl) {
+    fn promote(&mut self, control: &PluginControl) {
+        let tid = control.audio_thread();
+        if tid.is_none() || tid == self.promoted {
+            return;
+        }
+        self.promoted = tid;
         #[cfg(feature = "audio")]
-        if let Some(tid) = control.audio_thread()
+        if let Some(tid) = tid
             && let Err(why) = crate::rt_priority::promote_other(
                 control.pid(),
                 tid,
@@ -724,8 +761,6 @@ impl Runner {
         {
             eprintln!("arpeo: keine Echtzeit Priorität für ein Plugin ({why})");
         }
-        #[cfg(not(feature = "audio"))]
-        let _ = control;
     }
 
     /// Legt eine neue Audio Hälfte bereit, die Engine tauscht sie beim nächsten Abgleich ein.
@@ -747,6 +782,7 @@ impl Runner {
 
     fn save(&self, control: &mut PluginControl) {
         if control.caps().state
+            && !self.keep_state
             && let Ok(bytes) = control.save_state()
         {
             self.shared.set_state(bytes);
@@ -774,7 +810,10 @@ impl Runner {
             match self.rx.recv_timeout(wait) {
                 Ok(Job::Param(id, value)) => {
                     // Einen gezogenen Regler sieht die Oberfläche schon, hier zählt nur das Plugin.
-                    unsaved |= control.set_param(id, value).is_ok();
+                    if control.set_param(id, value).is_ok() {
+                        unsaved = true;
+                        self.keep_state = false;
+                    }
                 }
                 Ok(Job::OpenGui(title)) => {
                     let opened = control.open_gui(&title);
@@ -836,6 +875,10 @@ impl Runner {
                 self.publish(&control, status.latency);
             }
             let closed = std::mem::replace(&mut gui_open, status.gui_open) && !status.gui_open;
+            if status.changed && status.gui_open {
+                self.keep_state = false;
+            }
+            self.promote(&control);
             unsaved |= status.changed || closed;
             let since = saved.elapsed();
             if (unsaved && since >= CHANGE_SAVE) || (gui_open && since >= GUI_SAVE) {
