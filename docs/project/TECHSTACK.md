@@ -129,13 +129,13 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * clack extensions 0.2.0, MIT oder Apache 2.0, Hüllen für die Standard Erweiterungen von CLAP wie Audio Ports, Parameter, Zustand und Latenz, Aufnahme vom Nutzer am 2026-12-17 freigegeben
 * rustix 1.1.6, Apache 2.0 mit LLVM Ausnahme oder Apache 2.0 oder MIT, sichere Hüllen für Linux Systemaufrufe, heute für Prozessgruppen, `PR_SET_PDEATHSIG`, `no_new_privs`, `setrlimit`, Subreaper und Zufallszahlen (`getrandom`) beim Plugin Scan, später für geteilten Speicher (`memfd_create`, `mmap`) und `futex` zwischen Engine und Plugin Prozess, Aufnahme vom Nutzer am 2026-12-17 freigegeben
 * libloading 0.8.9, Lizenz ISC, über clack host ohnehin dabei, direkt für die Oberflächen von LV2 Plugins
-* VST3 über die Crate vst3 0.3.0, MIT oder Apache 2.0. Die Lizenz des zugrunde liegenden SDK vor Einsatz prüfen
+* VST3 über die Crate vst3 0.3.0, MIT oder Apache 2.0, zieht nur com-scrape-types 0.1.1 mit denselben Lizenzen. Sie enthält aus den Headern des SDK 3.8 erzeugte Bindungen, das SDK steht seit 3.8 unter MIT (geprüft am 2026-12-24, ADR 0059)
 * LV2 über livi 0.9.0 für das Hosting, MIT. Es zieht lilv 0.3.1 (MIT) und damit die C Bibliothek lilv (ISC, Paket `lilv`), dazu lv2-sys 2.0.0 (MIT oder Apache 2.0) für die Typen der Oberflächen (ADR 0058). lv2 0.6.0, MIT, bliebe für eigene Plugins
 * Windows Plugins laufen über yabridge und Wine als eigener Prozess, die GPL von yabridge betrifft uns nicht, solange wir es nicht einbinden
 * Plugins laufen in eigenen Prozessen, Audio über geteilten Speicher, Steuerung über einen eigenen Kanal
 * Plugin Fenster sind eigene X11 Fenster des Host Prozesses, unter Wayland über XWayland (ADR 0057)
 * Prozess Modell, Scan und Sperrliste siehe ADR 0023
-* Status CLAP und LV2 gewählt, VST3 Kandidat
+* Status CLAP, LV2 und VST3 gewählt
 
 ### Austausch
 * dawproject 0.12.0, MIT oder Apache 2.0, für Import und Export des offenen Austauschformats
