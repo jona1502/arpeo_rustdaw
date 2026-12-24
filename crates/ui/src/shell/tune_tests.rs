@@ -247,3 +247,26 @@ fn undo_leaves_another_effect_in_the_slot_alone(cx: &mut TestAppContext) {
     shell.update(cx, |shell, cx| shell.undo(cx));
     assert_eq!(probe.insert_params().len(), sent);
 }
+
+/// Steht "Eigene" schon da, schaltet ein Klick nur die Note. Ändert er allein die Tonleiter, ist
+/// das trotzdem ein Undo Schritt.
+#[gpui::test]
+fn a_changed_scale_is_always_an_undo_step(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(cx);
+    let map = TuneMap::of(tune());
+    // Chromatisch, aber der Schalter von C ist aus: der Klick auf C ändert nur die Tonleiter.
+    let c = map.notes[0].unwrap();
+    shell.update(cx, |shell, cx| {
+        shell.set_inspector_param(KEY, tune(), c, 0.0, cx);
+        assert!(!shell.state.history().can_undo());
+    });
+    cx.run_until_parked();
+    let before = key_values(&shell, cx);
+    click(cx, "tune-note-0");
+    assert_ne!(key_values(&shell, cx), before);
+    shell.update(cx, |shell, cx| {
+        assert!(shell.state.history().can_undo());
+        shell.undo(cx);
+    });
+    assert_eq!(key_values(&shell, cx), before);
+}
