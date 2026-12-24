@@ -520,3 +520,15 @@ fn learning_waits_for_a_clear_move(cx: &mut TestAppContext) {
         assert_eq!(s.midi_learn.map.control_of(VOLUME), Some(cc(7)));
     });
 }
+
+#[gpui::test]
+fn an_arrow_key_in_the_history_takes_back_the_running_move_only(cx: &mut TestAppContext) {
+    let (shell, link, cx) = shell(cx);
+    let start = frac(&shell, cx, VOLUME);
+    learn(&shell, &link, cx, VOLUME, cc(7), 0.0);
+    set_pan(&shell, cx, 0.2);
+    turn(&shell, &link, cx, cc(7), 1.0);
+    shell.update(cx, |s, cx| s.navigate_history(HistoryNav::Up, cx));
+    shell.read_with(cx, |s, cx| assert_eq!(pan(s, cx), 0.2));
+    assert_eq!(frac(&shell, cx, VOLUME), start);
+}
