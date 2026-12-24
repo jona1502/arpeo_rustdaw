@@ -13,6 +13,13 @@ use crate::prefs::MemoryPreferences;
 
 const SECTIONS: [&str; 5] = ["Allgemein", "Bearbeiten", "Browser", "Plugins", "Audio"];
 
+const LABELS: [&str; 4] = [
+    "Theme",
+    "BPM automatisch erkennen?",
+    "Audio Logger (Master, im Speicher)",
+    "Standard-Raster",
+];
+
 fn long(name: &str) -> PathBuf {
     PathBuf::from(format!("/home/{}/{name}", "sehr-langer-ordner/".repeat(12)))
 }
@@ -78,12 +85,7 @@ fn open(
 /// Alle Beschriftungen und Bedienelemente des Inhalts.
 fn content(full: bool) -> Vec<String> {
     let mut ids: Vec<String> = SECTIONS.map(|s| format!("settings-section-{s}")).into();
-    for label in [
-        "Theme",
-        "BPM automatisch erkennen?",
-        "Audio Logger (Master, im Speicher)",
-        "Standard-Raster",
-    ] {
+    for label in LABELS {
         ids.push(format!("settings-label-{label}"));
     }
     for (name, count) in [
@@ -158,5 +160,67 @@ fn title_and_close_stay_visible_and_the_end_can_be_reached(cx: &mut TestAppConte
         });
         cx.run_until_parked();
         assert_inside(cx, "settings-audio", view);
+    }
+}
+
+const CHECKS: [&str; 3] = [
+    "settings-auto-bpm",
+    "settings-warp-import",
+    "settings-snap-on",
+];
+
+#[gpui::test]
+fn check_rows_look_like_the_other_rows(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    let label = bounds(cx, "settings-label-Theme");
+    // Eine Zeile Text in der Schrift eines Knopfs, der ohne Rand so hoch ist wie sie.
+    let line = cx.update(|window, _| {
+        let style = window.text_style();
+        style.line_height_in_pixels(window.rem_size()) * (FONT_CHIP / 16.0)
+    });
+    for id in CHECKS {
+        assert_eq!(
+            bounds(cx, &format!("{id}-box")).left(),
+            label.left(),
+            "{id}"
+        );
+        let text = bounds(cx, &format!("{id}-label")).size.height;
+        assert!(
+            (text - line).abs() < px(1.0),
+            "{id}: {text:?} statt {line:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn wrapped_buttons_stay_in_their_column(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    let column = bounds(cx, "settings-theme-0").left();
+    let label = bounds(cx, "settings-label-Theme");
+    assert!(column > label.right());
+    for (name, count) in [
+        ("theme", 2),
+        ("answer", bpm_answer_choices().len()),
+        ("grid", grid_choices().len()),
+        ("audio-log", AUDIO_LOG_CHOICES.len()),
+    ] {
+        let mut line = None;
+        for ix in 0..count {
+            let b = bounds(cx, &format!("settings-{name}-{ix}"));
+            // Der erste Knopf jeder Zeile steht am Anfang der Spalte.
+            if line != Some(b.top()) {
+                assert_eq!(b.left(), column, "settings-{name}-{ix}");
+                line = Some(b.top());
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn long_labels_wrap_before_the_buttons(cx: &mut TestAppContext) {
+    let (_, cx) = open(false, SMALLEST, cx);
+    for label in LABELS {
+        let cell = bounds(cx, &format!("settings-label-{label}"));
+        assert_inside(cx, &format!("settings-text-{label}"), cell);
     }
 }

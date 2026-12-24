@@ -97,7 +97,7 @@ pub(super) mod conv {
 
     /// Schritte am Rand eines Stuecks: zwei FFT hin, vier zurueck. Dazwischen liegen die Produkte.
     const EDGE_STEPS: usize = 6;
-    /// Rechenschritte, ueber die ein Filterwechsel mindestens blendet.
+    /// Rechenschritte, ueber die ein Filterwechsel mindestens blendet, wenn nichts anderes gilt.
     const FADE_STEPS: usize = 8;
 
     /// Groesste Zweierpotenz an Samples, die in `secs` passt, mindestens 16.
@@ -157,6 +157,7 @@ pub(super) mod conv {
         count: usize,
         front: usize,
         next: Option<usize>,
+        fade_steps: usize,
     }
 
     impl Level {
@@ -207,9 +208,9 @@ pub(super) mod conv {
         }
 
         /// Beginnt ein neues Stueck.
-        fn start(&mut self, piece: usize, next: Option<usize>) {
+        fn start(&mut self, piece: usize, next: Option<usize>, fade_steps: usize) {
             self.piece = piece;
-            let len = (FADE_STEPS / self.scale).max(1);
+            let len = (fade_steps / self.scale).max(1);
             if self.fade == Some(len) {
                 self.slot = 1 - self.slot;
                 self.fade = None;
@@ -342,6 +343,27 @@ pub(super) mod conv {
                 count: 0,
                 front: 0,
                 next: None,
+                fade_steps: FADE_STEPS,
+            }
+        }
+
+        /// Laesst einen Filterwechsel ueber `steps` Rechenschritte blenden.
+        pub fn with_fade(mut self, steps: usize) -> Self {
+            self.fade_steps = steps;
+            self
+        }
+
+        /// Loescht den Klang, der klingende Satz bleibt geladen. Nur, wenn
+        /// [`Convolver::is_idle`] gilt.
+        pub fn silence(&mut self) {
+            let (front, loaded) = (self.front, self.levels.iter().map(|l| l.loaded[self.front]));
+            let mut kept = [0; 4];
+            kept.iter_mut().zip(loaded).for_each(|(k, n)| *k = n);
+            self.reset();
+            self.front = front;
+            for (level, n) in self.levels.iter_mut().zip(kept) {
+                level.slot = front;
+                level.loaded[front] = n;
             }
         }
 
@@ -444,7 +466,7 @@ pub(super) mod conv {
                     level.publish();
                 }
                 if step == 0 && piece > 0 {
-                    level.start(piece - 1, self.next);
+                    level.start(piece - 1, self.next, self.fade_steps);
                 }
                 if piece > 0 {
                     level.run(step, &self.input, &mut self.bench);

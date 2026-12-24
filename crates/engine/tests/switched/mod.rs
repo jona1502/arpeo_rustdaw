@@ -22,6 +22,8 @@ const PARAMS: [Param; 2] = [
 ];
 
 struct Switched {
+    /// Latenz ohne "Live" in Frames.
+    late: usize,
     live: bool,
     level: f32,
     line: Vec<(f32, f32)>,
@@ -29,11 +31,18 @@ struct Switched {
 }
 
 /// Eine Instanz, zu Beginn ohne "Live".
+#[allow(dead_code, reason = "nicht jeder Test, der ihn einbindet, braucht ihn")]
 pub fn switched() -> InsertFx {
+    delay(LATE)
+}
+
+/// Dieselbe Instanz mit einer anderen Latenz. Kein eigener Effekt ausser `Tune` wartet so lange.
+pub fn delay(late: usize) -> InsertFx {
     let fx = Switched {
+        late,
         live: false,
         level: 1.0,
-        line: vec![(0.0, 0.0); LATE],
+        line: vec![(0.0, 0.0); late],
         at: 0,
     };
     InsertFx::rack(KIND, Box::new(fx))
@@ -53,7 +62,7 @@ impl Effect for Switched {
         for (l, r) in left.iter_mut().zip(right) {
             let (a, b) = std::mem::replace(&mut self.line[self.at], (*l, *r));
             (*l, *r) = (a * self.level, b * self.level);
-            self.at = (self.at + 1) % LATE;
+            self.at = (self.at + 1) % self.late;
         }
     }
 }
@@ -70,9 +79,9 @@ impl RackEffect for Switched {
         }
     }
     fn latency_samples(&self) -> usize {
-        if self.live { 0 } else { LATE }
+        if self.live { 0 } else { self.late }
     }
     fn max_latency_samples(&self) -> usize {
-        LATE
+        self.late
     }
 }

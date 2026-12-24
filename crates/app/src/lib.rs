@@ -44,6 +44,8 @@ pub mod loudness_port;
 #[cfg(feature = "gui")]
 pub mod master_model;
 pub mod master_sync;
+#[cfg(test)]
+mod melody_tests;
 pub mod metronome;
 #[cfg(feature = "gui")]
 pub mod midi_files;
@@ -51,6 +53,8 @@ pub mod midi_input;
 pub mod midi_surface;
 pub mod migrate;
 pub mod offline;
+#[cfg(all(test, feature = "gui"))]
+mod old_tune_tests;
 pub mod pad_plan;
 #[cfg(feature = "gui")]
 pub mod peak_detail;

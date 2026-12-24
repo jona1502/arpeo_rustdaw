@@ -16,9 +16,13 @@
 //! Einzelne sehr kurze Impulse, die zur Musik gehoeren (Klick eines Metronoms), sehen genau wie ein
 //! Knackser aus und verschwinden. Bei einem Ton aus schmalen Impulsen trifft das die ersten zwei.
 //!
-//! Latenz: groesste Laenge der Luecke plus Signal dahinter, etwa 13,5 ms, unabhaengig von den
-//! Reglern. Die Reparatur einer Stelle rechnet auf einmal, sonst laeuft nur die Erkennung. Bei
-//! 5 ms Luecke auf beiden Kanaelen kostet das gemessen rund 0,08 ms (48 kHz) und 0,2 ms (192 kHz).
+//! Latenz: 3,9 ms, unabhaengig von den Reglern. Darin liegen die Luecke und das Signal dahinter, je
+//! laenger die eine, desto kuerzer das andere. Ersetzt werden deshalb hoechstens 2,8 ms, der Regler
+//! "Laenge" wirkt darueber nicht weiter. Bei einem gewoehnlichen Knackser bleiben 2 bis 3 ms Signal
+//! dahinter, das Modell lernt vor allem aus den 12 ms davor. Ab etwa 2 ms Laenge bleibt in dichten
+//! Klaengen mancher stehen.
+//!
+//! Die Reparatur einer Stelle rechnet auf einmal, sonst laeuft nur die Erkennung.
 
 use super::{Param, RackEffect, Unit};
 use crate::effect::{Effect, prefaulted_line};
@@ -27,6 +31,9 @@ use crate::smooth::{Ramp, coef, ramp_len};
 use std::f64::consts::PI;
 
 const MAX_LENGTH_MS: f32 = 5.0;
+/// Verzoegerung und laengste Stelle, die darin Platz hat, in ms.
+const LATENCY_MS: f32 = 3.9;
+const MAX_GAP_MS: f32 = 2.8;
 
 /// Regler, die Reihenfolge ist Teil der Projektdatei.
 pub const PARAMS: [Param; 3] = [
@@ -39,9 +46,8 @@ const GLIDE_SECS: f32 = 0.02;
 const INPUT_LIMIT: f32 = 1_000.0;
 /// Ordnung des Vorhersagemodells.
 const ORDER: usize = 32;
-/// Signal vor und hinter der Luecke, aus dem das Modell entsteht, in ms.
+/// Signal vor der Luecke, aus dem das Modell entsteht, in ms. Dahinter zaehlt, was schon da ist.
 const LEFT_MS: f32 = 12.0;
-const RIGHT_MS: f32 = 8.0;
 /// Das Modell rechnet mit hoechstens so vielen Samples je Sekunde, siehe [`stride`].
 const MODEL_RATE: f32 = 50_000.0;
 /// Sinkt der Rest der Vorhersage unter diesen Anteil, ist das Signal erklaert. Weitere Stufen
@@ -51,8 +57,6 @@ const EXPLAINED: f64 = 1e-12;
 const ATTACK_MS: f32 = 0.2;
 /// So lange muss es nach dem Ende ruhig sein, in ms.
 const CALM_MS: f32 = 0.15;
-/// Zeit fuer das Mittel hinter der Stelle, in ms.
-const AFTER_MS: f32 = 5.0;
 /// Verhaeltnis zum Mittel, ab dem ein Verdacht entsteht, bei Empfindlichkeit 0 und 1.
 const RATIO: (f32, f32) = (60.0, 5.0);
 /// Kleinere zweite Differenzen gelten nie als Knackser.
@@ -138,11 +142,11 @@ impl Channel {
 
 /// Gewicht mit der Form einer Parabel. Ohne das schaetzt das Verfahren von Burg die Tonhoehe aus
 /// wenigen Schwingungen leicht falsch, und lange Fortsetzungen laufen auseinander.
-fn taper(len: usize) -> Vec<f64> {
-    let half = (len as f64 + 1.0) / 2.0;
-    (0..len)
-        .map(|i| 1.0 - ((i as f64 + 1.0 - half) / half).powi(2))
-        .collect()
+fn taper(weights: &mut [f64]) {
+    let half = (weights.len() as f64 + 1.0) / 2.0;
+    for (i, w) in weights.iter_mut().enumerate() {
+        *w = 1.0 - ((i as f64 + 1.0 - half) / half).powi(2);
+    }
 }
 
 /// Arbeitsspeicher der Reparatur, einmal fuer beide Kanaele.
@@ -152,6 +156,8 @@ struct Work {
     /// Signal links und rechts der Luecke, dazu die Fehler der Vorhersage.
     left: Vec<f64>,
     right: Vec<f64>,
+    /// So viel vom rechten Speicher gilt gerade, ein Vielfaches von `step`.
+    known: usize,
     errors: [Vec<f64>; 4],
     /// Gewicht der Fehler je Seite, siehe [`taper`].
     weights: [Vec<f64>; 2],
@@ -166,8 +172,9 @@ impl Work {
             step,
             left: prefaulted_line(left),
             right: prefaulted_line(right),
+            known: 0,
             errors: [left, left, right, right].map(|n| prefaulted_line(n / step)),
-            weights: [taper(left / step), taper(right / step)],
+            weights: [left, right].map(|n| prefaulted_line(n / step)),
             from_left: prefaulted_line(ORDER * step + gap),
             from_right: prefaulted_line(ORDER * step + gap),
         }
@@ -176,12 +183,21 @@ impl Work {
     /// Vorhersage Koeffizienten nach Burg aus beiden Seiten gemeinsam: der naechste Wert ist die
     /// Summe aus Koeffizient mal vorigem Wert, der juengste zuerst.
     fn model(&mut self) -> [f64; ORDER] {
+        let right = self.right.get(..self.known).unwrap_or(&[]);
+        let behind = right.len() / self.step;
         let [f1, b1, f2, b2] = &mut self.errors;
+        let f2 = f2.get_mut(..behind).unwrap_or(&mut []);
+        let b2 = b2.get_mut(..behind).unwrap_or(&mut []);
+        let [before, after] = &mut self.weights;
+        let after = after.get_mut(..behind).unwrap_or(&mut []);
+        taper(before);
+        taper(after);
+        let weights = [&*before, &*after];
         for (copy, from) in [
-            (&mut *f1, &self.left),
-            (&mut *b1, &self.left),
-            (&mut *f2, &self.right),
-            (&mut *b2, &self.right),
+            (&mut f1[..], &self.left[..]),
+            (&mut b1[..], &self.left[..]),
+            (&mut f2[..], right),
+            (&mut b2[..], right),
         ] {
             for (v, x) in copy.iter_mut().zip(from.iter().step_by(self.step)) {
                 *v = *x;
@@ -191,9 +207,9 @@ impl Work {
         let mut first = None;
         for m in 0..ORDER {
             // Vorwaertsfehler ab m + 1 gegen Rueckwaertsfehler, der ein Sample frueher endet.
-            let mut pairs = [(&mut *f1, &mut *b1), (&mut *f2, &mut *b2)];
+            let mut pairs = [(&mut f1[..], &mut b1[..]), (&mut f2[..], &mut b2[..])];
             let (mut top, mut energy) = (0.0, 1e-18);
-            for ((f, b), weight) in pairs.iter().zip(&self.weights) {
+            for ((f, b), weight) in pairs.iter().zip(weights) {
                 let f = f.get(m + 1..).unwrap_or(&[]);
                 // Das Gewicht wandert mit der Mitte des uebrigen Stuecks.
                 let weight = weight.get(m.div_ceil(2)..).unwrap_or(&[]);
@@ -242,8 +258,13 @@ impl Work {
         }
     }
 
-    /// Rechnet den Ersatz fuer `start..start + gap`. Falsch, wenn die Gegenprobe scheitert.
-    fn repair(&mut self, ring: &mut Ring, start: usize, gap: usize) -> bool {
+    /// Rechnet den Ersatz fuer `start..start + gap`, dahinter sind `behind` Samples bekannt. Falsch,
+    /// wenn die Gegenprobe scheitert.
+    fn repair(&mut self, ring: &mut Ring, start: usize, gap: usize, behind: usize) -> bool {
+        self.known = behind.min(self.right.len()) / self.step * self.step;
+        if self.known < ORDER * self.step {
+            return false;
+        }
         let end = start.wrapping_add(gap);
         let first = start.wrapping_sub(self.left.len());
         let mut limit = 0.0f64;
@@ -251,7 +272,7 @@ impl Work {
             *v = f64::from(ring.get(first.wrapping_add(i)));
             limit = limit.max(v.abs());
         }
-        for (i, v) in self.right.iter_mut().enumerate() {
+        for (i, v) in self.right.iter_mut().take(self.known).enumerate() {
             *v = f64::from(ring.get(end.wrapping_add(i)));
             limit = limit.max(v.abs());
         }
@@ -298,7 +319,7 @@ impl Work {
 struct Sizes {
     attack: usize,
     calm: usize,
-    after: usize,
+    longest: usize,
     tone: usize,
     /// Abstand der Pruefstelle vom neuesten Sample.
     ahead: usize,
@@ -309,14 +330,18 @@ const MARGIN: usize = 1;
 
 impl Sizes {
     fn new(sr: f32) -> Self {
-        let longest = count(MAX_LENGTH_MS, sr);
-        let (calm, after) = (count(CALM_MS, sr).max(6), count(AFTER_MS, sr));
+        let attack = count(ATTACK_MS, sr);
+        // Abgerundet, damit die Grenze von 4 ms bei jeder Abtastrate haelt.
+        let ahead = (LATENCY_MS * 0.001 * sr) as usize - attack - MARGIN - 1;
+        let calm = count(CALM_MS, sr).max(6);
+        // Dahinter muss mindestens eine Ordnung des Modells Platz haben.
+        let room = ahead.saturating_sub((ORDER * stride(sr)).max(calm + 2) + MARGIN + 1);
         Self {
-            attack: count(ATTACK_MS, sr),
+            attack,
             calm,
-            after,
+            longest: count(MAX_GAP_MS, sr).min(room).max(1),
             tone: count(TONE_MS, sr),
-            ahead: longest + (calm + 2).max(MARGIN + context(RIGHT_MS, sr)).max(after) + 4,
+            ahead,
         }
     }
 
@@ -337,6 +362,9 @@ pub struct Declick {
     level_k: f32,
     forget: f32,
     now: usize,
+    /// Samples nach dem Start, bis links der Pruefstelle genug Verlauf fuer das Modell liegt. So
+    /// lange repariert er nichts, sonst haelt er einen einsetzenden Ton fuer einen Knackser.
+    filling: usize,
     channels: [Channel; 2],
     work: Work,
     mix: Ramp,
@@ -352,9 +380,9 @@ impl Declick {
             48_000.0
         };
         let sizes = Sizes::new(sr);
-        let (left, right) = (context(LEFT_MS, sr), context(RIGHT_MS, sr));
+        let (left, right) = (context(LEFT_MS, sr), sizes.ahead);
         let len = sizes.latency() + left + 8;
-        let gap = count(MAX_LENGTH_MS, sr) + sizes.attack + 2 * MARGIN + 2;
+        let gap = sizes.longest + sizes.attack + 2 * MARGIN + 2;
         let mut fx = Self {
             values: PARAMS.map(|p| p.default),
             sample_rate: sr,
@@ -365,6 +393,7 @@ impl Declick {
             level_k: coef(0.004, sr),
             forget: 1.0 - coef(0.05, sr),
             now: 0,
+            filling: left + sizes.ahead,
             channels: [0, 1].map(|_| Channel {
                 raw: Ring::new(len),
                 fixed: Ring::new(len),
@@ -383,7 +412,7 @@ impl Declick {
     fn apply(&mut self) {
         let [sensitivity, length, mix] = self.values;
         self.ratio = RATIO.0 * (RATIO.1 / RATIO.0).powf(sensitivity);
-        self.longest = count(length, self.sample_rate);
+        self.longest = count(length, self.sample_rate).min(self.sizes.longest);
         self.mix.set_target(mix);
         if !self.primed {
             self.mix.snap();
@@ -398,7 +427,7 @@ impl Declick {
             return;
         }
         let here = ch.fixed.detail(at);
-        if here > FLOOR + limits.ratio * ch.level && here > 2.0 * ch.rejected {
+        if limits.ready && here > FLOOR + limits.ratio * ch.level && here > 2.0 * ch.rejected {
             match Self::try_repair(ch, work, sizes, at, limits) {
                 Verdict::Skip(rest) => {
                     ch.skip = rest;
@@ -437,10 +466,11 @@ impl Declick {
             }
         }
         let after = at.wrapping_add(last + 2);
-        let mean = (0..sizes.after - sizes.after.min(2))
+        let known = sizes.ahead.saturating_sub(last + 3).max(1);
+        let mean = (0..known)
             .map(|i| ring.detail(after.wrapping_add(i)))
             .sum::<f32>()
-            / sizes.after as f32;
+            / known as f32;
         if peak < FLOOR + limits.ratio * mean {
             return Verdict::Keep;
         }
@@ -457,7 +487,7 @@ impl Declick {
 
         let start = at.wrapping_sub(before + MARGIN);
         let gap = before + last + 2 * MARGIN + 1;
-        if work.repair(&mut ch.fixed, start, gap) {
+        if work.repair(&mut ch.fixed, start, gap, sizes.ahead - last - MARGIN) {
             Verdict::Skip(last + MARGIN)
         } else {
             Verdict::Keep
@@ -476,6 +506,8 @@ enum Verdict {
 /// Einstellungen der Erkennung fuer einen Block.
 #[derive(Clone, Copy)]
 struct Limits {
+    /// Ob schon genug Verlauf da ist.
+    ready: bool,
     ratio: f32,
     longest: usize,
     level_k: f32,
@@ -487,6 +519,7 @@ impl Effect for Declick {
         self.primed = false;
         self.mix.snap();
         self.now = 0;
+        self.filling = context(LEFT_MS, self.sample_rate) + self.sizes.ahead;
         self.channels.iter_mut().for_each(Channel::clear);
     }
 
@@ -502,7 +535,8 @@ impl Effect for Declick {
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.primed = true;
-        let limits = Limits {
+        let mut limits = Limits {
+            ready: false,
             ratio: self.ratio,
             longest: self.longest,
             level_k: self.level_k,
@@ -511,6 +545,8 @@ impl Effect for Declick {
         let latency = self.sizes.latency();
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let mix = self.mix.tick();
+            limits.ready = self.filling == 0;
+            self.filling = self.filling.saturating_sub(1);
             let at = self.now.wrapping_sub(self.sizes.ahead);
             let old = self.now.wrapping_sub(latency);
             for (ch, io) in self.channels.iter_mut().zip([l, r]) {
@@ -662,7 +698,7 @@ mod tests {
             assert!(run(values, &input) == input);
         }
         let ms = Declick::new(SR).latency_samples() as f32 / 48.0;
-        assert!((12.0..15.0).contains(&ms), "{ms}");
+        assert!((3.0..=4.0).contains(&ms), "{ms}");
     }
 
     #[test]
@@ -702,10 +738,10 @@ mod tests {
 
     #[test]
     fn the_length_limits_what_is_replaced() {
-        // Ein 3 ms langer Aussetzer mit Rauschen.
+        // Ein 2,5 ms langer Aussetzer mit Rauschen.
         let clean = chord();
         let mut dirty = clean.clone();
-        for (v, n) in dirty[20_000..20_144].iter_mut().zip(noise(144, 8)) {
+        for (v, n) in dirty[20_000..20_120].iter_mut().zip(noise(120, 8)) {
             *v += n;
         }
         assert!(run([0.5, 1.0, 1.0], &dirty) == dirty);
@@ -743,7 +779,7 @@ mod tests {
             let clean: Vec<f32> = (0..(sr * 0.8) as usize)
                 .map(|i| 0.2 * tone(220.0, i) + 0.1 * tone(1_330.0, i) + 0.03 * tone(5_000.0, i))
                 .collect();
-            for ms in [0.3, 4.0] {
+            for ms in [0.3, 1.0, 2.0] {
                 let mut x = clean.clone();
                 let length = (ms * 0.001 * sr) as usize;
                 let at: Vec<usize> = (0..10)
