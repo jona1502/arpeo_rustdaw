@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use rustdaw_io::{MidiFile, MidiNote, MidiTempo, MidiTimeSig, MidiTrack, read_midi, write_midi};
-use rustdaw_model::{ClipContent, Note, PPQ, Project, Tick, TimeSig, Track, TrackKind};
+use rustdaw_model::{
+    ClipContent, Note, PPQ, Project, TempoMap, Tick, TimeSig, TimeSigChange, Track, TrackKind,
+};
 use rustdaw_ui::song::midi_files::{MidiDropped, MidiFiles, MidiPart, MidiSong, MidiWritten};
 
 use crate::tempo_ramp::tempo_changes;
@@ -121,17 +123,30 @@ fn file_from(project: &Project) -> MidiFile {
             .map(track_from)
             .collect(),
         tempos,
-        time_sigs: map
-            .time_sigs()
-            .iter()
-            .map(|c| MidiTimeSig {
-                tick: map.bar_start_tick(c.bar).0,
-                num: c.sig.num(),
-                den: c.sig.den(),
-            })
-            .collect(),
+        time_sigs: time_sigs(map),
         ..MidiFile::default()
     }
+}
+
+/// Die Taktarten mit ihrem Beginn in Ticks. Ein Durchlauf: `bar_start_tick` je Wechsel liefe die
+/// Karte jedes Mal von vorn ab.
+fn time_sigs(map: &TempoMap) -> Vec<MidiTimeSig> {
+    let mut tick = 0_u64;
+    let mut last: Option<TimeSigChange> = None;
+    map.time_sigs()
+        .iter()
+        .map(|c| {
+            if let Some(last) = last.replace(*c) {
+                let bars = u64::from(c.bar.saturating_sub(last.bar));
+                tick = tick.saturating_add(bars.saturating_mul(last.sig.ticks_per_bar()));
+            }
+            MidiTimeSig {
+                tick,
+                num: c.sig.num(),
+                den: c.sig.den(),
+            }
+        })
+        .collect()
 }
 
 /// Alle Noten der Spur auf der Zeitleiste, wie die Engine sie spielt: am Ende ihres Clips
