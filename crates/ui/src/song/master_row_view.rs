@@ -19,12 +19,15 @@ use rustdaw_model::Project;
 use crate::design::{
     CHIP_GAP, CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK,
     INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X, INSERT_MENU_W, INSERTS_PAD_L, MENU_MAX_H, SLIDER_THUMB,
-    SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R,
-    TRACK_NAME_GAP, TRACK_SWATCH,
+    SLIDER_THUMB_RING, SLIDER_TRACK_H, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP, TRACK_SWATCH,
 };
+use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
-use crate::pages::song::SongPage;
+use crate::pages::song::{SongEvent, SongPage};
+use crate::popup::effect_logic::InsertOwner;
+use crate::shell::midi_learn::midi_click;
 use crate::song::master_row::{
     MASTER_LABEL, MASTER_ROW_H, MenuItem, cells, menu_detail, menu_items, menu_label,
 };
@@ -72,28 +75,33 @@ pub fn row(
     cx: &mut Context<SongPage>,
 ) -> Stateful<Div> {
     let t = *theme;
+    let slider_w = slider_width(cols.track);
+    // Zu schmal für den Regler: der Wert ohne Einheit, sonst reicht es nicht für den Namen.
+    let unit = if slider_w.is_some() { " dB" } else { "" };
     let name = div()
         .flex()
         .items_center()
         .min_w_0()
         .child(
             div()
-                .truncate()
+                .debug_selector(|| "master-label".into())
+                .flex_none()
+                .whitespace_nowrap()
                 .text_size(px(FONT_TRACK))
                 .text_color(Hsla::from(t.text))
                 .child(MASTER_LABEL),
         )
         .child(
             div()
+                .debug_selector(|| "master-value".into())
                 .flex_none()
                 .pl(px(4.0))
                 .text_size(px(FONT_SMALL))
                 .text_color(Hsla::from(t.text_muted))
                 .whitespace_nowrap()
-                .child(format!("{} dB", format_db(state.db))),
+                .child(format!("{}{unit}", format_db(state.db))),
         );
-    let body = match slider_width(cols.track) {
-        // Zu schmal für den Regler: der Name allein.
+    let body = match slider_w {
         None => div()
             .flex()
             .items_center()
@@ -101,7 +109,7 @@ pub fn row(
             .min_w_0()
             .h_full()
             .ml(px(TRACK_NAME_GAP))
-            .child(name_only(&t)),
+            .child(name),
         Some(width) => div()
             .flex()
             .flex_col()
@@ -117,10 +125,11 @@ pub fn row(
                     .child(slider(state, width, &t, cx)),
             ),
     };
-    // Statt Pfeil und Farbe ein neutrales Quadrat, statt M, S, Rec, I freier Platz: so liegen
-    // Name und Regler genau unter denen der Spuren.
+    // Statt Pfeil und Farbe ein neutrales Quadrat: so liegen Name und Regler genau unter denen der
+    // Spuren. M, S, Rec und I gibt es hier nicht, ihr Platz gehört dem Namen und dem Wert.
     let name_cell = div()
         .id("master-name-cell")
+        .debug_selector(|| "master-name-cell".into())
         .flex()
         .flex_none()
         .items_center()
@@ -141,12 +150,7 @@ pub fn row(
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.text_dim)),
         )
-        .child(body)
-        .child(
-            div()
-                .flex_none()
-                .w(px(4.0 * TRACK_BUTTON + 3.0 * TRACK_BUTTON_GAP)),
-        );
+        .child(body);
 
     let mut insert_cell = div()
         .flex()
@@ -183,15 +187,6 @@ pub fn row(
         .when(cols.sends > 0.0, |d| d.child(send_cell))
 }
 
-/// Der Name allein, wenn die Spalte für den Regler zu schmal ist.
-fn name_only(t: &Theme) -> Div {
-    div()
-        .truncate()
-        .text_size(px(FONT_TRACK))
-        .text_color(Hsla::from(t.text))
-        .child(MASTER_LABEL)
-}
-
 /// Der Regler: eine waagrechte Bahn wie im Spurkopf. Ziehen (mit Umschalt fein), Mausrad und
 /// Doppelklick (auf 0 dB) wirken über die Seite.
 fn slider(state: &MasterState, width: f32, t: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
@@ -213,7 +208,7 @@ fn slider(state: &MasterState, width: f32, t: &Theme, cx: &mut Context<SongPage>
     };
     let bounds = state.bounds.clone();
     let page = cx.entity();
-    div()
+    let slider = div()
         .id("master-volume")
         .relative()
         .flex_none()
@@ -279,7 +274,15 @@ fn slider(state: &MasterState, width: f32, t: &Theme, cx: &mut Context<SongPage>
             )
             .absolute()
             .size_full(),
-        )
+        );
+    midi_click(
+        slider,
+        ControlTarget::MasterVolume,
+        cx,
+        |_, target, at, cx| {
+            cx.emit(SongEvent::MidiMenu { target, at });
+        },
+    )
 }
 
 /// Ein belegter Master Platz: Linksklick öffnet das Effektfenster, Rechtsklick das Menü.
@@ -373,6 +376,25 @@ pub fn menu(
         .on_mouse_down_out(cx.listener(|page, _: &MouseDownEvent, _, cx| {
             page.close_master_menu(cx);
         }));
+    panel = panel.child(
+        div()
+            .id("master-menu-chains")
+            .debug_selector(|| "master-menu-chains".into())
+            .flex()
+            .items_center()
+            .h(px(INSERT_MENU_ITEM_H))
+            .px(px(INSERT_MENU_PAD_X))
+            .text_size(px(FONT_CHIP))
+            .cursor_pointer()
+            .text_color(Hsla::from(t.text))
+            .hover(move |s| s.bg(Hsla::from(t.control)))
+            .child(CHAINS_ENTRY)
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.close_master_menu(cx);
+                let owner = InsertOwner::Master;
+                cx.emit(SongEvent::OpenChains { owner, at });
+            })),
+    );
     for item in items {
         let id = match item {
             MenuItem::Effect(i) => format!("master-menu-effect-{i}"),

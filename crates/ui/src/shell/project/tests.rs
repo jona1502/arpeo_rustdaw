@@ -34,6 +34,12 @@ struct FakeState {
     resumed: usize,
     dismissed: usize,
     closed: usize,
+    controllers: HashMap<PathBuf, MidiMap>,
+    /// Meldung beim Lesen und Grund des Scheiterns beim Schreiben der Zuweisungen.
+    controllers_fail: Option<String>,
+    controllers_written: usize,
+    /// Ob die zuletzt geschriebene Datei als die eigene galt.
+    controllers_own: Option<bool>,
 }
 
 #[derive(Default)]
@@ -73,6 +79,28 @@ impl ProjectStore for FakeStore {
             moved: Vec::new(),
             release,
         })
+    }
+
+    fn save_controllers(
+        &self,
+        file: &Path,
+        map: &MidiMap,
+        own: bool,
+    ) -> Result<Option<String>, String> {
+        let mut state = self.state();
+        if let Some(reason) = state.controllers_fail.clone() {
+            return Err(reason);
+        }
+        state.controllers_written += 1;
+        state.controllers_own = Some(own);
+        state.controllers.insert(file.to_path_buf(), map.clone());
+        Ok((!own).then(|| "beiseite".to_owned()))
+    }
+
+    fn load_controllers(&self, file: &Path) -> (MidiMap, Option<String>) {
+        let state = self.state();
+        let map = state.controllers.get(file).cloned().unwrap_or_default();
+        (map, state.controllers_fail.clone())
     }
 
     fn release(&self, _release: &Release) {
@@ -771,8 +799,8 @@ fn the_beat_pattern_belongs_to_the_project(cx: &mut TestAppContext) {
 
 /// Ein laufendes Plugin mit der Instanz 5 und einem Regler von -10 bis 10.
 #[derive(Default)]
-struct OnePlugin(
-    std::cell::RefCell<Vec<(u32, f64)>>,
+pub(in crate::shell) struct OnePlugin(
+    pub std::cell::RefCell<Vec<(u32, f64)>>,
     std::cell::Cell<Option<usize>>,
 );
 
@@ -948,4 +976,105 @@ fn a_preset_is_picked_in_the_effect_window(cx: &mut TestAppContext) {
         let cables = &tracks[0].inserts[3].external().expect("Plugin").cables;
         assert_eq!(cables.sidechain, Some(tracks[1].id));
     });
+}
+
+fn midi_map(track: TrackId, more: bool) -> MidiMap {
+    use crate::midi_learn::{ControlTarget, MidiControl};
+    let mut map = MidiMap::default();
+    let control = MidiControl::new(0, 7).unwrap();
+    map.assign(control, ControlTarget::TrackVolume(track));
+    if more {
+        let control = MidiControl::new(0, 8).unwrap();
+        map.assign(control, ControlTarget::MasterVolume);
+    }
+    map
+}
+
+/// Die Zuweisungen kommen mit dem Projekt, eine neue macht es ungespeichert, Speichern schreibt
+/// sie einmal, und ein neues Projekt beginnt ohne.
+#[gpui::test]
+fn midi_assignments_belong_to_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let document = stored("/a.wav");
+    let track = document.project.tracks[0].id;
+    put(&store, "/p.rustdaw", document, &[]);
+    let file = PathBuf::from("/p.rustdaw");
+    store
+        .state()
+        .controllers
+        .insert(file.clone(), midi_map(track, false));
+    command(&shell, cx, FileCommand::Open(Some(file.clone())));
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.midi_map(cx), midi_map(track, false));
+    });
+    assert!(!unsaved(&shell, cx));
+    command(&shell, cx, FileCommand::Save);
+    assert_eq!(store.state().controllers_written, 0, "unverändert");
+
+    shell.update(cx, |s, cx| s.set_midi_map(midi_map(track, true), cx));
+    assert!(unsaved(&shell, cx));
+    command(&shell, cx, FileCommand::Save);
+    assert!(!unsaved(&shell, cx));
+    assert_eq!(store.state().controllers[&file], midi_map(track, true));
+
+    command(&shell, cx, FileCommand::New);
+    shell.read_with(cx, |s, cx| assert!(s.midi_map(cx).is_empty()));
+    assert!(!unsaved(&shell, cx));
+}
+
+/// Lassen sich die Zuweisungen nicht lesen oder schreiben, sagt es die Statuszeile, das Projekt
+/// selbst öffnet und speichert trotzdem.
+#[gpui::test]
+fn broken_midi_assignments_never_block_the_project(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let document = stored("/a.wav");
+    let track = document.project.tracks[0].id;
+    put(&store, "/p.rustdaw", document, &[]);
+    store.state().controllers_fail = Some("kaputt".to_owned());
+    let file = PathBuf::from("/p.rustdaw");
+    command(&shell, cx, FileCommand::Open(Some(file)));
+    let status = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.status.as_ref().unwrap().0.to_string())
+    };
+    assert_eq!(status(cx), "kaputt");
+    assert_eq!(track_count(&shell, cx), 1);
+    assert!(!unsaved(&shell, cx));
+
+    shell.update(cx, |s, cx| s.set_midi_map(midi_map(track, false), cx));
+    command(&shell, cx, FileCommand::Save);
+    assert_eq!(store.state().saves.len(), 1);
+    assert_eq!(status(cx), "MIDI Zuweisungen nicht gespeichert: kaputt");
+    assert!(unsaved(&shell, cx), "noch zu speichern");
+}
+
+/// Nur was dieses Projekt las oder schrieb, darf es ersetzen oder löschen.
+#[gpui::test]
+fn only_its_own_midi_assignments_are_replaced(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let document = stored("/a.wav");
+    let track = document.project.tracks[0].id;
+    put(&store, "/p.rustdaw", document, &[]);
+    let file = PathBuf::from("/p.rustdaw");
+    let save = |cx: &mut VisualTestContext, map: MidiMap| {
+        shell.update(cx, |s, cx| s.set_midi_map(map, cx));
+        command(&shell, cx, FileCommand::Save);
+        store.state().controllers_own.take()
+    };
+    // Beim Öffnen gab es keine Datei: liegt beim Speichern doch eine da, ist sie fremd.
+    command(&shell, cx, FileCommand::Open(Some(file.clone())));
+    assert_eq!(save(cx, midi_map(track, false)), Some(false));
+    let status = shell.read_with(cx, |s, _| s.status.as_ref().unwrap().0.to_string());
+    assert_eq!(status, "beiseite");
+    assert_eq!(save(cx, midi_map(track, true)), Some(true), "geschrieben");
+    assert_eq!(save(cx, MidiMap::default()), Some(true), "gelöscht");
+    assert_eq!(save(cx, midi_map(track, false)), Some(false), "keine da");
+
+    command(&shell, cx, FileCommand::New);
+    command(&shell, cx, FileCommand::Open(Some(file)));
+    assert_eq!(save(cx, midi_map(track, true)), Some(true), "gelesen");
+
+    // Speichern unter: neben der neuen Datei kann eine fremde liegen.
+    command(&shell, cx, FileCommand::SaveAs);
+    pick(cx, "/projects/Song");
+    assert_eq!(store.state().controllers_own.take(), Some(false));
 }

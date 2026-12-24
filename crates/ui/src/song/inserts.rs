@@ -8,6 +8,7 @@
 use rustdaw_model::{INSERT_SLOTS, PluginCables, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
+use crate::mixer::full::insert_move::SlotOrder;
 use crate::song::plugin_choice::fits;
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 
@@ -28,7 +29,7 @@ impl From<&Effect> for Slot {
 
 /// Die eingebauten Effekte in der Reihenfolge der Auswahl. Dahinter kommen die installierten
 /// Plugins, siehe [`crate::song::plugin_choice`].
-pub const EFFECTS: [Effect; 13] = [
+pub const EFFECTS: [Effect; 48] = [
     Effect {
         short: "EQ",
         long: "Equalizer",
@@ -80,6 +81,146 @@ pub const EFFECTS: [Effect; 13] = [
     Effect {
         short: "Denoise",
         long: "Rauschunterdrückung",
+    },
+    Effect {
+        short: "Pre 73",
+        long: "Vorverstärker mit EQ",
+    },
+    Effect {
+        short: "Kanal E",
+        long: "Kanalzug",
+    },
+    Effect {
+        short: "P1 EQ",
+        long: "Passiver Röhren EQ",
+    },
+    Effect {
+        short: "Dyn EQ",
+        long: "Dynamischer Equalizer",
+    },
+    Effect {
+        short: "Vintage",
+        long: "Kompressor, vier Bauarten",
+    },
+    Effect {
+        short: "V Comp",
+        long: "Kompressor für Stimme",
+    },
+    Effect {
+        short: "Rider",
+        long: "Pegel der Stimme halten",
+    },
+    Effect {
+        short: "Multi 4",
+        long: "Kompressor, vier Bänder",
+    },
+    Effect {
+        short: "MV Lift",
+        long: "Leises anheben",
+    },
+    Effect {
+        short: "Maxi",
+        long: "Maximizer",
+    },
+    Effect {
+        short: "Soft Clip",
+        long: "Fängt Spitzen weich ab",
+    },
+    Effect {
+        short: "Trans",
+        long: "Transienten formen",
+    },
+    Effect {
+        short: "NS Eins",
+        long: "Rauschen senken",
+    },
+    Effect {
+        short: "X Brumm",
+        long: "Netzbrummen entfernen",
+    },
+    Effect {
+        short: "X Klick",
+        long: "Knackser entfernen",
+    },
+    Effect {
+        short: "Tune",
+        long: "Tonhöhen Korrektur",
+    },
+    Effect {
+        short: "Pitch",
+        long: "Tonhöhe und Formanten",
+    },
+    Effect {
+        short: "Doubler",
+        long: "Stimmen verdoppeln",
+    },
+    Effect {
+        short: "Vocoder",
+        long: "Vocoder",
+    },
+    Effect {
+        short: "Band",
+        long: "Bandmaschine",
+    },
+    Effect {
+        short: "Konsole",
+        long: "Mischpult Wärme",
+    },
+    Effect {
+        short: "Amp",
+        long: "Verstärker und Box",
+    },
+    Effect {
+        short: "Exciter",
+        long: "Obertöne für Höhen",
+    },
+    Effect {
+        short: "R Bass",
+        long: "Obertöne für Bass",
+    },
+    Effect {
+        short: "S Breite",
+        long: "Stereo Breite",
+    },
+    Effect {
+        short: "Tremolo",
+        long: "Tremolo und Auto Pan",
+    },
+    Effect {
+        short: "Filter",
+        long: "Auto Filter",
+    },
+    Effect {
+        short: "Bandecho",
+        long: "Echo mit Bandklang",
+    },
+    Effect {
+        short: "Plate",
+        long: "Hallplatte",
+    },
+    Effect {
+        short: "Lin EQ",
+        long: "EQ mit wenig Phasendrehung",
+    },
+    Effect {
+        short: "Raum",
+        long: "Berechneter Raumhall",
+    },
+    Effect {
+        short: "Stereo M",
+        long: "Stereo aus Mono",
+    },
+    Effect {
+        short: "Pedal",
+        long: "Verzerrer Pedale",
+    },
+    Effect {
+        short: "Frische",
+        long: "Obertöne in fünf Bändern",
+    },
+    Effect {
+        short: "Atem",
+        long: "Atem leiser machen",
     },
 ];
 
@@ -231,14 +372,13 @@ impl Edit for SetSlotEdit {
 }
 
 impl MoveSlotEdit {
-    /// Tauscht die beiden Plätze, fehlende Spur oder Platz außerhalb lassen alles unberührt.
-    fn swap(&self, project: &mut Project) {
-        let Some(track) = project.track_mut(self.track) else {
-            return;
-        };
-        if self.from < INSERT_SLOTS && self.to < INSERT_SLOTS {
-            track.inserts.swap(self.from, self.to);
-        }
+    /// Der Tausch der beiden Plätze, hin und zurück derselbe.
+    fn order(&self) -> SlotOrder {
+        SlotOrder::new(self.track, |slots| {
+            if self.from < slots.len() && self.to < slots.len() {
+                slots.swap(self.from, self.to);
+            }
+        })
     }
 }
 
@@ -248,11 +388,15 @@ impl Edit for MoveSlotEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        self.swap(project);
+        self.order().apply(project);
     }
 
     fn revert_project(&self, project: &mut Project) {
-        self.swap(project);
+        self.order().apply(project);
+    }
+
+    fn slot_order(&self, _redo: bool) -> Option<SlotOrder> {
+        Some(self.order())
     }
 
     fn label(&self) -> String {
@@ -448,6 +592,15 @@ mod tests {
     }
 
     #[test]
+    fn name_and_description_fit_side_by_side_into_the_menu() {
+        for e in &EFFECTS {
+            let chars = e.short.chars().count() + e.long.chars().count();
+            let width = chars as f32 * 6.5 + 2.0 * crate::design::INSERT_MENU_PAD_X;
+            assert!(width <= crate::design::INSERT_MENU_W, "{}", e.short);
+        }
+    }
+
+    #[test]
     fn every_builtin_has_a_parameter_table() {
         use crate::fx_params::FxKind;
         let without: Vec<&str> = EFFECTS
@@ -459,10 +612,10 @@ mod tests {
     }
 
     #[test]
-    fn effects_list_has_the_thirteen_builtins_with_unique_short_names() {
+    fn effects_list_keeps_the_first_thirteen_and_has_unique_short_names() {
         let shorts: Vec<&str> = EFFECTS.iter().map(|e| e.short).collect();
         assert_eq!(
-            shorts,
+            shorts[..13],
             [
                 "EQ",
                 "Comp",

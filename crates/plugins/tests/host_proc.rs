@@ -278,3 +278,36 @@ fn soak_ten_instances() {
         println!("Instanz {}: {} verpasst", control.pid(), control.misses());
     }
 }
+
+/// Presets im Plugin und in Dateien, sortiert, ohne die für andere Plugins.
+#[test]
+fn presets_come_from_the_plugin_and_from_files() {
+    let dir = test_plugins().with_file_name("clap presets");
+    std::fs::create_dir_all(dir.join("Bank")).unwrap();
+    std::fs::write(dir.join("Bank/Laut.test.gain"), "3").unwrap();
+    std::fs::write(dir.join("Bank/kaputt.Test.gain"), "nichts").unwrap();
+    std::fs::write(dir.join("Lies mich.txt"), "2").unwrap();
+    // Eine Schleife aus Links endet.
+    let _ = std::os::unix::fs::symlink(&dir, dir.join("Bank/Schleife"));
+
+    let (mut control, mut audio) = start(GAIN_ID, 64);
+    assert!(control.load_preset(0).is_err(), "noch nicht gelesen");
+    assert_eq!(
+        control.presets().unwrap(),
+        ["Halb", "kaputt", "Laut"],
+        "ohne Endung"
+    );
+    let input = ramp(64);
+    for (index, gain) in [(0, 0.5), (2, 3.0)] {
+        control.load_preset(index).unwrap();
+        assert!(control.status().unwrap().changed);
+        let params = control.params().unwrap();
+        assert_eq!(params[0].value, f64::from(gain));
+        let (got, out, _) = process(&mut audio, &input, SLACK);
+        assert_eq!((got, out), (Processed::Wet, scaled(&input.0, gain)));
+    }
+    assert!(matches!(control.load_preset(1), Err(HostError::Failed(_))));
+    assert!(control.load_preset(3).is_err());
+    let (mut mono, _audio) = start(MONO_ID, 64);
+    assert!(mono.presets().unwrap().is_empty());
+}

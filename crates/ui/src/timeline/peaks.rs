@@ -180,6 +180,8 @@ pub fn column_count(length: Tick, level: i32) -> usize {
 struct PeakKey {
     clip: ClipId,
     columns: usize,
+    /// Mit mehreren Tempo Punkten hängt der Ausschnitt an der Lage des Clips.
+    start: u64,
     offset: u64,
     asset: Option<AssetId>,
 }
@@ -220,6 +222,7 @@ impl PeakCache {
         let key = PeakKey {
             clip: clip.id,
             columns,
+            start: clip.start.0,
             offset: clip.offset.0,
             asset: match clip.content {
                 ClipContent::Audio { asset, .. } => Some(asset),
@@ -246,6 +249,11 @@ impl PeakCache {
     pub fn retain_clips(&mut self, keep: impl Fn(ClipId) -> bool) {
         self.entries.retain(|key| keep(key.clip));
         self.waves.retain_clips(keep);
+    }
+
+    /// Vergisst alles, etwa nach einem Tempo Wechsel: er ändert, was unter einem Clip liegt.
+    pub fn clear(&mut self) {
+        self.retain_clips(|_| false);
     }
 
     /// Zahl der gespeicherten Puffer.

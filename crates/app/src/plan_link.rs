@@ -27,7 +27,7 @@
 //! ([`LaneKind`]). Es stellt dafür drei Dinge her: (1) Bei einer Insert Lane holt ein neuer
 //! Override den festen Wert des Parameters in die Engine zurück (der Effekt steht sonst auf dem
 //! letzten Wert der Lane). (2) Ein neuer Plan, dem eine Insert Lane der letzten fehlt (entfernt,
-//! Modus Aus), holt ebenfalls den festen Wert zurück, nötigenfalls über eine frische Instanz
+//! Modus Aus), holt ebenfalls den festen Wert zurück, bei einem nie bewegten Regler den Startwert
 //! (siehe `InsertMirror::restore_param`). (3) Die Brücke fragt über
 //! [`PlanInbox::has_master_lane`], ob der Plan eine Master Lautstärke Lane hat.
 //!
@@ -43,7 +43,7 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
-use crate::insert_sync::{InsertMirror, TrackInserts};
+use crate::insert_sync::{Hold, InsertMirror, TrackInserts};
 use crate::master_sync::{MasterMirror, MasterSlots};
 use crate::plugin_rack::PluginRack;
 use rustdaw_engine::InsertKind;
@@ -210,6 +210,12 @@ impl PlanInbox {
         self.rack = Some(rack);
     }
 
+    /// Hält Reglerwerte aller Ketten zurück, solange `hold` sie nennt.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.inserts.set_hold(hold);
+        self.master.set_hold(hold);
+    }
+
     /// Setzt den Empfänger für die Rate einer neuen Engine (siehe [`PlanInbox::engine_changed`]).
     pub fn on_engine_rate(&mut self, listener: impl FnMut(u32) + 'static) {
         self.rate_listener = Some(Box::new(listener));
@@ -371,7 +377,7 @@ impl PlanInbox {
 
     /// Ein Reglerwert der Oberfläche für den Insert Platz `slot` der Spur `track` mit der Art
     /// `kind`. Geht sofort an die Engine, wenn die Spur im laufenden Plan diese Art im Platz hat,
-    /// sonst, sobald es so weit ist.
+    /// sonst, sobald es so weit ist. `true`, wenn der Wert zurückgehalten wird.
     pub fn set_insert_param(
         &mut self,
         tx: &mut CommandSender,
@@ -380,14 +386,16 @@ impl PlanInbox {
         kind: InsertKind,
         param: u8,
         value: f32,
-    ) {
+    ) -> bool {
         self.receive();
         self.inserts.set_param(track, slot, kind, param, value);
         self.inserts.reconcile(tx, self.rack.as_deref());
+        self.inserts.is_waiting(track, slot, param)
     }
 
     /// Ein Reglerwert der Oberfläche für den Master Platz `slot` mit der Art `kind`. Geht sofort
-    /// an die Engine, wenn der Platz diese Art trägt, sonst, sobald es so weit ist.
+    /// an die Engine, wenn der Platz diese Art trägt, sonst, sobald es so weit ist. `true`, wenn der
+    /// Wert zurückgehalten wird.
     pub fn set_master_insert_param(
         &mut self,
         tx: &mut CommandSender,
@@ -395,10 +403,11 @@ impl PlanInbox {
         kind: InsertKind,
         param: u8,
         value: f32,
-    ) {
+    ) -> bool {
         self.receive();
         self.master.set_param(slot, kind, param, value);
         self.master.reconcile(tx, self.rack.as_deref());
+        self.master.is_waiting(slot, param)
     }
 
     /// Tempo Tabelle des Plans, den die Engine zuletzt bekam, und seine Rate. Ohne Plan `None`.
@@ -757,14 +766,14 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_lane_without_a_known_fixed_value_rebuilds_the_effect() {
+    fn a_removed_lane_without_a_known_fixed_value_brings_the_start_value_back() {
         let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
         out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
         inbox.deliver(&mut tx);
         let sent = drain(&mut rx);
-        // Eine frische Instanz mit Startwerten, dann der bekannte Wert von Parameter 0.
-        assert_eq!(kinds(&sent), vec![Some(InsertKind::Limiter)]);
-        assert_eq!(params(&sent), vec![(0, -12.0)]);
+        // Dieselbe Instanz, der Startwert der Rückstellzeit.
+        assert!(kinds(&sent).is_empty());
+        assert_eq!(params(&sent), vec![(1, 100.0)]);
     }
 
     #[test]
@@ -836,6 +845,77 @@ mod tests {
                 .any(|c| matches!(c, Command::SetLaneOverride { lane: 5, on: true })),
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn held_values_wait_on_every_chain_and_only_the_last_one_counts() {
+        let limiter = InsertKind::Limiter;
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        out.send_master(limiter_slot()[0].slots);
+        inbox.deliver(&mut tx);
+        drain(&mut rx);
+        inbox.set_hold(Some(|kind, param| {
+            (kind, param) == (InsertKind::Limiter, 0)
+        }));
+        for value in [-6.0, -3.0] {
+            inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, value);
+            inbox.set_master_insert_param(&mut tx, 0, limiter, 0, value - 1.0);
+        }
+        assert!(params(&drain(&mut rx)).is_empty(), "wartet");
+        // Andere Regler gehen weiter sofort durch.
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 1, 50.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 1, 60.0);
+        assert_eq!(params(&drain(&mut rx)), vec![(1, 50.0), (1, 60.0)]);
+        // Eine frische Instanz bekommt ihren Wert, sie hatte noch keinen anderen.
+        inbox.engine_changed(48_000);
+        out.send_plan(insert_plan(2, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let fresh = params(&drain(&mut rx));
+        assert!(
+            fresh.contains(&(0, -3.0)) && fresh.contains(&(0, -4.0)),
+            "{fresh:?}"
+        );
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, -9.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -10.0);
+        assert!(params(&drain(&mut rx)).is_empty(), "wartet wieder");
+        inbox.set_hold(None);
+        inbox.deliver(&mut tx);
+        assert_eq!(params(&drain(&mut rx)), vec![(0, -9.0), (0, -10.0)]);
+    }
+
+    /// Eine gelöschte Lane bringt nur ihren eigenen Regler zurück, ein zurückgehaltener Wert käme
+    /// sonst mitten in der Aufnahme an.
+    #[test]
+    fn a_removed_lane_does_not_let_a_held_value_through() {
+        let limiter = InsertKind::Limiter;
+        // Die Lane führt Parameter 1, den die Oberfläche nie gesetzt hat.
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        out.send_master(limiter_slot()[0].slots);
+        let mut both = insert_plan(2, Some(1));
+        both.lanes.push(PlanLane {
+            id: 6,
+            target: PlanTarget::MasterInsert {
+                slot: 0,
+                param: 1,
+                kind: limiter,
+            },
+            ..both.lanes[0].clone()
+        });
+        out.send_plan(both, vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -13.0);
+        drain(&mut rx);
+        inbox.set_hold(Some(|_, param| param == 0));
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, -3.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -4.0);
+        out.send_plan(insert_plan(3, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let sent = drain(&mut rx);
+        assert!(kinds(&sent).is_empty());
+        assert_eq!(params(&sent), vec![(1, 100.0); 2], "Spur und Master");
+        inbox.set_hold(None);
+        inbox.deliver(&mut tx);
+        assert_eq!(params(&drain(&mut rx)), vec![(0, -3.0), (0, -4.0)]);
     }
 
     #[test]

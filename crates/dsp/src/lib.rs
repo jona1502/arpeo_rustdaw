@@ -40,6 +40,8 @@ pub mod limiter;
 pub mod osc;
 /// Phaser aus 4 bis 12 Allpass Stufen mit Rueckkopplung und LFO.
 pub mod phaser;
+/// Studio Effekte mit gemeinsamer Reglertabelle.
+pub mod rack;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
 /// Sampler Instrument mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.

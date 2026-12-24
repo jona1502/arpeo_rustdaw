@@ -6,6 +6,7 @@ mod delay_taps;
 pub mod engine;
 pub mod external;
 pub mod graph;
+mod guide;
 pub mod insert;
 mod lane_eval;
 pub mod live;
@@ -16,6 +17,7 @@ pub mod plan;
 mod plan_mix;
 mod playback;
 pub mod position;
+pub mod reduction;
 mod stream;
 pub mod tap;
 
@@ -27,6 +29,7 @@ pub use engine::{
     Track, command_queue, demo_engine,
 };
 pub use external::{ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport};
+pub use guide::{Guide, NoteStep};
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use live::{LIVE_BLOCK_EVENTS, LIVE_RING_EVENTS, LiveKind, LiveNote, LiveNoteInput};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
@@ -41,6 +44,8 @@ pub use plan::{
 pub use plan_mix::{OVERRIDE_RELEASE_MS, PLAN_MIX_TRACKS, PlanTrackValue};
 pub use playback::LANE_MIN_STEP_FRAMES;
 pub use position::{Motion, PositionReader, SongPosition, TapAnchor};
+pub use reduction::ReductionReader;
 pub use rustdaw_dsp::denormal::enable_ftz_daz;
+pub use rustdaw_dsp::rack::{PitchKey, PitchReading, PitchTone};
 pub use stream::{StreamCell, StreamKey};
 pub use tap::{MasterTap, TAP_FRAMES};

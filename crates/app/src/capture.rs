@@ -646,7 +646,9 @@ mod tests {
         core.start_take(&path, latency(&e)).unwrap();
         assert!(core.taking());
         let mut out = Vec::new();
-        for _ in 0..10 {
+        // Zusammen unter zwei Sekunden: so viel fasst der Puffer, auch wenn der Schreiber auf einer
+        // vollen Maschine nie an die Reihe kommt.
+        for _ in 0..9 {
             out.extend(render(&mut e, 0.2));
             core.step();
         }

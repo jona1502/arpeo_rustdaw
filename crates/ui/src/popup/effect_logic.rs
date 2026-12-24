@@ -1,13 +1,17 @@
 //! Logik der Effektfenster: welche Fenster offen sind, ihre Reihenfolge, Position und Titel.
 //!
 //! Reine Logik ohne gpui. Ein Effektfenster gehört zu einem belegten Insert Platz, also zu
-//! Spur und Platz ([`Key`]). Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
+//! Spur und Platz ([`Key`]), und zieht mit, wenn sein Effekt den Platz wechselt. Die Ansicht in [`crate::popup::effect`] zeichnet nur, was hier
 //! entschieden wird.
 
+use crate::fx_look::{Plan, Width};
+use crate::fx_params::FxKind;
 use crate::popup::effect_cables::Wiring;
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
+
+use crate::mixer::full::insert_move::SlotOrder;
 
 /// Wem eine Insert Kette gehört: einer Spur oder dem Master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,29 +49,33 @@ pub type Key = (InsertOwner, usize);
 const CASCADE: f32 = 28.0;
 /// Obere Kante des ersten neuen Fensters in Pixeln.
 const DEFAULT_Y: f32 = 120.0;
-/// Breite eines Effektfensters in Pixeln.
-pub const EFFECT_W: f32 = 380.0;
+/// Breite eines Effektfensters in Pixeln: Platz für den Titel neben Bypass, Presets und
+/// Zurücksetzen.
+pub const EFFECT_W: f32 = 460.0;
 /// Höhe der Titelleiste in Pixeln.
 pub const EFFECT_TITLE_H: f32 = 30.0;
 /// Breite des EQ Fensters in Pixeln: Platz für Kurve, Spektrum und Beschriftung (ADR 0050).
-pub const EQ_WINDOW_W: f32 = 704.0;
+pub const EQ_WINDOW_W: f32 = Width::Large.window();
 /// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
-pub const EQ_WINDOW_H: f32 = 690.0;
+pub const EQ_WINDOW_H: f32 = 650.0;
 
-/// Breite und Höhe des Fensters für den Effekt `effect`. Fenster ohne eigene Größe zählen nur
-/// mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
+/// Breite und Höhe des Fensters für den Effekt `effect`, bei eingebauten nach ihrem Aufbau
+/// ([`Plan`]). Andere Fenster zählen nur mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
 pub fn window_size(effect: &str) -> (f32, f32) {
-    match effect {
-        "EQ" => (EQ_WINDOW_W, EQ_WINDOW_H),
-        _ => (EFFECT_W, EFFECT_TITLE_H),
+    match FxKind::from_name(effect) {
+        Some(FxKind::Eq) => (EQ_WINDOW_W, EQ_WINDOW_H),
+        Some(kind) => Plan::of(kind).size(),
+        None => (EFFECT_W, EFFECT_TITLE_H),
     }
 }
 
 /// Was die Ansicht über den Effekt eines Platzes wissen muss.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectInfo {
-    /// Titel der Titelleiste, siehe [`effect_title`].
+    /// Titel samt Spur und Platz, siehe [`effect_title`].
     pub title: String,
+    /// Spur und Platz, in der Titelleiste blass hinter dem Namen, siehe [`effect_place`].
+    pub place: String,
     /// Name des Effekts, etwa "EQ".
     pub effect: String,
     /// Ob der Effekt umgangen wird.
@@ -81,11 +89,16 @@ pub struct EffectInfo {
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
 /// darüber hinaus steht "?".
 pub fn effect_title(track_name: &str, slot: usize, effect: &str) -> String {
+    format!("{} \u{b7} {effect}", effect_place(track_name, slot))
+}
+
+/// Spur und Platz: "Bass · Insert C".
+pub fn effect_place(track_name: &str, slot: usize) -> String {
     let letter = u8::try_from(slot)
         .ok()
         .filter(|&i| i < 10)
         .map_or('?', |i| char::from(b'A' + i));
-    format!("{track_name} \u{b7} Insert {letter} \u{b7} {effect}")
+    format!("{track_name} \u{b7} Insert {letter}")
 }
 
 /// Beschriftungen der Regler Attrappen für den Effekt `effect`. Unbekannte Effekte bekommen
@@ -138,11 +151,18 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     };
     Some(EffectInfo {
         title: effect_title(owner_name, key.1, name),
+        place: effect_place(owner_name, key.1),
         effect: name.clone(),
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
         wiring: None,
     })
+}
+
+/// Zieht die Einträge je Platz mit ihren Effekten um.
+pub fn moved_keys<T>(map: HashMap<Key, T>, order: &SlotOrder) -> HashMap<Key, T> {
+    let moved = map.into_iter().map(|(key, v)| (order.moved(key), v));
+    moved.collect()
 }
 
 /// Die offenen Effektfenster, ihre Stapelreihenfolge und die gemerkten Positionen.
@@ -243,6 +263,15 @@ impl EffectWindows {
         }
     }
 
+    /// Zieht Fenster und gemerkte Positionen mit ihren Effekten um.
+    pub fn reorder(&mut self, order: &SlotOrder) {
+        for key in &mut self.order {
+            *key = order.moved(*key);
+        }
+        self.remembered = moved_keys(std::mem::take(&mut self.remembered), order);
+        self.sizes = moved_keys(std::mem::take(&mut self.sizes), order);
+    }
+
     /// Schließt alle Fenster, deren Platz leer oder deren Spur weg ist (Entfernen, Undo,
     /// Spur gelöscht). Gibt die geschlossenen zurück.
     pub fn sync(&mut self, project: &Project) -> Vec<Key> {
@@ -328,6 +357,7 @@ mod tests {
         let p = project();
         let i = info(&p, A).expect("belegt");
         assert_eq!(i.title, "Bass \u{b7} Insert C \u{b7} EQ");
+        assert_eq!(i.place, "Bass \u{b7} Insert C");
         assert_eq!(i.effect, "EQ");
         assert!(!i.bypass);
         assert!(info(&p, B).expect("belegt").bypass);
@@ -443,8 +473,10 @@ mod tests {
     }
 
     #[test]
-    fn the_eq_window_is_larger_and_the_others_keep_the_small_size() {
-        assert_eq!(window_size("Comp"), (EFFECT_W, EFFECT_TITLE_H));
+    fn built_in_effects_follow_their_plan_and_the_others_keep_the_small_size() {
+        assert_eq!(window_size("Fremd"), (EFFECT_W, EFFECT_TITLE_H));
+        let comp = Plan::of(FxKind::Compressor);
+        assert_eq!(window_size("Comp"), comp.size());
         let (w, h) = window_size("EQ");
         assert!(
             w >= 640.0 + 40.0,
@@ -472,8 +504,8 @@ mod tests {
     fn windows_remember_their_size_for_the_position() {
         let mut w = EffectWindows::default();
         w.open(A, VIEW);
-        w.move_to(A, (900.0, 300.0), VIEW);
-        assert_eq!(w.position(A, VIEW), Some((900.0, 300.0)));
+        w.move_to(A, (800.0, 300.0), VIEW);
+        assert_eq!(w.position(A, VIEW), Some((800.0, 300.0)));
         w.set_size(A, window_size("EQ"));
         let (ew, eh) = window_size("EQ");
         assert_eq!(

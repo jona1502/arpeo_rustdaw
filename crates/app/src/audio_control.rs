@@ -745,16 +745,18 @@ impl AudioController {
             };
             state.queue.extend(event);
         }
-        // Der MIDI Port: Verlust und Rückkehr kommen als Meldung.
-        let midi_notices = {
+        // Verlust und Rückkehr des MIDI Ports und wartende Latenzen kommen als Meldung.
+        let notices = {
             let mut core = self.parts.core.borrow_mut();
             core.poll_midi(now);
-            core.take_midi_status()
+            let mut notices = core.take_midi_status();
+            notices.extend(core.take_latency_hint());
+            notices
         };
         self.state
             .borrow_mut()
             .queue
-            .extend(midi_notices.into_iter().map(AudioEvent::Notice));
+            .extend(notices.into_iter().map(AudioEvent::Notice));
         // Erst herausnehmen, damit `sink` die Steuerung wieder aufrufen darf.
         let events: Vec<AudioEvent> = self.state.borrow_mut().queue.drain(..).collect();
         for event in events {

@@ -4,7 +4,7 @@ Status: angenommen. Ändert `engine` (Spur A) und `app`, weder `model` noch `pro
 
 ## Problem
 
-Die Rauschunterdrückung verzögert um 1024 Frames (rund 21 ms bei 48 kHz), der Limiter um 1 ms. Nichts glich das auf den Spur Inserts aus: eine Spur mit Denoise lief hörbar hinter den anderen, und parallele Wege über Sends ergaben Kammfilter.
+Die Rauschunterdrückung verzögerte damals um 1024 Frames (rund 21 ms bei 48 kHz, heute 128), der Limiter um 1 ms (heute 0,5). Nichts glich das auf den Spur Inserts aus: eine Spur mit Denoise lief hörbar hinter den anderen, und parallele Wege über Sends ergaben Kammfilter.
 
 ## Entscheidung
 
@@ -29,7 +29,7 @@ Je Platz (128) eine Stereo Leitung für den eigenen Inhalt, eine hinter dem Fade
 
 Legt ein neuer Plan die Spuren in eine andere Reihenfolge, folgen während des Ausgleichs auch die Fader und Send Rampen der Insert Kette. Sonst käme die Rampe einer anderen Spur um die Verzögerung später als Knack aus der Leitung.
 
-**Grenze:** `MAX_COMPENSATION_FRAMES` = 8192 Frames je Leitung (rund 170 ms bei 48 kHz, acht Rauschunterdrückungen in Reihe). Braucht ein Weg mehr, gleicht er bis dorthin aus, der Rest bleibt versetzt. `LatencyReader::saturated` meldet das, die app schreibt eine Zeile ins Protokoll. Kein Panic, keine Allokation.
+**Grenze:** `MAX_COMPENSATION_FRAMES` = 8192 Frames je Leitung (rund 170 ms bei 48 kHz, damals acht Rauschunterdrückungen in Reihe). Braucht ein Weg mehr, gleicht er bis dorthin aus, der Rest bleibt versetzt. `LatencyReader::saturated` meldet das, die app schreibt eine Zeile ins Protokoll. Kein Panic, keine Allokation.
 
 ### Ohne Knack
 
@@ -97,7 +97,7 @@ Das sind rund 3 µs bei 128 Spuren, 0,1 % des Budgets. Mit EQ und Kompressor auf
 ## Offen
 
 * Automation wirkt an ihrer Stelle im Weg und wird nicht mit verschoben: auf einer ausgeglichenen Spur greifen Pegel, Pan und Mute Lanes bis zu `M` Frames früher im Material.
-* Monitoring und Live Noten laufen über denselben Ausgleich, wer mit Denoise im Projekt einspielt, hört sich um die Latenz verspätet. Ein Modus mit niedriger Latenz fehlt.
+* Monitoring und Live Noten laufen über denselben Ausgleich, wer mit Denoise im Projekt einspielt, hört sich um die Latenz verspätet. Seit [0074](0074-latenz-im-betrieb.md) wartet eine überwachte Spur mit umgeschaltetem Effekt nicht mehr auf die anderen.
 * Die Spuren des Testmusters werden nicht ausgeglichen.
 * Die Meter messen vor dem Ausgleich.
 * Die 2x Überabtastung der Sättigung meldet keine Latenz.

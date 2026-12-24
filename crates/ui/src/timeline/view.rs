@@ -261,7 +261,7 @@ pub enum TimelineEvent {
     ToolChanged(Tool),
 }
 
-/// Audio Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
+/// Audio oder MIDI Dateien wurden auf die Zeitleiste abgelegt. Die Ansicht legt selbst nichts an, der
 /// Besitzer (die Song Seite) ruft damit `SongPage::import_files`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilesDropped {
@@ -355,7 +355,8 @@ struct Menu {
     target: MenuTarget,
 }
 
-/// Breite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern.
+/// Mindestbreite des Clip Kontextmenüs, sie fasst die Zeile mit den Farbfeldern. Lange
+/// Einträge machen es breiter.
 const CLIP_MENU_W: f32 = 204.0;
 /// Kantenlänge eines Farbfelds im Clip Kontextmenü.
 const SWATCH: f32 = 16.0;
@@ -685,6 +686,9 @@ impl TimelineView {
                 .iter()
                 .any(|t| t.clips.iter().any(|c| c.id == id))
         });
+        if project.tempo_map != self.project.tempo_map {
+            self.peaks.borrow_mut().clear();
+        }
         self.selection.retain_existing(&project);
         self.retain_chord_selection(&project);
         // Die Songlänge folgt den Clips, die Wiedergabe schleift am Ende des letzten.
@@ -2370,7 +2374,9 @@ impl TimelineView {
     ) -> impl IntoElement {
         let t = self.theme;
         let mut menu = div()
-            .w(px(CLIP_MENU_W))
+            .debug_selector(|| "clip-menu".into())
+            .min_w(px(CLIP_MENU_W))
+            .whitespace_nowrap()
             .py(px(4.0))
             .bg(Hsla::from(t.panel))
             .border_1()
@@ -2419,7 +2425,12 @@ impl TimelineView {
                             this.on_clip_menu(item, window, cx);
                         }),
                     )
-                    .child(item.label()),
+                    .child(
+                        div()
+                            .debug_selector(|| format!("clip-menu-{ix}"))
+                            .flex_none()
+                            .child(item.label()),
+                    ),
             );
         }
         if is_audio && self.transient_on {
@@ -2601,5 +2612,32 @@ mod tests {
         assert_eq!(key_context_for(false), KEY_CONTEXT);
         assert_eq!(key_context_for(true), "ArrangeInput");
         assert_ne!(key_context_for(true), KEY_CONTEXT);
+    }
+
+    #[gpui::test]
+    fn every_entry_of_the_clip_menu_fits_into_it(cx: &mut gpui::TestAppContext) {
+        use crate::layout_tests::{assert_inside, bounds};
+        let project = Arc::new(crate::song::demo::demo_project());
+        let track = &project.tracks[0];
+        let (track, clip) = (track.id, track.clips[0].id);
+        let (view, cx) = cx.add_window_view(|_, _| TimelineView::new(project, Theme::dark()));
+        view.update(cx, |view, cx| {
+            view.transient_on = true;
+            view.menu = Some(Menu {
+                at: gpui::point(px(40.0), px(40.0)),
+                target: MenuTarget::Clip {
+                    track,
+                    clip,
+                    playhead: Tick(0),
+                    split: Tick(960),
+                },
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let menu = bounds(cx, "clip-menu");
+        for ix in 0..10 {
+            assert_inside(cx, &format!("clip-menu-{ix}"), menu);
+        }
     }
 }

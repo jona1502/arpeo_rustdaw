@@ -232,7 +232,7 @@ Zuständig für alles, was man sieht und bedient.
 * [ ] Drum Rack Pads
 * [ ] Browser Version 2 mit Tags, Suche, Favoriten und Hot Swap
 * [ ] Aufnahme von Session in Arrangement
-* [ ] Controller Zuweisung per MIDI Learn
+* [x] Controller Zuweisung per MIDI Learn
 * [ ] Lernansicht mit interaktiven Modulen
 
 **Fertig, wenn** man live Clips startet, Racks mit einem Regler verändert und das Ergebnis in die Timeline aufnimmt.

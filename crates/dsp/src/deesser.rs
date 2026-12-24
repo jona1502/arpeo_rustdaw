@@ -20,6 +20,7 @@
 use crate::biquad::{Biquad, FilterKind};
 use crate::effect::Effect;
 use crate::sanitize::{flush_denormal, sanitize};
+use crate::smooth::{Switched, ramp_len};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 /// Abfallzeit des Spitzen Detektors in Sekunden.
@@ -30,6 +31,8 @@ const MIN_LEVEL: f32 = 1e-6;
 const DB_TO_NEPER: f32 = std::f32::consts::LN_10 / 20.0;
 /// Lage der Weiche im Split Modus relativ zur Mittenfrequenz des Bandpasses.
 const SPLIT_FACTOR: f32 = 0.7;
+/// Dauer jeder Blende beim Wechsel eines Wahlwerts in Sekunden.
+const SWITCH_SECS: f32 = 0.008;
 const MIN_SR: f32 = 8_000.0;
 const MAX_SR: f32 = 768_000.0;
 
@@ -67,13 +70,16 @@ pub struct DeEsser {
     sr: f32,
     freq_hz: f32,
     q: f32,
-    filter: DetectorFilter,
+    /// Detektor Filter, Wirkung und Hoermodus.
+    choice: Switched<(DetectorFilter, DeEsserMode, bool)>,
+    /// Ob der Hoermodus vor der laufenden Blende an war.
+    listened: bool,
+    /// Vor dem ersten Sample gelten neue Werte ohne Uebergang.
+    primed: bool,
     threshold_db: f32,
     ratio: f32,
     attack_ms: f32,
     release_ms: f32,
-    mode: DeEsserMode,
-    listen: bool,
     // Abgeleitete Koeffizienten
     attack_coef: f32,
     release_coef: f32,
@@ -113,13 +119,13 @@ impl DeEsser {
             sr,
             freq_hz: 6500.0,
             q: 2.0,
-            filter: DetectorFilter::BandPass,
+            choice: Switched::new((DetectorFilter::BandPass, DeEsserMode::Wideband, false), 1),
+            listened: false,
+            primed: false,
             threshold_db: -30.0,
             ratio: 4.0,
             attack_ms: 0.5,
             release_ms: 50.0,
-            mode: DeEsserMode::Wideband,
-            listen: false,
             attack_coef: 0.0,
             release_coef: 0.0,
             detector_decay: 0.0,
@@ -149,8 +155,8 @@ impl DeEsser {
 
     /// Form des Detektor Filters.
     pub fn set_filter(&mut self, filter: DetectorFilter) {
-        self.filter = filter;
-        self.update_filters();
+        let (_, mode, listen) = self.choice.wanted();
+        self.choose((filter, mode, listen));
     }
 
     /// Schwelle in dB (-60 bis 0), gemessen am Pegel des Detektor Bandes.
@@ -177,12 +183,21 @@ impl DeEsser {
 
     /// Wirkung der Absenkung, siehe [`DeEsserMode`].
     pub fn set_mode(&mut self, mode: DeEsserMode) {
-        self.mode = mode;
+        let (filter, _, listen) = self.choice.wanted();
+        self.choose((filter, mode, listen));
     }
 
     /// Hoermodus: die Ausgabe ist das Detektor Band, zum Einstellen der Frequenz.
     pub fn set_listen(&mut self, listen: bool) {
-        self.listen = listen;
+        let (filter, mode, _) = self.choice.wanted();
+        self.choose((filter, mode, listen));
+    }
+
+    fn choose(&mut self, choice: (DetectorFilter, DeEsserMode, bool)) {
+        self.choice.set(choice, !self.primed);
+        if !self.primed {
+            self.update_filters();
+        }
     }
 
     /// Aktuelle Absenkung in dB als positive Zahl, fuer die Anzeige.
@@ -194,22 +209,27 @@ impl DeEsser {
     fn update_coefs(&mut self) {
         self.attack_coef = time_coef(self.attack_ms, self.sr);
         self.release_coef = time_coef(self.release_ms, self.sr);
+        self.choice.set_len(ramp_len(SWITCH_SECS, self.sr));
         self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
     }
 
     fn update_filters(&mut self) {
-        let (kind, q, split_hz) = match self.filter {
+        let (kind, q, split_hz) = match self.choice.get().0 {
             DetectorFilter::BandPass => (FilterKind::BandPass, self.q, self.freq_hz * SPLIT_FACTOR),
             DetectorFilter::HighPass => (FilterKind::HighPass, FRAC_1_SQRT_2, self.freq_hz),
         };
         for f in [&mut self.det_l, &mut self.det_r] {
             f.set_kind(kind);
             f.set_params(self.freq_hz, q, 0.0);
-            f.snap();
+            if !self.primed {
+                f.snap();
+            }
         }
         for f in self.split_l.iter_mut().chain(self.split_r.iter_mut()) {
             f.set_params(split_hz, FRAC_1_SQRT_2, 0.0);
-            f.snap();
+            if !self.primed {
+                f.snap();
+            }
         }
     }
 
@@ -217,6 +237,12 @@ impl DeEsser {
     fn tick(&mut self, in_l: f32, in_r: f32) -> (f32, f32) {
         let in_l = sanitize(in_l);
         let in_r = sanitize(in_r);
+        self.primed = true;
+        let (share, changed) = self.choice.tick();
+        if changed {
+            self.update_filters();
+        }
+        let (_, mode, listen) = self.choice.get();
         let band_l = self.det_l.process_sample(in_l);
         let band_r = self.det_r.process_sample(in_r);
 
@@ -233,22 +259,35 @@ impl DeEsser {
         self.gr = flush_denormal(self.gr + coef * (target - self.gr));
         let gain = (self.gr * DB_TO_NEPER).exp();
 
-        if self.listen {
-            return (sanitize(band_l), sanitize(band_r));
-        }
-        match self.mode {
-            DeEsserMode::Wideband => (sanitize(in_l * gain), sanitize(in_r * gain)),
-            DeEsserMode::Split => {
-                let low_l = self.split_l[0].process_sample(in_l);
-                let low_l = self.split_l[1].process_sample(low_l);
-                let low_r = self.split_r[0].process_sample(in_r);
-                let low_r = self.split_r[1].process_sample(low_r);
-                (
-                    sanitize(low_l + (in_l - low_l) * gain),
-                    sanitize(low_r + (in_r - low_r) * gain),
-                )
+        let (out_l, out_r) = if listen {
+            (band_l, band_r)
+        } else {
+            match mode {
+                DeEsserMode::Wideband => (in_l * gain, in_r * gain),
+                DeEsserMode::Split => {
+                    let low_l = self.split_l[0].process_sample(in_l);
+                    let low_l = self.split_l[1].process_sample(low_l);
+                    let low_r = self.split_r[0].process_sample(in_r);
+                    let low_r = self.split_r[1].process_sample(low_r);
+                    (low_l + (in_l - low_l) * gain, low_r + (in_r - low_r) * gain)
+                }
             }
+        };
+        if share >= 1.0 {
+            self.listened = listen;
+            return (sanitize(out_l), sanitize(out_r));
         }
+        // Wer das Band abhoert, soll beim Umschalten nicht kurz das ganze Signal hoeren.
+        let dry = if self.listened && self.choice.wanted().2 {
+            0.0
+        } else {
+            1.0
+        };
+        let (in_l, in_r) = (in_l * dry, in_r * dry);
+        (
+            sanitize(in_l + (out_l - in_l) * share),
+            sanitize(in_r + (out_r - in_r) * share),
+        )
     }
 }
 
@@ -263,6 +302,9 @@ impl Effect for DeEsser {
         }
         self.env = 0.0;
         self.gr = 0.0;
+        self.primed = false;
+        self.choice.snap();
+        self.update_filters();
     }
 
     fn set_sample_rate(&mut self, sr: f32) {

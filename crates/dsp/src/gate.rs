@@ -66,6 +66,8 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
+    /// Ob schon ein Frame lief. Bis dahin steht das Gate ganz zu, egal wie tief.
+    primed: bool,
 }
 
 impl Gate {
@@ -102,6 +104,7 @@ impl Gate {
             open: false,
             hold_left: 0,
             reduction_db: MAX_RANGE_DB,
+            primed: false,
         };
         g.update_coefs();
         g.reduction_db = g.range_db;
@@ -116,6 +119,9 @@ impl Gate {
     /// Tiefe in dB (0 bis 80): so weit senkt das geschlossene Gate ab.
     pub fn set_range_db(&mut self, db: f32) {
         set_clamped(&mut self.range_db, db, 0.0, MAX_RANGE_DB);
+        if !self.primed {
+            self.reduction_db = self.range_db;
+        }
     }
 
     /// Verhaeltnis des Expanders, 1 bis 100. Ab 100 ist das Gate hart.
@@ -263,6 +269,7 @@ impl Gate {
         } else {
             ((self.threshold_db - level_db) * (self.ratio - 1.0)).clamp(0.0, self.range_db)
         };
+        self.primed = true;
         self.reduction_db = if target < self.reduction_db {
             (self.reduction_db - self.attack_step).max(target)
         } else {

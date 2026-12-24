@@ -27,9 +27,11 @@ use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S, INSERT_MENU_ITEM_H,
     INSERT_MENU_PAD_X, INSERT_MENU_W, MENU_MAX_H,
 };
+use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
 use crate::master_loudness::{LoudnessView, true_peak_over};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::full::filter::{
     LoudnessSlot, MixerTab, OutputFilter, Rows, Sections, bus_label, buses, filter_label,
     filter_options, loudness_slot, resolve_bus, resolve_filter, sections, visible_strips,
@@ -54,9 +56,12 @@ use crate::mixer::view::NameTip;
 use crate::mixer::{
     FADER_RESET_DB, InsertChoice, PAN_RESET, choice_label, clamp_db, clamp_pan, slot_menu_of,
 };
+use crate::popup::effect_logic::InsertOwner;
+use crate::shell::midi_learn::midi_click;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 use crate::widgets::knob::{KnobSpec, KnobState, Mapping, Unit};
 use crate::widgets::slider::{Scale, SliderState};
 
@@ -189,6 +194,8 @@ enum MenuPick {
     Filter(OutputFilter),
     Bus(TrackId),
     Insert(InsertChoice),
+    /// Die Liste der Effektketten.
+    Chains(InsertOwner),
     AddSend(TrackId),
     RemoveSend,
     Output(Option<TrackId>),
@@ -269,6 +276,16 @@ pub struct FullMixerView {
 }
 
 impl EventEmitter<FullMixerEvent> for FullMixerView {}
+
+/// Meldet einen Rechtsklick auf Fader oder Pan, die Shell zeigt das Menü.
+fn midi_menu(
+    this: &mut FullMixerView,
+    target: ControlTarget,
+    at: Point<Pixels>,
+    cx: &mut Context<FullMixerView>,
+) {
+    this.emit_mixer(MixerEvent::MidiMenu { target, at }, cx);
+}
 
 impl FullMixerView {
     /// Leerer Mixer ohne Projekt.
@@ -560,7 +577,7 @@ impl FullMixerView {
     }
 
     /// Öffnet das Menü eines Insert Platzes an der Stelle `at` (Inspektor).
-    pub(super) fn open_insert_menu(
+    pub(crate) fn open_insert_menu(
         &mut self,
         track: TrackId,
         slot: usize,
@@ -638,6 +655,9 @@ impl FullMixerView {
         match (pick, menu.kind) {
             (MenuPick::Filter(filter), _) => self.filter = filter,
             (MenuPick::Bus(bus), _) => self.bus = Some(bus),
+            (MenuPick::Chains(owner), _) => {
+                self.emit_mixer(MixerEvent::OpenChains { owner, at: menu.at }, cx);
+            }
             (MenuPick::Insert(choice), MenuKind::Insert { track, slot }) => {
                 self.emit_mixer(
                     MixerEvent::Insert {
@@ -718,7 +738,16 @@ impl FullMixerView {
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let menu = self.menu?;
-        let entries = self.menu_entries(menu.kind);
+        let mut entries = self.menu_entries(menu.kind);
+        let owner = match menu.kind {
+            MenuKind::Insert { track, .. } => Some(InsertOwner::Track(track)),
+            MenuKind::MasterInsert { .. } => Some(InsertOwner::Master),
+            _ => None,
+        };
+        if let Some(owner) = owner.filter(|_| !entries.is_empty()) {
+            let pick = MenuPick::Chains(owner);
+            entries.insert(0, MenuEntry::new(pick, CHAINS_ENTRY.into(), false));
+        }
         if entries.is_empty() {
             return None;
         }
@@ -747,6 +776,7 @@ impl FullMixerView {
             };
             let item = div()
                 .id(("full-mixer-menu", i))
+                .debug_selector(move || format!("full-mixer-menu-{i}"))
                 .flex()
                 .items_center()
                 .h(px(INSERT_MENU_ITEM_H))
@@ -855,7 +885,7 @@ impl FullMixerView {
         let entity = cx.entity();
         let top = thumb_top(frac, h, FADER_THUMB_H);
         let bar_x = (FADER_THUMB_W - FADER_TRACK_W) / 2.0;
-        div()
+        let fader = div()
             .relative()
             .flex_none()
             .w(px(FADER_THUMB_W))
@@ -920,7 +950,12 @@ impl FullMixerView {
                 )
                 .absolute()
                 .size_full(),
-            )
+            );
+        let target = match key {
+            FaderKey::Track(id) => ControlTarget::TrackVolume(id),
+            FaderKey::Master => ControlTarget::MasterVolume,
+        };
+        midi_click(fader, target, cx, midi_menu)
     }
 
     /// Die dB Skala links neben dem Fader.
@@ -1079,7 +1114,7 @@ impl FullMixerView {
                 .absolute()
                 .size_full(),
             );
-        div()
+        let pan = div()
             .id(("full-mixer-pan", id.0 as usize))
             .flex()
             .flex_col()
@@ -1104,7 +1139,8 @@ impl FullMixerView {
                     .text_size(px(FONT_SMALL))
                     .text_color(Hsla::from(t.text_muted))
                     .child(pan_label(track.pan)),
-            )
+            );
+        midi_click(pan, ControlTarget::TrackPan(id), cx, midi_menu)
     }
 
     // ---- Teile eines Kanalzugs ----
@@ -1465,10 +1501,7 @@ impl FullMixerView {
         };
         button
             .child("I")
-            .tooltip(move |_, cx| {
-                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
-                    .into()
-            })
+            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
             .into_any_element()
     }
@@ -1662,7 +1695,7 @@ impl FullMixerView {
         frame
             .cursor_pointer()
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-            .tooltip(move |_, cx| cx.new(|_| LoudnessTip(t)).into())
+            .hint(move || LoudnessTip(t))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(FullMixerEvent::ResetLoudness)))
     }
 

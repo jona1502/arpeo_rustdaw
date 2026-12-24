@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, Context, Div, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{AutoLane, Project, Rgb, Slot, Take, TakeGroup, Track, TrackId, TrackKind};
 
@@ -21,10 +21,12 @@ use crate::design::{
     REC_RING, SENDS_PAD_L, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP,
     TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
 };
+use crate::fx_chains::CHAINS_ENTRY;
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::mixer::view::NameTip;
 use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
+use crate::popup::effect_logic::InsertOwner;
 use crate::song::colors::swatches;
 use crate::song::inserts::{self, chip_menu, is_bypassed};
 use crate::song::lane_rows::{LanesShown, has_add_row, visible_lanes, visible_master_lanes};
@@ -42,6 +44,7 @@ use crate::song::track_volume_view;
 use crate::theme::Theme;
 use crate::timeline::arrange::{SECTION_HINT, SECTION_LANE_LABEL};
 use crate::timeline::lane_target::LaneOwner;
+use crate::widgets::floating::Floating;
 
 /// Anzahl der Plätze, die eine Spalte auf einmal zeigt.
 pub const VISIBLE_SLOTS: usize = 5;
@@ -396,7 +399,7 @@ fn section_lane_label(
         .text_color(Hsla::from(t.text_muted))
         .child(pads)
         .child(SECTION_LANE_LABEL)
-        .tooltip(move |_, cx| cx.new(|_| NameTip(SECTION_HINT.into(), t)).into())
+        .hint(move || NameTip(SECTION_HINT.into(), t))
 }
 
 /// Der Umschalter "A-E | F-J": das aktive Fenster in Akzentfarbe und unterstrichen, das
@@ -1053,7 +1056,7 @@ fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>
     };
     button
         .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-        .tooltip(move |_, cx| cx.new(|_| NameTip(MONITOR_TIP.into(), t)).into())
+        .hint(move || NameTip(MONITOR_TIP.into(), t))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|page, _, _, _| page.mark_row_control()),
@@ -1105,6 +1108,14 @@ pub fn insert_menu(
         .on_mouse_down_out(cx.listener(|page, _: &MouseDownEvent, _window, cx| {
             page.close_insert_menu(cx);
         }));
+    let (owner, at) = (InsertOwner::Track(track.id), menu.at);
+    let chains = row("insert-menu-chains".into(), true)
+        .debug_selector(|| "insert-menu-chains".into())
+        .child(CHAINS_ENTRY)
+        .on_click(cx.listener(move |page, _, _window, cx| {
+            page.close_insert_menu(cx);
+            cx.emit(SongEvent::OpenChains { owner, at });
+        }));
     let panel = if matches!(track.inserts.get(slot), Some(Slot::Plugin { .. })) {
         let mut p = panel;
         for entry in chip_menu(track, slot) {
@@ -1117,9 +1128,9 @@ pub fn insert_menu(
                 r.into_any_element()
             });
         }
-        p
+        p.child(chains)
     } else {
-        let mut p = panel;
+        let mut p = panel.child(chains);
         for i in choices(track.kind == TrackKind::Midi) {
             let Some(effect) = choice(i) else { continue };
             p = p.child(

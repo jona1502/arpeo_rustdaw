@@ -17,6 +17,7 @@ use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
+use crate::reduction::{ReductionReader, reduction_bank};
 use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap_pair};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
@@ -40,7 +41,7 @@ const STEP_NOTE: u8 = 60;
 /// Obergrenze des Master Begrenzers in dBFS.
 const LIMITER_CEILING_DB: f32 = -0.3;
 /// Vorausschau des Master Begrenzers in Millisekunden, zugleich seine Latenz.
-const LIMITER_LOOKAHEAD_MS: f32 = 2.0;
+const LIMITER_LOOKAHEAD_MS: f32 = 0.5;
 /// Frames, die `render` auf einmal durch den Begrenzer schickt.
 const LIMITER_BLOCK: usize = 256;
 
@@ -178,8 +179,11 @@ impl std::error::Error for CommandQueueFull {}
 const FX_CAPACITY: usize = COMMAND_CAPACITY;
 /// Plaetze im Rueckgabe Ring. Hoechstens so viele Instanzen kommen zurueck, wie Befehle seit dem
 /// letzten Leeren durch den Sender verarbeitet wurden (hoechstens ein voller Befehlsring plus
-/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve.
-const BACK_CAPACITY: usize = COMMAND_CAPACITY + 2;
+/// der eine Befehl, der dem Leeren folgte), dazu ein Platz Reserve. Dazu kommen die, die beim
+/// Leeren noch ausblendeten, hoechstens eine je Platz aller Ketten
+/// (die des Plans, dazu Master und Testmuster).
+const BACK_CAPACITY: usize =
+    COMMAND_CAPACITY + 2 + (crate::PLAN_MIX_TRACKS + 8) * crate::INSERT_SLOTS;
 /// Plaetze im Rueckgabe Ring der Plaene. Zwischen zwei Leerungen durch den Sender (jedes
 /// `set_plan`, `send` und `reclaim`) leben hoechstens die Plaene im Ring, der aktuelle und der
 /// ausblendende, alle koennen zurueckkommen. Dazu ein Platz Reserve.
@@ -242,14 +246,22 @@ impl CommandSender {
         slot: usize,
         fx: Box<dyn ExternalFx>,
     ) -> Result<(), CommandQueueFull> {
+        self.install(target, slot, InsertFx::external(fx))
+    }
+
+    /// Wie [`CommandSender::install_external`], fuer jede schon gebaute Instanz.
+    pub fn install(
+        &mut self,
+        target: InsertTarget,
+        slot: usize,
+        fx: InsertFx,
+    ) -> Result<(), CommandQueueFull> {
         self.reclaim();
         if self.cmds.slots() == 0 || self.fx.slots() == 0 {
             return Err(CommandQueueFull);
         }
-        let kind = Some(InsertKind::External(fx.token()));
-        self.fx
-            .push(Box::new(InsertFx::external(fx)))
-            .map_err(|_| CommandQueueFull)?;
+        let kind = Some(fx.kind());
+        self.fx.push(Box::new(fx)).map_err(|_| CommandQueueFull)?;
         self.cmds
             .push(Command::SetInsertKind { target, slot, kind })
             .map_err(|_| CommandQueueFull)
@@ -408,6 +420,8 @@ pub struct Engine {
     master: f32,
     swing: f32,
     tracks: Vec<Track>,
+    /// Ob in einer Kette noch ein ersetzter Effekt ausblenden kann.
+    leaving: bool,
     /// Ein Sampler je Spur, gleiche Reihenfolge wie `tracks`.
     samplers: Vec<Sampler<MAX_VOICES>>,
     step: usize,
@@ -445,6 +459,8 @@ pub struct Engine {
     probe: ProbeControl,
     /// Leseseite der Sonde, bis `take_analysis_tap` sie abholt.
     analysis_tap: Option<AnalysisTap>,
+    /// Absenkung der Dynamik Effekte je Platz (ADR 0067).
+    reductions: ReductionReader,
     /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
@@ -498,7 +514,7 @@ impl Engine {
             })
             .collect();
         let master = 0.8;
-        let inserts = tracks
+        let mut inserts: Vec<InsertChain> = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
             .collect();
@@ -516,6 +532,18 @@ impl Engine {
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
+        let reductions = reduction_bank(n_tracks);
+        for (i, chain) in inserts.iter_mut().enumerate() {
+            chain.report_reduction(reductions.writer(InsertTarget::Track(i)));
+        }
+        let mut master_inserts = InsertChain::new(sample_rate);
+        master_inserts.report_reduction(reductions.writer(InsertTarget::Master));
+        let mut playback = Playback::new(sample_rate);
+        for c in 0..PLAN_MIX_TRACKS {
+            if let Some(chain) = playback.chain_mut(c) {
+                chain.report_reduction(reductions.writer(InsertTarget::Plan(c)));
+            }
+        }
         Self {
             sample_rate,
             bpm: 120.0,
@@ -530,19 +558,21 @@ impl Engine {
             faders,
             master_ramp: Ramp::new(master, ramp),
             started: false,
+            leaving: false,
             inserts,
             key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
-            master_inserts: InsertChain::new(sample_rate),
+            master_inserts,
             playhead: Arc::new(AtomicUsize::new(0)),
             position: PositionWriter::new(latency as u64),
             frames_rendered: 0,
-            playback: Playback::new(sample_rate),
+            playback,
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
             probe,
             analysis_tap: Some(analysis_tap),
+            reductions,
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
             live_input: Some(live_in),
@@ -587,6 +617,12 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Absenkung der Dynamik Effekte je Insert Platz, lesbar aus jedem Thread (ADR 0067). Wie
+    /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn reductions(&self) -> ReductionReader {
+        self.reductions.clone()
     }
 
     /// Schreibseite und Schalter des Eingangs Monitorings (siehe `monitor`), genau einmal. Wie
@@ -673,6 +709,18 @@ impl Engine {
         self.latency_out.publish(self.latency, saturated);
     }
 
+    /// Schaltet wartende Latenzen um, wo gerade nichts davon zu hoeren ist, und rechnet dann den
+    /// Ausgleich neu.
+    fn commit_switches(&mut self) {
+        let mut done = self.playback.commit_switches() | self.master_inserts.commit_switch();
+        for chain in &mut self.inserts {
+            done |= chain.commit_switch();
+        }
+        if done {
+            self.update_latency();
+        }
+    }
+
     /// Aktueller Swing, 0.0 bis 1.0.
     pub fn swing(&self) -> f32 {
         self.swing
@@ -726,6 +774,22 @@ impl Engine {
             InsertTarget::Master => Some(&self.master_inserts),
         }
         .and_then(|c| c.sidechain(slot))
+    }
+
+    /// Schickt Effekte zurueck, die fertig ausgeblendet sind.
+    fn collect_left(&mut self) {
+        if !std::mem::take(&mut self.leaving) {
+            return;
+        }
+        let master = std::iter::once(&mut self.master_inserts);
+        let chains = self.inserts.iter_mut().chain(master);
+        for chain in chains.chain(self.playback.chains_mut()) {
+            while let Some(old) = chain.take_left() {
+                self.rx.give_back(old);
+            }
+            chain.mark_leaving();
+            self.leaving |= chain.is_leaving();
+        }
     }
 
     /// Insert Kette einer Spur oder des Masters, `None` bei unbekannter Spur.
@@ -818,6 +882,7 @@ impl Engine {
                         (None, Some(fx)) => Some(fx),
                         _ => None,
                     };
+                    self.leaving = true;
                     if let Some(old) = old {
                         self.rx.give_back(old);
                     }
@@ -946,6 +1011,7 @@ impl Engine {
         let mut scratch_l = std::mem::take(&mut self.scratch_l);
         let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
+            self.commit_switches();
             let n = chunk.len();
             let (Some(bl), Some(br)) = (buf_l.get_mut(..n), buf_r.get_mut(..n)) else {
                 break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
@@ -1031,6 +1097,7 @@ impl Engine {
                 mask,
                 l: ml,
                 r: mr,
+                heard: self.latency,
             };
             self.playback.render(
                 self.playing,
@@ -1063,8 +1130,9 @@ impl Engine {
                 self.master_ramp.snap();
             }
             // Master Inserts hinter der Master Lautstaerke, vor dem Begrenzer.
+            let keys = (&self.key_l[..], &self.key_r[..]);
             self.master_inserts
-                .process_keyed(bl, br, &self.key_l, &self.key_r);
+                .process_guided(bl, br, keys, self.playback.guides(n));
             self.limiter.process(bl, br);
             // Letzte Absicherung: nichts Nicht Endliches erreicht das Geraet.
             for ((frame, &l), &r) in chunk.iter_mut().zip(bl.iter()).zip(br.iter()) {
@@ -1111,11 +1179,13 @@ impl Engine {
         self.click_r = click_r;
         self.scratch_l = scratch_l;
         self.scratch_r = scratch_r;
+        self.collect_left();
         self.frames_rendered += frames.len() as u64;
         let sounds_at = self.frames_rendered + self.latency as u64;
         let run = self.playback.run(self.frames_rendered);
         self.position
             .write(self.playback.position(), sounds_at, run);
+        self.reductions.finish_block(self.playing);
     }
 }
 
@@ -1570,7 +1640,7 @@ mod tests {
 
     #[test]
     fn render_matches_golden_hash() {
-        const GOLDEN: u64 = 0x5f10_0e1f_6393_caf9;
+        const GOLDEN: u64 = 0xdd6d_1767_6e0b_c01d;
         let (mut e, mut tx) = demo_engine(SR);
         tx.send(Command::Play).unwrap();
         let mut out = vec![0.0f32; 2 * 88200];

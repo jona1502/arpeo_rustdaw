@@ -1,6 +1,6 @@
-//! Browser in der linken Seitenleiste: abgelegte Audio Dateien und ein Ordnerbaum.
+//! Browser in der linken Seitenleiste: abgelegte Audio und MIDI Dateien und ein Ordnerbaum.
 //!
-//! Die Dateien werden nur gelistet, nicht geladen, analysiert oder abgespielt. Eine Audio Datei
+//! Die Dateien werden nur gelistet, nicht geladen, analysiert oder abgespielt. Eine Datei
 //! lässt sich als `DragPayload::Files` in die Zeitleiste ziehen, wie vom Desktop.
 
 use std::path::{Path, PathBuf};
@@ -15,33 +15,33 @@ use nav::{Item, Selection, Step};
 use tree::{RowKind, TreeState, default_places, name_matches};
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px,
+    App, ClickEvent, Context, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 
 use crate::assets::{Icon, icon};
-use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_audio_path};
+use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_song_file};
 use crate::fxdrop::{self, FxDrag, FxSource};
 use crate::prefs::{MemoryPreferences, Preferences};
 use crate::song::inserts::EFFECTS;
 use crate::song::plugin_choice::{Choice, choice, choices};
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AddOutcome {
-    /// Neu in die Liste aufgenommene Audio Dateien.
+    /// Neu in die Liste aufgenommene Dateien.
     pub added: usize,
-    /// Audio Dateien, die schon in der Liste standen.
+    /// Dateien, die schon in der Liste standen.
     pub duplicates: usize,
-    /// Verworfene Dateien ohne Audio Endung.
+    /// Verworfene Dateien, weder Audio noch MIDI.
     pub ignored: usize,
 }
 
 impl AddOutcome {
-    /// Alle angenommenen Audio Dateien, neue wie doppelte.
+    /// Alle angenommenen Dateien, neue wie doppelte.
     pub fn dropped(&self) -> usize {
         self.added + self.duplicates
     }
@@ -69,11 +69,11 @@ impl BrowserState {
         self.files.is_empty()
     }
 
-    /// Nimmt die Audio Dateien auf, übergeht Doppelte und zählt, was verworfen wurde.
+    /// Nimmt Audio und MIDI Dateien auf, übergeht Doppelte und zählt, was verworfen wurde.
     pub fn add(&mut self, paths: &[PathBuf]) -> AddOutcome {
         let mut out = AddOutcome::default();
         for path in paths {
-            if !is_audio_path(path) {
+            if !is_song_file(path) {
                 out.ignored += 1;
             } else if self.files.contains(path) {
                 out.duplicates += 1;
@@ -175,7 +175,7 @@ fn effect_row(index: usize, effect: &Choice, t: Theme) -> impl IntoElement {
     fxdrop::drag_source(row, drag, t)
 }
 
-/// Eine ziehbare Audio Datei: gleiche Nutzlast, ob aus „Abgelegt“ oder aus dem Baum.
+/// Eine ziehbare Datei: gleiche Nutzlast, ob aus „Abgelegt“ oder aus dem Baum.
 ///
 /// `selected` zeichnet die Zeile markiert, ein Klick ruft `on_click`.
 fn file_row(
@@ -198,9 +198,9 @@ fn file_row(
         .cursor_grab()
         .hover(|s| s.bg(Hsla::from(t.background)))
         .on_click(on_click)
-        .on_drag(payload, move |_payload, _pos, _window, cx| {
-            let label = preview_label.clone();
-            cx.new(|_| DragPreview { label, theme: t })
+        .drag_image(payload, move |_| DragPreview {
+            label: preview_label.clone(),
+            theme: t,
         })
         .child(name);
     if selected {
@@ -221,7 +221,7 @@ struct FavMenu {
 /// Breite des Kontextmenüs.
 const MENU_W: f32 = 190.0;
 
-/// Ansicht der linken Seitenleiste: Dateiliste, nimmt Audio Dateien per Drop an.
+/// Ansicht der linken Seitenleiste: Dateiliste, nimmt Dateien per Drop an.
 pub struct Browser {
     theme: Theme,
     state: BrowserState,
@@ -518,8 +518,7 @@ impl Render for Browser {
         let mut selected_child = None;
         let mut list = div()
             .id("browser-list")
-            .flex()
-            .flex_col()
+            // Untereinander als Block: In einer Flex Spalte schrumpfen die Zeilen, statt zu rollen.
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -535,7 +534,7 @@ impl Render for Browser {
                 div()
                     .text_sm()
                     .text_color(Hsla::from(t.text_muted))
-                    .child("Audio Dateien oder Ordner hierher ziehen"),
+                    .child("Audio und MIDI Dateien oder Ordner hierher ziehen"),
             );
             child += 1;
         }
@@ -780,9 +779,9 @@ mod tests {
     }
 
     #[test]
-    fn add_keeps_audio_and_counts_the_rest() {
+    fn add_keeps_audio_and_midi_and_counts_the_rest() {
         let mut b = BrowserState::new();
-        let out = b.add(&[p("/a/kick.wav"), p("/a/notes.txt"), p("/a/snare.FLAC")]);
+        let out = b.add(&[p("/a/kick.wav"), p("/a/notes.txt"), p("/a/riff.MID")]);
         assert_eq!(
             out,
             AddOutcome {
@@ -791,7 +790,7 @@ mod tests {
                 ignored: 1
             }
         );
-        assert_eq!(b.files(), [p("/a/kick.wav"), p("/a/snare.FLAC")]);
+        assert_eq!(b.files(), [p("/a/kick.wav"), p("/a/riff.MID")]);
         assert!(!b.is_empty());
     }
 

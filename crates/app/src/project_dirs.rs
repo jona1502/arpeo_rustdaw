@@ -79,9 +79,24 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// Wurzel der Sitzungen: `$XDG_DATA_HOME/arpeo/unsaved`, sonst
 /// `~/.local/share/arpeo/unsaved`. Ein relativer oder leerer Wert gilt nicht.
 pub fn unsaved_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    data_root(xdg, home).map(|d| d.join("unsaved"))
+}
+
+/// Wurzel der eigenen Effekt Presets: `presets` neben [`unsaved_root`].
+pub fn presets_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    data_root(xdg, home).map(|d| d.join("presets"))
+}
+
+/// Ordner der eigenen Effektketten: `chains` neben [`presets_root`].
+pub fn chains_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    data_root(xdg, home).map(|d| d.join("chains"))
+}
+
+/// Der Datenordner von Arpeo, `None` ohne absoluten Pfad.
+fn data_root(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     let absolute = |v: Option<&OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
     let base = absolute(xdg).or_else(|| absolute(home).map(|h| h.join(".local/share")))?;
-    Some(base.join("arpeo").join("unsaved"))
+    Some(base.join("arpeo"))
 }
 
 /// Zeitstempel `YYYY-MM-DD_HH-MM-SS` (UTC) aus Unix Sekunden.
@@ -326,6 +341,15 @@ mod tests {
         let r = unsaved_root(Some(OsStr::new("rel")), Some(OsStr::new("/h"))).unwrap();
         assert_eq!(r, PathBuf::from("/h/.local/share/arpeo/unsaved"));
         assert_eq!(unsaved_root(Some(OsStr::new("")), None), None);
+    }
+
+    #[test]
+    fn the_presets_lie_next_to_the_sessions() {
+        let r = presets_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
+        assert_eq!(r, PathBuf::from("/x/arpeo/presets"));
+        assert_eq!(presets_root(Some(OsStr::new("rel")), None), None);
+        let chains = chains_root(Some(OsStr::new("/x")), None);
+        assert_eq!(chains, Some(PathBuf::from("/x/arpeo/chains")));
     }
 
     #[test]

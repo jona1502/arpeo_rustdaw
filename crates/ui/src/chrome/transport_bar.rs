@@ -6,9 +6,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Render, ScrollEvent, Stateful, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Render, ScrollEvent, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    px,
 };
 use rustdaw_model::Tick;
 
@@ -30,6 +30,7 @@ use crate::shell::Shell;
 use crate::theme::{Color, Theme};
 use crate::timeline::viewport::Snap;
 use crate::transport::{BPM_STEP, BPM_STEP_FAST, TransportState};
+use crate::widgets::floating::Floating;
 
 /// Beschriftung unter Play, solange es auf ladende Audio Quellen wartet.
 pub const PLAY_WAITING_LABEL: &str = "Lädt…";
@@ -111,7 +112,7 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
     })
     .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
     let pause = icon_button("tr-pause", Icon::Pause, t.text, props.paused, &t)
-        .tooltip(move |_, cx| cx.new(|_| PauseTip(t)).into())
+        .hint(move || PauseTip(t))
         .on_click(cx.listener(|shell, _, _window, cx| shell.pause(cx)));
     let stop = icon_button("tr-stop", Icon::Square, t.text, false, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.stop(cx)));

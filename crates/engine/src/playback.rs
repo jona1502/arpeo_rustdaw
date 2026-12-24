@@ -29,6 +29,7 @@
 //! mehr braucht.
 
 use crate::engine::{CommandReceiver, PLAN_FADE_FRAMES};
+use crate::guide::{GuideView, SongClock};
 use crate::insert::InsertChain;
 use crate::live::LiveNote;
 use crate::meter::MeterWriter;
@@ -108,6 +109,8 @@ pub(crate) struct Playback {
     run_from: u64,
     /// Frames, in denen die Position lief. Der Rest aller gerenderten Frames stand sie.
     moved: u64,
+    /// Wo der Song zuletzt stand, fuer Effekte, die Noten folgen.
+    clock: SongClock,
 }
 
 impl Playback {
@@ -129,6 +132,7 @@ impl Playback {
             moving: false,
             run_from: 0,
             moved: 0,
+            clock: SongClock::new(),
         }
     }
 
@@ -231,6 +235,7 @@ impl Playback {
         if let Some(old) = &self.plan
             && old.tempo != new.tempo
         {
+            self.clock.retune(&old.tempo, &new.tempo);
             self.pos = new.tempo.tick_to_sample(old.tempo.sample_to_tick(old_pos));
         }
         let gain = self.stream_gain(playing);
@@ -361,6 +366,18 @@ impl Playback {
         }
     }
 
+    /// Leitmelodien fuer die Summe der letzten `frames` Frames, um den laengsten Weg verzoegert.
+    pub(crate) fn guides(&self, frames: usize) -> Option<GuideView<'_>> {
+        let guides = guides_of(self.plan.as_deref(), self.rate, &self.clock, frames)?;
+        Some(guides.late(self.mixer.longest()))
+    }
+
+    /// Schaltet wartende Latenzen um, siehe `PlanMixer::commit_switches`. Nicht waehrend einer
+    /// Ueberblendung: deren alter Plan haengt an der Rechnung des Ausgleichs von davor.
+    pub(crate) fn commit_switches(&mut self) -> bool {
+        self.fade_left == 0 && self.mixer.commit_switches()
+    }
+
     /// Insert Kette der Plan Spuren mit der Nummer `chain` (siehe `plan_mix`).
     pub(crate) fn chain(&self, chain: usize) -> Option<&crate::insert::InsertChain> {
         self.mixer.chain(chain)
@@ -369,6 +386,11 @@ impl Playback {
     /// Ob die Kette rechnet (siehe `PlanMixer::running`).
     pub(crate) fn chain_running(&self, chain: usize) -> bool {
         self.mixer.running(chain)
+    }
+
+    /// Alle Ketten, ohne sie zu wecken.
+    pub(crate) fn chains_mut(&mut self) -> impl Iterator<Item = &mut crate::insert::InsertChain> {
+        self.mixer.chains_mut()
     }
 
     /// Wie [`Playback::chain`], veraenderlich.
@@ -460,6 +482,7 @@ impl Playback {
             return;
         }
         let n = l.len().min(r.len());
+        let rate = self.rate;
         let fade = PLAN_FADE_FRAMES as f32;
         // Live Noten wirken am Anfang des Stuecks, auch bei stehendem Transport (ADR 0045).
         if let Some(plan) = self.plan.as_deref() {
@@ -502,7 +525,12 @@ impl Playback {
                     );
                     self.master_lane = self.mixer.master_gain_end();
                 }
-                self.mixer.finish(sl, sr);
+                // Der erste Ton nach dem Vorzaehler steht schon fest.
+                self.clock
+                    .play(None, Some((self.count_in_left, self.pos, u64::MAX)));
+                let guides = guides_of(self.plan.as_deref(), rate, &self.clock, 0);
+                self.mixer.finish(sl, sr, guides, monitor.heard);
+                self.clock.advance(len);
                 self.moving = false;
                 self.count_in_done += len as u64;
                 self.count_in_left -= len as u64;
@@ -645,7 +673,13 @@ impl Playback {
                 self.mixer.add_input(monitor.mask, ml, mr);
             }
             // Alle Busse ueber ihre Fader in die Summe.
-            self.mixer.finish(sl, sr);
+            let turn = seam.filter(|_| playing);
+            let turn =
+                turn.map(|(to, end)| (end.saturating_sub(start), to, end.saturating_sub(to)));
+            self.clock.play(playing.then_some(start), turn);
+            let guides = guides_of(self.plan.as_deref(), rate, &self.clock, 0);
+            self.mixer.finish(sl, sr, guides, monitor.heard);
+            self.clock.advance(len);
             off += len;
 
             if let Some((start, end)) = seam
@@ -657,6 +691,17 @@ impl Playback {
     }
 }
 
+/// Die Leitmelodien des Plans fuer ein Stueck, das vor `ago` Frames begann.
+fn guides_of<'a>(
+    plan: Option<&'a Plan>,
+    rate: u32,
+    clock: &'a SongClock,
+    ago: usize,
+) -> Option<GuideView<'a>> {
+    let plan = plan.filter(|p| p.sample_rate == rate && !p.guides.is_empty())?;
+    Some(GuideView::new(&plan.guides, clock, ago))
+}
+
 /// Die Eingaenge von aussen fuer ein Stueck: Maske der ueberwachten Spuren und die Frames des
 /// Monitorings, dazu die Live Noten (ADR 0045), die in diesem Stueck beginnen.
 #[derive(Clone, Copy)]
@@ -665,6 +710,8 @@ pub(crate) struct MonitorBlock<'a> {
     pub(crate) mask: MonitorMask,
     pub(crate) l: &'a [f32],
     pub(crate) r: &'a [f32],
+    /// Latenz des Ausgangs in Frames: so viel spaeter hoert, wer hier hineinsingt.
+    pub(crate) heard: usize,
 }
 
 /// Uebergibt die laufenden Stroeme von `old` an `new`: zu jeder Zelle von `new` die erste noch

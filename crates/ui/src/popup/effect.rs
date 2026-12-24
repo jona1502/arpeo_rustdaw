@@ -8,7 +8,8 @@
 //! Die eingebauten Effekte zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
 //! Parametertabelle der Engine, der EQ dazu die Kurve mit Live Spektrum
 //! ([`crate::popup::eq_plot`], ADR 0050). Die Werte sind Zustand der Oberfläche je Platz
-//! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen). Jede Änderung geht über
+//! ([`crate::fx_values`], nicht im Modell). Einzelne Regler lassen sich nicht rückgängig machen,
+//! ein geladenes Preset schon ([`crate::popup::preset_panel`], ADR 0068). Jede Änderung geht über
 //! [`crate::link::EngineLink::set_insert_param`] an die Engine, bei Spuren wie beim Master (ADR
 //! 0019, Nachträge Inserts der Plan Spuren und Master Inserts), Art und Bypass kommen mit dem
 //! Song Stand. Ein Plugin des Systems zeigt [`crate::popup::effect_plugin`]. Nur Fenster mit einem
@@ -17,32 +18,40 @@
 use std::collections::HashMap;
 
 use gpui::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Styled, TextOverflow, Window, anchored, deferred, div, point, px,
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Styled, Subscription, TextOverflow, Window, anchored, deferred,
+    div, point, px,
 };
-use rustdaw_model::Project;
+use rustdaw_model::{KeyMode, Project};
 
 use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
+use crate::fx_look;
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
-use crate::link::SpectrumFrame;
+use crate::history::InsertState;
+use crate::link::{PitchFrame, SpectrumFrame};
+use crate::mixer::full::insert_move::SlotOrder;
 use crate::plugin_instances::{PluginInstances, PluginView};
 use crate::popup::effect_cables::PluginList;
 use crate::popup::effect_fx::{KnobSet, fx_body};
 use crate::popup::effect_logic::{
-    EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
+    EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, moved_keys, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
+use crate::popup::fx_layout::{footer, small, view_switch};
+use crate::popup::preset_panel::PresetPanel;
+use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
 use crate::theme::Theme;
+use crate::tune_melody::Source;
 use crate::widgets::checkbox::checkbox;
 
 /// Durchmesser einer Regler Attrappe in Pixeln.
 const KNOB: f32 = 40.0;
 /// Innenabstand des Rumpfes in Pixeln.
-const BODY_PAD: f32 = 14.0;
+const BODY_PAD: f32 = fx_look::PAD;
 
 /// Ein laufendes Verschieben: das Fenster und wo in ihm gegriffen wurde.
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +77,10 @@ pub struct EffectLayer {
     values: FxValues,
     /// Die Regler der Fenster mit eingebautem Effekt.
     knobs: HashMap<Key, KnobSet>,
+    /// Alle Regler statt der einfachen Ansicht, für alle Fenster (ADR 0070).
+    advanced: bool,
+    /// Die offene Liste "Presets", höchstens eine (ADR 0068).
+    preset_panel: Option<(Key, FxKind, Entity<PresetPanel>, Subscription)>,
 }
 
 impl EffectLayer {
@@ -85,9 +98,12 @@ impl EffectLayer {
     /// einer anderen Art gehören, und gleicht die Farben an. Fenster mit anderen Effekten
     /// haben keine Regler.
     pub fn prepare(&mut self, infos: &[(Key, EffectInfo)], theme: &Theme, cx: &mut Context<Shell>) {
+        if let Some((_, _, panel, _)) = &self.preset_panel {
+            panel.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
         for (key, info) in infos {
-            self.windows.set_size(*key, window_size(&info.effect));
             let Some(kind) = FxKind::from_name(&info.effect) else {
+                self.windows.set_size(*key, window_size(&info.effect));
                 self.knobs.remove(key);
                 continue;
             };
@@ -95,11 +111,22 @@ impl EffectLayer {
                 Some(set) if set.kind == kind => set.set_theme(theme, cx),
                 _ => {
                     let values = self.values.values(*key, kind);
-                    let set = KnobSet::build(*key, kind, &values, theme, cx);
+                    let set = KnobSet::build(*key, kind, &values, theme, self.advanced, cx);
+                    self.windows.set_size(*key, set.size());
                     self.knobs.insert(*key, set);
                 }
             }
         }
+    }
+
+    /// Wechselt in allen Fenstern zwischen allen Reglern und der einfachen Ansicht.
+    pub fn set_advanced(&mut self, advanced: bool, cx: &mut Context<Shell>) {
+        self.advanced = advanced;
+        for (key, set) in &mut self.knobs {
+            set.set_advanced(advanced, cx);
+            self.windows.set_size(*key, set.size());
+        }
+        cx.notify();
     }
 
     /// Ein Regler oder Schalter hat einen neuen Wert. Die Werte merken ihn, der EQ zeichnet
@@ -132,6 +159,62 @@ impl EffectLayer {
             .rev()
             .copied()
             .find(|k| self.knobs.get(k).is_some_and(|set| set.plot.is_some()))
+    }
+
+    /// Gibt den offenen Fenstern mit Anzeige der Absenkung den Wert, den `read` für ihren Platz
+    /// liefert (ADR 0067).
+    pub fn tick_reduction(&mut self, read: impl Fn(Key) -> f32, dt: f32, cx: &mut Context<Shell>) {
+        for &key in self.windows.keys() {
+            if let Some(meter) = self.knobs.get(&key).and_then(|set| set.meter.as_ref()) {
+                meter.update(cx, |m, cx| m.tick(read(key), dt, cx));
+            }
+        }
+    }
+
+    /// Ob ein Tune Fenster offen ist.
+    pub fn tune_open(&self) -> bool {
+        self.open_tunes().next().is_some()
+    }
+
+    /// Die offenen Tune Fenster.
+    fn open_tunes(&self) -> impl Iterator<Item = (Key, &Entity<TuneView>)> {
+        self.windows
+            .keys()
+            .iter()
+            .filter_map(|&key| Some((key, self.knobs.get(&key)?.tune.as_ref()?)))
+    }
+
+    /// Die Tune Ansicht des Platzes, auch bei geschlossenem Fenster.
+    #[cfg(test)]
+    pub(crate) fn tune_view(&self, key: Key) -> Option<&Entity<TuneView>> {
+        self.knobs.get(&key)?.tune.as_ref()
+    }
+
+    /// Gibt den offenen Tune Fenstern Messwert und Verzögerung, die `read` für ihren Platz
+    /// liefert, die Tonart des Projekts (ADR 0070) und die Spuren für die Melodie (ADR 0075).
+    pub fn tick_tune(
+        &self,
+        read: impl Fn(Key) -> (Option<PitchFrame>, Option<f32>),
+        project_key: Option<(u8, KeyMode)>,
+        tracks: &[Source],
+        dt: f32,
+        cx: &mut Context<Shell>,
+    ) {
+        for (key, tune) in self.open_tunes() {
+            let (frame, delay) = read(key);
+            tune.update(cx, |t, cx| {
+                t.set_delay(delay, cx);
+                t.set_tracks(tracks, cx);
+                t.tick(frame, project_key, dt, cx);
+            });
+        }
+    }
+
+    /// Was die Anzeige der Absenkung im Fenster `key` zeigt, `None` ohne Anzeige.
+    #[cfg(test)]
+    pub(crate) fn shown_reduction(&self, key: Key, cx: &App) -> Option<f32> {
+        let meter = self.knobs.get(&key)?.meter.as_ref()?;
+        Some(meter.read(cx).reading().db())
     }
 
     /// Gibt der Kurve des Fensters `key` das neue Spektrum, oder keines, wenn nichts kam.
@@ -179,6 +262,7 @@ impl EffectLayer {
     pub fn set_values(&mut self, values: FxValues) {
         self.values.replace(values);
         self.knobs.clear();
+        self.preset_panel = None;
     }
 
     /// Setzt alle Regler des Fensters auf ihren Standard. Liefert die Art, wenn das Fenster
@@ -192,11 +276,27 @@ impl EffectLayer {
     }
 
     /// Vergisst Werte und Regler von Plätzen, die leer sind oder einen anderen Effekt tragen.
-    /// `kind_of` liefert die Art des Effekts im Platz.
-    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) {
-        self.values.prune(&kind_of);
+    /// `kind_of` liefert die Art des Effekts im Platz. Liefert die vergessenen Werte.
+    pub fn prune(&mut self, kind_of: impl Fn(Key) -> Option<FxKind>) -> Vec<InsertState> {
         self.knobs
             .retain(|&key, set| kind_of(key) == Some(set.kind));
+        self.values.prune(&kind_of)
+    }
+
+    /// Zieht Werte und Fenster mit ihren Effekten um, samt Fokus und offener Liste "Presets".
+    pub fn reorder(&mut self, order: &SlotOrder) {
+        self.values.reorder(order);
+        self.windows.reorder(order);
+        self.focus = moved_keys(std::mem::take(&mut self.focus), order);
+        // Die Regler kennen ihren Platz, das nächste Zeichnen legt sie neu an.
+        for key in order.changed() {
+            self.knobs.remove(&key);
+        }
+        let drag = self.drag.as_mut().map(|d| &mut d.key);
+        let list = self.preset_panel.as_mut().map(|(key, ..)| key);
+        for key in drag.into_iter().chain(list).chain(&mut self.pending) {
+            *key = order.moved(*key);
+        }
     }
 
     /// Zeigt im Fenster der Instanz diese Liste.
@@ -208,6 +308,51 @@ impl EffectLayer {
     pub fn toggle_list(&mut self, instance: u64, list: PluginList) {
         if self.lists.remove(&instance) != Some(list) {
             self.show_list(instance, list);
+        }
+    }
+
+    /// Die offene Liste "Presets" des Fensters `key`.
+    pub fn preset_panel(&self, key: Key) -> Option<&Entity<PresetPanel>> {
+        self.preset_panel
+            .as_ref()
+            .filter(|(k, ..)| *k == key)
+            .map(|(_, _, panel, _)| panel)
+    }
+
+    /// Platz und Art, für die die offene Liste "Presets" gilt.
+    pub fn preset_target(&self) -> Option<(Key, FxKind)> {
+        let (key, kind, ..) = self.preset_panel.as_ref()?;
+        Some((*key, *kind))
+    }
+
+    /// Zeigt `panel` im Fenster `key`, holt das Fenster nach vorn und gibt der Liste den Fokus.
+    /// Eine andere offene Liste schließt.
+    pub fn open_presets(
+        &mut self,
+        (key, kind): (Key, FxKind),
+        panel: Entity<PresetPanel>,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        self.raise(key, window, cx);
+        window.focus(&panel.focus_handle(cx), cx);
+        self.preset_panel = Some((key, kind, panel, subscription));
+        cx.notify();
+    }
+
+    /// Gibt dem offenen Fenster `key` den Fokus, etwa wenn die Liste ihn nicht mehr braucht.
+    pub fn focus_window(&self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
+        if let Some(focus) = self.focus.get(&key) {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// Schließt die Liste "Presets", der Fokus geht an ihr Fenster.
+    pub fn close_presets(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
+        if let Some((key, ..)) = self.preset_panel.take() {
+            self.focus_window(key, window, cx);
+            cx.notify();
         }
     }
 
@@ -236,9 +381,7 @@ impl EffectLayer {
     /// Holt das Fenster nach vorn und gibt ihm den Fokus.
     fn raise(&mut self, key: Key, window: &mut Window, cx: &mut Context<Shell>) {
         if self.windows.focus(key) {
-            if let Some(focus) = self.focus.get(&key) {
-                window.focus(focus, cx);
-            }
+            self.focus_window(key, window, cx);
             cx.notify();
         }
     }
@@ -266,6 +409,10 @@ impl EffectLayer {
     ) {
         for key in closed {
             self.focus.remove(key);
+            self.preset_panel.take_if(|(k, ..)| k == key);
+            if let Some(tune) = self.knobs.get(key).and_then(|set| set.tune.as_ref()) {
+                tune.update(cx, |t, cx| t.clear(cx));
+            }
         }
         if self.drag.is_some_and(|d| closed.contains(&d.key)) {
             self.drag = None;
@@ -309,7 +456,7 @@ impl EffectLayer {
                 *key,
                 info,
                 (pos, width),
-                focus,
+                (focus, self.preset_panel(*key)),
                 (fx, view.as_ref(), open),
                 theme,
                 cx,
@@ -398,7 +545,7 @@ fn effect_window(
     key: Key,
     info: &EffectInfo,
     (pos, width): ((f32, f32), f32),
-    focus: &FocusHandle,
+    (focus, panel): (&FocusHandle, Option<&Entity<PresetPanel>>),
     (fx, plugin, list): (
         Option<(&KnobSet, &FxValues)>,
         Option<&PluginView>,
@@ -420,12 +567,21 @@ fn effect_window(
     };
     // Bypass und Zurücksetzen in der Titelleiste. Der Klick darauf soll das Fenster nicht
     // ziehen, deshalb hält die Hülle ihn zurück.
+    let shell = cx.entity();
+    let view = fx.filter(|(set, _)| set.has_simple()).map(|(set, values)| {
+        let noted = set.noted(&values.values(key, set.kind), cx);
+        let switch = move |on: bool, _: &mut Window, cx: &mut App| {
+            shell.update(cx, |shell, cx| shell.set_advanced_effects(on, cx));
+        };
+        view_switch(set.simple().is_none(), &noted, &t, switch)
+    });
     let mut header_actions = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(view)
         .child(checkbox(
             "effect-bypass",
             "Bypass",
@@ -434,28 +590,38 @@ fn effect_window(
             on_bypass,
         ));
     if fx.is_some() {
-        header_actions = header_actions.child(
+        let button = |id: &'static str, label: &'static str, on: bool| {
             div()
-                .id(format!("effect-reset-{}-{}", key.0, key.1))
+                .id(format!("{id}-{}-{}", key.0, key.1))
+                .debug_selector(move || id.into())
                 .flex()
                 .items_center()
                 .h(px(22.0))
                 .px(px(8.0))
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(Hsla::from(t.border))
+                .border_color(Hsla::from(if on { t.accent } else { t.border }))
                 .bg(Hsla::from(t.control))
                 .text_size(px(FONT_CHIP))
                 .cursor_pointer()
                 .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-                .on_mouse_down(
+                .child(label)
+        };
+        header_actions = header_actions
+            .child(
+                button("effect-presets", "Presets", panel.is_some()).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                        shell.reset_effect_params(key, cx);
+                    cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
+                        shell.toggle_effect_presets(key, window, cx);
                     }),
-                )
-                .child("Zurücksetzen"),
-        );
+                ),
+            )
+            .child(button("effect-reset", "Zurücksetzen", false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                    shell.reset_effect_params(key, cx);
+                }),
+            ));
     }
     let title_bar = div()
         .id(format!("effect-title-{}-{}", key.0, key.1))
@@ -478,15 +644,31 @@ fn effect_window(
             }),
         )
         .child(
+            // Der Name steht immer ganz da, gekürzt werden nur Spur und Platz.
             div()
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
+                .items_center()
+                .gap(px(8.0))
                 .whitespace_nowrap()
-                .text_overflow(TextOverflow::Truncate("…".into()))
                 .text_size(px(FONT_RULER))
-                .font_weight(FontWeight::MEDIUM)
-                .child(info.title.clone()),
+                .child(
+                    div()
+                        .debug_selector(|| "effect-name".into())
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .child(info.effect.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_overflow(TextOverflow::Truncate("…".into()))
+                        .text_color(muted)
+                        .child(info.place.clone()),
+                ),
         )
         .child(header_actions)
         .child(
@@ -528,7 +710,13 @@ fn effect_window(
         .child("Entfernen");
     let (content, hint) = match fx {
         // Die Werte erreichen den Klang, bei Spuren und Master: kein Hinweis.
-        Some((set, values)) => (fx_body(key, set, values, &t, cx), None),
+        Some((set, values)) => {
+            let note = set.note.clone().filter(|_| set.simple().is_some());
+            (
+                fx_body(key, set, values, &t, cx),
+                note.map(IntoElement::into_any_element),
+            )
+        }
         None if let Some(instance) = info.instance => (
             plugin_body(
                 key,
@@ -571,33 +759,31 @@ fn effect_window(
                     },
                 )
                 .into_any_element(),
-            Some("Regler folgen, sobald die Engine den Effekt liefert (Spur A)."),
+            Some(
+                small(
+                    "Regler folgen, sobald die Engine den Effekt liefert (Spur A).",
+                    &t,
+                )
+                .into_any_element(),
+            ),
         ),
     };
     let body = div()
         .flex()
         .flex_col()
         .flex_1()
-        .gap(px(12.0))
+        .gap(px(fx_look::GAP))
         .p(px(BODY_PAD))
         .child(content)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(muted)
-                        .children(hint),
-                )
-                .child(remove),
-        );
+        .child(footer(hint, remove));
+    // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
+    let presets = panel.map(|panel| {
+        div()
+            .absolute()
+            .top(px(EFFECT_TITLE_H))
+            .right(px(BODY_PAD))
+            .child(panel.clone())
+    });
     let panel = div()
         .id(format!("effect-window-{}-{}", key.0, key.1))
         .key_context("EffectWindow")
@@ -613,7 +799,13 @@ fn effect_window(
         .shadow_lg()
         .text_color(text)
         .on_key_down(cx.listener(move |shell, e: &KeyDownEvent, window, cx| {
-            if e.keystroke.key == "escape" {
+            if e.keystroke.key != "escape" {
+                return;
+            }
+            // Nach dem Laden liegt der Fokus hier, die Liste ist noch offen.
+            if shell.effects.preset_panel(key).is_some() {
+                shell.effects.close_presets(window, cx);
+            } else {
                 close(shell, window, cx);
             }
         }))
@@ -624,7 +816,8 @@ fn effect_window(
             }),
         )
         .child(title_bar)
-        .child(body);
+        .child(body)
+        .children(presets);
     deferred(
         anchored()
             .position(point(px(pos.0), px(pos.1)))

@@ -11,10 +11,12 @@ use gpui::{
 };
 
 use crate::design::{FONT_CHIP, FONT_SMALL};
+use crate::midi_learn::ControlTarget;
 use crate::plugin_instances::{PluginHealth, PluginParam, PluginView};
 use crate::popup::effect_cables::{self, PluginList, Wiring};
 use crate::popup::effect_logic::Key;
 use crate::shell::Shell;
+use crate::shell::midi_learn::with_midi_menu;
 use crate::theme::Theme;
 
 /// So viele Parameter zeigt das Fenster. Manche Plugins haben Tausende, die stehen in ihrem
@@ -321,7 +323,11 @@ fn param_row(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let grabbed = param.clone();
-    div()
+    let target = ControlTarget::Plugin {
+        instance,
+        param: param.id,
+    };
+    let row = div()
         .id(format!("effect-param-{}-{}-{}", key.0, key.1, param.id))
         .relative()
         .flex()
@@ -373,8 +379,8 @@ fn param_row(
                     cx.notify();
                 }
             }),
-        )
-        .into_any_element()
+        );
+    with_midi_menu(row, target, cx).into_any_element()
 }
 
 #[cfg(test)]

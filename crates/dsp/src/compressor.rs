@@ -71,6 +71,8 @@ pub struct Compressor {
     makeup_db: f32,
     auto_makeup: bool,
     mix_target: f32,
+    /// Ob schon ein Frame lief. Bis dahin gelten neue Werte sofort.
+    primed: bool,
     link: f32,
     detector: DetectorMode,
     hpf_hz: f32,
@@ -116,6 +118,7 @@ impl Compressor {
             makeup_db: 0.0,
             auto_makeup: false,
             mix_target: 1.0,
+            primed: false,
             link: 1.0,
             detector: DetectorMode::Peak,
             hpf_hz: 0.0,
@@ -195,6 +198,9 @@ impl Compressor {
     /// Anteil des bearbeiteten Signals, 0 trocken bis 1 voll bearbeitet.
     pub fn set_mix(&mut self, mix: f32) {
         set_clamped(&mut self.mix_target, mix, 0.0, 1.0);
+        if !self.primed {
+            self.mix = self.mix_target;
+        }
     }
 
     /// Kopplung der Kanaele, 0 getrennt bis 1 gemeinsame Absenkung.
@@ -272,6 +278,9 @@ impl Compressor {
             0.0
         };
         self.makeup_target = (((self.makeup_db + auto) * DB_TO_NEPER).exp()).min(1000.0);
+        if !self.primed {
+            self.makeup = self.makeup_target;
+        }
     }
 
     /// Statische Kennlinie: Absenkung in dB (<= 0) fuer einen Pegel in dB.
@@ -350,6 +359,7 @@ impl Compressor {
         (self.gr_l, self.avg_l) = self.smooth(self.gr_l, self.avg_l, target_l);
         (self.gr_r, self.avg_r) = self.smooth(self.gr_r, self.avg_r, target_r);
 
+        self.primed = true;
         self.mix += self.smooth_coef * (self.mix_target - self.mix);
         self.makeup += self.smooth_coef * (self.makeup_target - self.makeup);
         let gain_l = (self.gr_l * DB_TO_NEPER).exp() * self.makeup;

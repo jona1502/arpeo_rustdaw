@@ -24,8 +24,10 @@ use crate::design::{
     CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_SMALL, INSERT_MENU_ITEM_H, INSERT_MENU_PAD_X,
     INSERT_MENU_W, MENU_MAX_H, MINI_METER_BAR_W, MINI_METER_GAP, TRACK_BUTTON,
 };
+use crate::fx_chains::CHAINS_ENTRY;
 use crate::fxdrop::{self, FxDrag, FxOwner, FxSource, FxTarget};
 use crate::history::TrackFlag;
+use crate::midi_learn::ControlTarget;
 use crate::mixer::layout::{
     FADER_H, SLOT_H, STRIP_W, fader_pixel, slot_rows_of, strip_opacity, thumb_top,
 };
@@ -38,6 +40,8 @@ use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
 use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
 use crate::palette::OpenCommandPalette;
+use crate::popup::effect_logic::InsertOwner;
+use crate::shell::midi_learn::midi_click;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
@@ -45,6 +49,7 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
+use crate::widgets::floating::Floating;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
@@ -93,6 +98,20 @@ impl Render for NameTip {
 /// Änderung, die der Nutzer im Mixer gemacht hat. Die Ansicht hat sie schon angewendet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MixerEvent {
+    /// Zeile "Ketten" im Menü eines Platzes: die Shell zeigt die Liste der Effektketten (ADR 0073).
+    OpenChains {
+        /// Wessen Plätze eine Kette belegt.
+        owner: InsertOwner,
+        /// Wo das Menü stand.
+        at: Point<Pixels>,
+    },
+    /// Rechtsklick auf Fader oder Pan: das Menü "MIDI zuweisen" (ADR 0071).
+    MidiMenu {
+        /// Der Regler.
+        target: ControlTarget,
+        /// Die Stelle des Klicks im Fenster.
+        at: Point<Pixels>,
+    },
     /// "I" einer Spur wurde geklickt. Die Shell schaltet den Zustand um.
     ToggleMonitor {
         /// Die Spur.
@@ -143,6 +162,13 @@ pub enum MixerEvent {
         drag: crate::fxdrop::FxDrag,
         /// Strg beim Loslassen: Platz verschieben statt kopieren.
         ctrl: bool,
+    },
+    /// Ein Effekt wandert zu einem anderen Besitzer, samt Automation.
+    MoveEffect {
+        /// Besitzer und Platz vorher.
+        from: (crate::fxdrop::FxOwner, usize),
+        /// Besitzer und freier Platz danach.
+        to: (crate::fxdrop::FxOwner, usize),
     },
     /// Linksklick auf einen belegten Insert Platz: die Shell zeigt das Effektfenster. Kein Edit.
     OpenEffect {
@@ -321,6 +347,16 @@ pub struct MixerView {
 }
 
 impl EventEmitter<MixerEvent> for MixerView {}
+
+/// Meldet einen Rechtsklick auf Fader oder Pan, die Shell zeigt das Menü.
+fn midi_menu(
+    _: &mut MixerView,
+    target: ControlTarget,
+    at: Point<Pixels>,
+    cx: &mut Context<MixerView>,
+) {
+    cx.emit(MixerEvent::MidiMenu { target, at });
+}
 
 impl MixerView {
     /// Leerer Mixer ohne Projekt.
@@ -506,7 +542,7 @@ impl MixerView {
     }
 
     /// Öffnet das Menü am Insert Platz `slot` der Spur an der Stelle `at`.
-    fn open_slot_menu(
+    pub(crate) fn open_slot_menu(
         &mut self,
         track: Option<TrackId>,
         slot: usize,
@@ -580,6 +616,26 @@ impl MixerView {
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.close_slot_menu(cx);
             }));
+        let owner = menu.track.map_or(InsertOwner::Master, InsertOwner::Track);
+        let at = menu.at;
+        panel = panel.child(
+            div()
+                .id("mixer-insert-menu-chains")
+                .debug_selector(|| "mixer-insert-menu-chains".into())
+                .flex()
+                .items_center()
+                .h(px(INSERT_MENU_ITEM_H))
+                .px(px(INSERT_MENU_PAD_X))
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text))
+                .cursor_pointer()
+                .hover(|s| s.bg(Hsla::from(t.control)))
+                .child(CHAINS_ENTRY)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_slot_menu(cx);
+                    cx.emit(MixerEvent::OpenChains { owner, at });
+                })),
+        );
         for (i, choice) in choices.into_iter().enumerate() {
             panel = panel.child(
                 div()
@@ -778,7 +834,7 @@ impl MixerView {
                 base.id(format!("mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
-                    .tooltip(move |_, cx| cx.new(|_| NameTip(full.clone(), theme)).into())
+                    .hint(move || NameTip(full.clone(), theme))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -959,7 +1015,7 @@ impl MixerView {
                 .rounded_full()
                 .bg(Hsla::from(color))
         };
-        div()
+        let fader = div()
             .relative()
             .flex_none()
             .w(px(FADER_THUMB_W))
@@ -1009,7 +1065,8 @@ impl MixerView {
                 )
                 .absolute()
                 .size_full(),
-            )
+            );
+        midi_click(fader, ControlTarget::TrackVolume(id), cx, midi_menu)
     }
 
     fn flag_button(
@@ -1080,10 +1137,7 @@ impl MixerView {
         };
         button
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-            .tooltip(move |_, cx| {
-                cx.new(|_| NameTip(crate::monitor::MONITOR_TIP.into(), t))
-                    .into()
-            })
+            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
             .on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(MixerEvent::ToggleMonitor { track: id })),
             )
@@ -1271,7 +1325,9 @@ impl MixerView {
             .child(name)
             .child(window_toggle)
             .child(slots)
-            .children(pan)
+            .children(pan.map(|pan| {
+                midi_click(div().child(pan), ControlTarget::TrackPan(id), cx, midi_menu)
+            }))
             .child(
                 div()
                     .text_size(px(FONT_SMALL))

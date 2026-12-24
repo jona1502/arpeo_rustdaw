@@ -36,8 +36,8 @@
 
 use crate::clip_loader::Source;
 use rustdaw_engine::{
-    AudioRegion, FadeShape, MAX_SENDS, NoteEvent, Plan, PlanKey, PlanSend, PlanTap, PlanTrack,
-    RegionFade, TempoTable,
+    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanKey, PlanSend, PlanTap,
+    PlanTrack, RegionFade, TempoTable,
 };
 use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track, TrackKind};
 
@@ -130,7 +130,9 @@ pub fn build_plan(
                     ..
                 } => (*asset, *gain_db, *fades),
                 ClipContent::Midi { notes } => {
-                    push_notes(&mut plan, index, clip, notes);
+                    if !is_frozen_midi(track) {
+                        push_notes(&mut plan, index, clip, notes);
+                    }
                     continue;
                 }
             };
@@ -173,6 +175,7 @@ pub fn build_plan(
             });
         }
     }
+    plan.guides = guides(project, sample_rate, &plan.tempo);
     plan.song_end = project
         .tracks
         .iter()
@@ -302,20 +305,46 @@ pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SE
     out
 }
 
+/// Ob die MIDI Spur eingefroren ist: dann klingt ihre Datei, und die Noten geben nur noch die
+/// Melodie für andere vor (`rustdaw_ui::song::freeze::apply`).
+fn is_frozen_midi(track: &Track) -> bool {
+    let audio = |c: &Clip| matches!(c.content, ClipContent::Audio { .. });
+    track.kind == TrackKind::Midi && track.clips.iter().any(audio)
+}
+
+/// Die Noten jeder MIDI Spur als Leitmelodie (ADR 0075), auch wenn die Spur stumm ist.
+pub fn guides(project: &Project, sample_rate: u32, tempo: &TempoTable) -> Vec<Guide> {
+    let midi = |t: &&Track| t.kind == TrackKind::Midi;
+    (project.tracks.iter().filter(midi))
+        .map(|t| {
+            let mut notes = Vec::new();
+            for clip in &t.clips {
+                if let ClipContent::Midi { notes: list } = &clip.content {
+                    let spans = list.iter().filter_map(|n| note_span(tempo, clip, n));
+                    notes.extend(spans);
+                }
+            }
+            Guide::new(t.id.0, sample_rate, notes)
+        })
+        .collect()
+}
+
+/// Beginn und Ende einer Note in Samples samt Tonhöhe, am Clip Ende abgeschnitten.
+fn note_span(tempo: &TempoTable, clip: &Clip, n: &Note) -> Option<(u64, u64, u8)> {
+    if n.start >= clip.length {
+        return None;
+    }
+    let end = n.start.saturating_add(n.length).min(clip.length);
+    let at = |t: Tick| tempo.tick_to_sample(clip.start.saturating_add(t).0);
+    (end > n.start).then(|| (at(n.start), at(end), n.pitch))
+}
+
 /// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
 fn push_notes(plan: &mut Plan, track: usize, clip: &Clip, notes: &[Note]) {
     for n in notes {
-        if n.start >= clip.length {
+        let Some((on, off, _)) = note_span(&plan.tempo, clip, n) else {
             continue;
-        }
-        let end = n.start.saturating_add(n.length).min(clip.length);
-        if end <= n.start {
-            continue;
-        }
-        let on = plan
-            .tempo
-            .tick_to_sample(clip.start.saturating_add(n.start).0);
-        let off = plan.tempo.tick_to_sample(clip.start.saturating_add(end).0);
+        };
         let velocity = (f32::from(n.velocity) / 127.0).min(1.0);
         plan.notes.push(NoteEvent {
             sample: on,

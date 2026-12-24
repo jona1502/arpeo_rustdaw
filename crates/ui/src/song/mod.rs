@@ -1,5 +1,5 @@
 //! Bausteine der Song Seite: Demo Projekt, Farben, Spurliste, Spurverwaltung, Zusammenspiel mit
-//! der Zeitleiste und Audio Import.
+//! der Zeitleiste, Audio und MIDI Import.
 
 pub mod align;
 pub mod asset_peaks;
@@ -23,6 +23,7 @@ pub mod lane_rows_view;
 pub mod loop_takes;
 pub mod master_row;
 pub mod master_row_view;
+pub mod midi_files;
 pub mod new_track;
 pub mod pads;
 pub mod page_logic;
@@ -32,6 +33,7 @@ pub mod plugin_choice;
 pub mod publish;
 pub mod record_place;
 pub mod record_takes;
+pub mod retime;
 pub mod send_overlay;
 pub mod send_track;
 pub mod sends;

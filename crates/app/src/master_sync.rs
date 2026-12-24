@@ -16,7 +16,8 @@
 
 use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
-use crate::insert_sync::{SlotState, install, resolve};
+use crate::insert_params::param_start;
+use crate::insert_sync::{Hold, SlotState, install, resolve, waits};
 use crate::plugin_rack::PluginRack;
 
 /// Soll aller Master Plätze (A bis J), je Platz Art und Bypass wie bei den Spuren.
@@ -59,6 +60,8 @@ pub struct MasterMirror {
     params: [Option<Knobs>; INSERT_SLOTS],
     /// Ist Stand der Engine je Platz.
     engine: [Sent; INSERT_SLOTS],
+    /// Werte, die gerade nicht an die Engine dürfen.
+    hold: Option<Hold>,
 }
 
 /// Reglerwerte eines Platzes mit der Art, zu der sie gehören, `None` für einen nie gesetzten
@@ -131,6 +134,23 @@ impl MasterMirror {
         Self::default()
     }
 
+    /// Wie `InsertMirror::is_waiting`.
+    pub fn is_waiting(&self, slot: usize, param: u8) -> bool {
+        let i = usize::from(param);
+        let knobs = self.params.get(slot).and_then(Option::as_ref);
+        let (Some(sent), Some((kind, values))) = (self.engine.get(slot), knobs) else {
+            return false;
+        };
+        let value = |v: &[Option<f32>]| v.get(i).copied().flatten();
+        sent.kind == Some(*kind)
+            && waits(self.hold, *kind, param, value(values), value(&sent.params))
+    }
+
+    /// Wie `InsertMirror::set_hold`.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.hold = hold;
+    }
+
     /// Übernimmt Art und Bypass aller Master Plätze aus dem Modell.
     /// Reglerwerte eines Platzes, dessen Art sich geändert hat oder der leer ist, gelten nicht
     /// mehr.
@@ -171,8 +191,8 @@ impl MasterMirror {
 
     /// Wie `InsertMirror::restore_param` für den Master Platz `slot`: holt den festen Wert eines
     /// Parameters zurück, nachdem eine Automation Lane ihn verstellt hat (ADR 0040). Ohne
-    /// bekannten Reglerwert geht es nur mit `rebuild` über eine frische Instanz.
-    pub fn restore_param(&mut self, slot: usize, param: u8, rebuild: bool) {
+    /// bekannten Reglerwert kommt mit `start` der Startwert des Effekts.
+    pub fn restore_param(&mut self, slot: usize, param: u8, start: bool) {
         let Some(sent) = self.engine.get_mut(slot) else {
             return;
         };
@@ -187,8 +207,13 @@ impl MasterMirror {
             if let Some(v) = sent.params.get_mut(usize::from(param)) {
                 *v = None;
             }
-        } else if rebuild && sent.kind.is_some() {
-            sent.kind = None;
+        } else if start
+            && let Some(kind) = sent.kind
+            // Regler einer neuen Art, die gleich in den Platz kommt, bleiben.
+            && self.params[slot].as_ref().is_none_or(|(k, _)| *k == kind)
+            && let Some(value) = param_start(kind, param)
+        {
+            self.set_param(slot, kind, param, value);
         }
     }
 
@@ -217,13 +242,16 @@ impl MasterMirror {
             }
             // Gegen den Ist Stand nach einem Wechsel der Art in diesem Abgleich.
             let sent_params: &[Option<f32>] = if sent.kind == kind { &sent.params } else { &[] };
+            let hold = self.hold.filter(|_| sent.kind == kind);
             for (i, value) in values.iter().enumerate() {
                 let Some(value) =
                     value.filter(|v| sent_params.get(i).copied().flatten() != Some(*v))
                 else {
                     continue;
                 };
-                if let Ok(param) = u8::try_from(i) {
+                if let Ok(param) = u8::try_from(i)
+                    && !hold.is_some_and(|held| held(*k, param))
+                {
                     out.push(MasterChange::Param { slot, param, value });
                 }
             }
@@ -308,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_param_is_sent_again_and_an_unknown_one_rebuilds_the_slot() {
+    fn a_restored_param_is_sent_again_and_an_unknown_one_goes_to_its_start() {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(3, InsertKind::Limiter, false)]));
@@ -326,25 +354,24 @@ mod tests {
             }]
         );
         m.reconcile(&mut tx, None);
-        // Unbekannter Wert: nur ohne `rebuild` bleibt alles stehen, sonst kommt eine frische
-        // Instanz mit dem bekannten Wert.
+        // Nie bewegt: ohne `start` bleibt alles stehen, sonst kommt der Startwert.
         m.restore_param(3, 1, false);
         assert_eq!(m.pending(None), Vec::new());
         m.restore_param(3, 1, true);
         assert_eq!(
             m.pending(None),
-            vec![
-                MasterChange::Kind {
-                    slot: 3,
-                    kind: Some(InsertKind::Limiter)
-                },
-                MasterChange::Param {
-                    slot: 3,
-                    param: 0,
-                    value: -12.0
-                }
-            ]
+            vec![MasterChange::Param {
+                slot: 3,
+                param: 1,
+                value: 100.0
+            }]
         );
+        // Eine neue Art kommt mit ihren Reglern, die alte verdrängt sie nicht.
+        m.reconcile(&mut tx, None);
+        m.set_model(slots(&[(3, InsertKind::Gate, false)]));
+        m.set_param(3, InsertKind::Gate, 0, -30.0);
+        m.restore_param(3, 1, true);
+        assert_eq!(m.pending(None).len(), 2, "Art und Wert");
         // Ein leerer Platz oder einer außerhalb tut nichts.
         m.restore_param(5, 0, true);
         m.restore_param(99, 0, true);

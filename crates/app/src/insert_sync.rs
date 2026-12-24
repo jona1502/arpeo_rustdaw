@@ -32,6 +32,7 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
+use crate::insert_params::param_start;
 use crate::plugin_rack::PluginRack;
 
 /// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz. Bei einem Plugin trägt
@@ -62,6 +63,10 @@ struct Sent {
     params: Vec<Option<f32>>,
 }
 
+/// Sagt, welche Reglerwerte warten müssen. Eine frische Instanz bekommt ihre Werte trotzdem, sonst
+/// liefe sie mit den Startwerten.
+pub type Hold = fn(InsertKind, u8) -> bool;
+
 /// Abgleich der Inserts zwischen Modell, Oberfläche und Engine, siehe Moduldoku.
 #[derive(Debug)]
 pub struct InsertMirror {
@@ -81,6 +86,8 @@ pub struct InsertMirror {
     dirty: bool,
     /// Stand des Racks beim letzten Abgleich.
     rack_revision: u64,
+    /// Werte, die gerade nicht an die Engine dürfen.
+    hold: Option<Hold>,
 }
 
 impl Default for InsertMirror {
@@ -103,7 +110,27 @@ impl InsertMirror {
             engine_owner: vec![None; PLAN_MIX_TRACKS],
             dirty: false,
             rack_revision: 0,
+            hold: None,
         }
+    }
+
+    /// Ob der Wert dieses Reglers gerade zurückgehalten wird.
+    pub fn is_waiting(&self, track: TrackId, slot: usize, param: u8) -> bool {
+        let i = usize::from(param);
+        let chain = self.chains.get(&track).and_then(|&c| self.engine.get(c));
+        let sent = chain.and_then(|slots| slots.get(slot));
+        let (Some(sent), Some((kind, values))) = (sent, self.params.get(&(track, slot))) else {
+            return false;
+        };
+        let value = |v: &[Option<f32>]| v.get(i).copied().flatten();
+        sent.kind == Some(*kind)
+            && waits(self.hold, *kind, param, value(values), value(&sent.params))
+    }
+
+    /// Hält die Werte zurück, die `hold` nennt, `None` gibt sie mit dem nächsten Abgleich frei.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.dirty |= hold.is_none() && self.hold.is_some();
+        self.hold = hold;
     }
 
     /// Übernimmt Art und Bypass aller Spuren aus dem Modell. Spuren, die fehlen, haben nur leere
@@ -156,12 +183,10 @@ impl InsertMirror {
     /// dort verstellt hat (ADR 0040): der Ist Stand des Parameters gilt als unbekannt, der
     /// nächste Abgleich schickt den letzten Wert der Oberfläche neu.
     ///
-    /// Kennt die Oberfläche den Wert nicht (der Regler wurde nie bewegt, es gilt der Startwert
-    /// der Instanz), geht das nur über eine frische Instanz: mit `rebuild` leert der Abgleich den
-    /// Platz und baut ihn neu auf (Art, dann alle Reglerwerte, ein Hall verliert dabei seine
-    /// Fahne), ohne `rebuild` bleibt der Wert der Lane stehen. Ein Platz ohne Kette oder ohne
-    /// Effekt tut nichts.
-    pub fn restore_param(&mut self, track: TrackId, slot: usize, param: u8, rebuild: bool) {
+    /// Kennt die Oberfläche den Wert nicht (der Regler wurde nie bewegt), geht mit `start` der
+    /// Startwert des Effekts hin, ohne bleibt der Wert der Lane stehen. Ein Platz ohne Kette oder
+    /// ohne Effekt tut nichts.
+    pub fn restore_param(&mut self, track: TrackId, slot: usize, param: u8, start: bool) {
         let Some(sent) = self
             .chains
             .get(&track)
@@ -177,8 +202,13 @@ impl InsertMirror {
             if let Some(v) = sent.params.get_mut(usize::from(param)) {
                 *v = None;
             }
-        } else if rebuild && sent.kind.is_some() {
-            sent.kind = None;
+        } else if start
+            && let Some(kind) = sent.kind
+            // Regler einer neuen Art, die gleich in den Platz kommt, bleiben.
+            && self.params.get(&(track, slot)).is_none_or(|(k, _)| *k == kind)
+            && let Some(value) = param_start(kind, param)
+        {
+            self.set_param(track, slot, kind, param, value);
         } else {
             return;
         }
@@ -291,6 +321,7 @@ impl InsertMirror {
                     slot,
                     want,
                     params,
+                    self.hold,
                     sent,
                 ) {
                     complete = false;
@@ -329,6 +360,19 @@ pub(crate) fn resolve(rack: Option<&PluginRack>, kind: InsertKind) -> Option<Ins
     }
 }
 
+/// Ob der Wert `want` des Parameters wegen `hold` wartet, die Engine also noch einen anderen hat.
+pub(crate) fn waits(
+    hold: Option<Hold>,
+    kind: InsertKind,
+    param: u8,
+    want: Option<f32>,
+    sent: Option<f32>,
+) -> bool {
+    let held = hold.is_some_and(|held| held(kind, param));
+    // Nie gesendet: die Instanz hat ihren Startwert.
+    held && want.is_some() && want != sent.or_else(|| param_start(kind, param))
+}
+
 /// Setzt `kind` (aus [`resolve`]) in den Platz, `model` ist die Art im Modell. `false`, wenn der
 /// Befehl nicht in den Ring passte oder die Instanz des Plugins gerade nicht zu haben ist.
 pub(crate) fn install(
@@ -350,6 +394,7 @@ pub(crate) fn install(
 }
 
 /// Gleicht einen Platz ab. `false`, wenn ein Befehl nicht in den Ring passte.
+#[allow(clippy::too_many_arguments)]
 fn sync_slot(
     tx: &mut CommandSender,
     rack: Option<&PluginRack>,
@@ -357,10 +402,12 @@ fn sync_slot(
     slot: usize,
     want: SlotState,
     params: Option<&Knobs>,
+    hold: Option<Hold>,
     sent: &mut Sent,
 ) -> bool {
     let kind = want.and_then(|(k, _)| resolve(rack, k));
-    if sent.kind != kind {
+    let fresh = sent.kind != kind;
+    if fresh {
         if !install(tx, rack, target, slot, want.map(|(k, _)| k), kind) {
             return false;
         }
@@ -396,6 +443,9 @@ fn sync_slot(
         let Ok(param) = u8::try_from(param) else {
             continue;
         };
+        if !fresh && hold.is_some_and(|held| held(kind, param)) {
+            continue;
+        }
         if tx
             .send(Command::SetInsertParam {
                 target,

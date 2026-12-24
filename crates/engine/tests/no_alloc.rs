@@ -4,6 +4,9 @@
 //! Ergebnisse ausgeben), waehrend ein Test misst. Ein globaler Zaehler sah das als Allokation
 //! des Tests.
 
+mod note_probe;
+mod switched;
+
 use rustdaw_engine::{Command, demo_engine};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
@@ -270,6 +273,34 @@ fn render_with_sidechain_and_all_kinds_does_not_allocate() {
         measured += allocs() - before;
     }
     assert_eq!(measured, 0);
+}
+
+#[test]
+fn studio_effects_do_not_allocate() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertChain, InsertFx, InsertKind};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for &kind in RackKind::ALL {
+        let mut chain = InsertChain::new(48_000.0);
+        chain.install(0, Box::new(InsertFx::new(InsertKind::Rack(kind), 48_000.0)));
+        let mut left: Vec<f32> = (0..24_000)
+            .map(|i| ((i % 109) as f32 / 54.5 - 1.0) * 0.5)
+            .collect();
+        let mut right = left.clone();
+        let count = InsertKind::Rack(kind).param_count();
+        let before = allocs();
+        for (i, (l, r)) in left.chunks_mut(512).zip(right.chunks_mut(512)).enumerate() {
+            let p = i % kind.params().len();
+            let range = kind.params()[p];
+            let value = range.min + (range.max - range.min) * (i % 5) as f32 / 4.0;
+            chain.set_param(0, (p as u8).min(count), value);
+            chain.set_bypass(0, i % 17 == 16);
+            chain.process(l, r);
+        }
+        chain.reset_light();
+        chain.reset_buffers();
+        assert_eq!(allocs(), before, "{kind:?}");
+    }
 }
 
 #[test]
@@ -1546,6 +1577,122 @@ fn render_with_metronome_clicks_does_not_allocate() {
 }
 
 #[test]
+fn switching_the_latency_neither_allocates_nor_frees() {
+    use rustdaw_engine::{InsertKind, InsertTarget, Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let mut plan = Plan::new(1, 48_000);
+    plan.tempo = TempoTable::constant(1.0);
+    plan.tracks = vec![PlanTrack::default(); 2];
+    for (i, t) in plan.tracks.iter_mut().enumerate() {
+        t.inserts = Some(i);
+    }
+    tx.set_plan(Box::new(plan)).unwrap();
+    tx.send(Command::SetInsertKind {
+        target: InsertTarget::Plan(0),
+        slot: 0,
+        kind: Some(InsertKind::Denoise),
+    })
+    .unwrap();
+    let target = InsertTarget::Plan(1);
+    tx.install(target, 0, switched::switched()).unwrap();
+    let mut out = vec![0.0f32; 2 * 300];
+    engine.render(&mut out);
+    let (before, freed) = (allocs(), frees());
+    for i in 0..300 {
+        ctl.set_track(1, i % 40 < 20);
+        input.push(&out, 2);
+        if i % 7 == 0 {
+            tx.send(Command::SetInsertParam {
+                target,
+                slot: 0,
+                param: switched::LIVE,
+                value: f32::from(i % 2 == 0),
+            })
+            .unwrap();
+        }
+        engine.render(&mut out);
+    }
+    assert_eq!((allocs(), frees()), (before, freed));
+    unmeasured(|| tx.reclaim());
+}
+
+/// Tune folgt einer Spur: Schleife, Spruenge, Tempo und Verlust der Spur mitten im Lauf.
+#[test]
+fn following_a_melody_neither_allocates_nor_frees() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{Guide, InsertFx, InsertKind, InsertTarget, Plan, PlanTrack, TempoTable};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let (mut input, ctl) = engine.take_monitor().unwrap();
+    let plan = |id: u32| {
+        let mut plan = Plan::new(id, 48_000);
+        plan.tempo = TempoTable::constant(1.0 + f64::from(id % 2));
+        plan.tracks = vec![PlanTrack::default(); 2];
+        for (i, t) in plan.tracks.iter_mut().enumerate() {
+            t.inserts = Some(i);
+        }
+        plan.loop_range = Some((1_000, 21_000 + u64::from(id)));
+        let notes = (0..200u64).map(|i| (i * 3_000, i * 3_000 + 2_500, 50 + (i * 5 % 17) as u8));
+        if !id.is_multiple_of(3) {
+            plan.guides = vec![Guide::new(note_probe::SOURCE, 48_000, notes.collect())];
+        }
+        Box::new(plan)
+    };
+    tx.set_plan(plan(1)).unwrap();
+    for track in 0..2 {
+        let target = InsertTarget::Plan(track);
+        let kind = InsertKind::Rack(RackKind::Tuner);
+        tx.install(target, 0, InsertFx::new(kind, 48_000.0))
+            .unwrap();
+        tx.install(target, 1, note_probe::probe(64)).unwrap();
+        let source = (note_probe::SOURCE + 1) as f32;
+        // Live auf der ersten Spur, dazu Ziel, Oktave und Quelle.
+        for (name, value) in [
+            ("Live", 1.0 - track as f32),
+            ("Ziel", 1.0),
+            ("Oktave", 0.0),
+            ("Quelle", source),
+        ] {
+            let params = RackKind::Tuner.params();
+            let param = params.iter().position(|p| p.name == name).unwrap() as u8;
+            tx.send(Command::SetInsertParam {
+                target,
+                slot: 0,
+                param,
+                value,
+            })
+            .unwrap();
+        }
+    }
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    ctl.set_track(0, true);
+    ctl.set_track(1, true);
+    let mut out = vec![0.0f32; 2 * 300];
+    let voice: Vec<f32> = (0..300)
+        .map(|i| 0.3 * ((i % 150) as f32 / 75.0 - 1.0))
+        .collect();
+    engine.render(&mut out);
+    let (before, freed) = (allocs(), frees());
+    for i in 0..600u32 {
+        input.push(&voice, 1);
+        if i % 37 == 0 {
+            // Die Sendeseite gibt dabei alte Plaene frei.
+            let tick = u64::from(i) * 71;
+            unmeasured(|| tx.send(Command::Seek { tick }).unwrap());
+        }
+        if i % 50 == 49 {
+            unmeasured(|| tx.set_plan(plan(i / 50 + 2)).unwrap());
+        }
+        engine.render(&mut out);
+    }
+    assert_eq!((allocs(), frees()), (before, freed));
+    unmeasured(|| tx.reclaim());
+}
+
+#[test]
 fn input_monitoring_neither_allocates_nor_frees_in_push_or_render() {
     use rustdaw_engine::{Plan, PlanTrack, TempoTable};
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1954,6 +2101,66 @@ fn the_analysis_tap_neither_allocates_nor_frees_while_moving_and_overflowing() {
         engine.render(&mut large);
     }
     assert_eq!(allocs(), before);
+}
+
+#[test]
+fn reporting_the_reduction_neither_allocates_nor_frees() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertKind, InsertTarget};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let reader = engine.reductions();
+    let kinds = [
+        InsertKind::Compressor,
+        InsertKind::Limiter,
+        InsertKind::Gate,
+        InsertKind::DeEsser,
+        InsertKind::Denoise,
+        InsertKind::Rack(RackKind::Multiband),
+        InsertKind::Rack(RackKind::Maximizer),
+        InsertKind::Rack(RackKind::DynamicEq),
+    ];
+    let target = InsertTarget::Track(0);
+    for (slot, kind) in kinds.into_iter().enumerate() {
+        tx.send(Command::SetInsertKind {
+            target,
+            slot,
+            kind: Some(kind),
+        })
+        .unwrap();
+    }
+    for step in 0..16 {
+        tx.send(Command::SetStep {
+            track: 0,
+            step,
+            on: true,
+        })
+        .unwrap();
+    }
+    tx.send(Command::Play).unwrap();
+    let mut small = vec![0.0f32; 2 * 37];
+    let mut large = vec![0.0f32; 2 * 1500];
+    engine.render(&mut small);
+    let (before, freed) = (allocs(), frees());
+    let mut most = 0.0f32;
+    for i in 0..300 {
+        if i % 20 == 0 {
+            tx.send(Command::SetInsertBypass {
+                target,
+                slot: i / 20 % kinds.len(),
+                bypass: i % 40 == 0,
+            })
+            .unwrap();
+        }
+        engine.render(&mut small);
+        engine.render(&mut large);
+        for slot in 0..kinds.len() {
+            most = most.max(reader.read(target, slot));
+        }
+    }
+    assert_eq!(allocs(), before);
+    assert_eq!(frees(), freed);
+    assert!(most > 1.0, "{most}");
 }
 
 /// Plan mit `tracks` Spuren, je einem Bereich und einer Kette (Nummer = Index), ein Teil der

@@ -30,7 +30,9 @@ use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
 use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
+use crate::dnd::is_midi_path;
 use crate::history::{AddTrackEdit, Edit, SetTrackColorEdit, TrackFlag, TrackFlagEdit};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
@@ -48,12 +50,14 @@ use crate::song::import::{
 use crate::song::inserts::{self, ChipAction, InsertEdit};
 use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
+use crate::song::midi_files::{ImportMidiEdit, MidiFiles, NoMidiFiles};
 use crate::song::new_track::new_track_edit;
 use crate::song::pads::{PadRequest, READ_ONLY_NOTE, engine_tick};
 use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
 use crate::song::plugin_choice;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::record_place::{TakeTiming, place};
+use crate::song::retime::{Retimed, Retimer};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -108,6 +112,7 @@ mod clipboard;
 mod freeze;
 mod lanes;
 mod master;
+mod midi;
 mod pads;
 mod project;
 mod takes;
@@ -117,6 +122,13 @@ mod transients;
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
+    /// Rechtsklick auf einen Lautstärkeregler: das Menü "MIDI zuweisen" (ADR 0071).
+    MidiMenu {
+        /// Der Regler.
+        target: ControlTarget,
+        /// Die Stelle des Klicks im Fenster.
+        at: Point<Pixels>,
+    },
     /// "I" einer Spur im Spurkopf wurde geklickt. Die Shell schaltet den Zustand um.
     ToggleMonitor(TrackId),
     /// Die Seite hat ihr Projekt geändert. Der Edit ist schon angewendet, die Shell zeichnet
@@ -136,6 +148,9 @@ pub enum SongEvent {
     /// Die Seite hat Audio Dateien als Clips (und neue Spuren) angelegt. Der Edit ist schon
     /// angewendet, es ist ein einziger Schritt für die ganze Ablage.
     ImportAudio(Box<ImportAudioEdit>),
+    /// Die Seite hat MIDI Dateien als Clips (und neue Spuren) angelegt und in einem leeren Projekt
+    /// ihr Tempo übernommen (ADR 0069). Schon angewendet, ein einziger Schritt.
+    ImportMidi(Box<ImportMidiEdit>),
     /// Meldung für die Titelleiste, etwa das Ergebnis eines Imports.
     Status(String),
     /// Nach [`SongEvent::ImportAudio`]: die Dateinamen der angelegten Clips. Die Shell fragt dann
@@ -147,7 +162,7 @@ pub enum SongEvent {
     /// Die Seite hat die Tempo Karte geändert (Tempo Spur). Der Edit ist schon angewendet. Die
     /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
     /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
-    TempoEdit(Box<TempoEdit>),
+    TempoEdit(Box<Retimed<TempoEdit>>),
     /// Die Marker haben sich geändert. Der Edit ist schon angewendet.
     MarkerEdit(Box<MarkersEdit>),
     /// Die Akkorde haben sich geändert (Akkord Spur, ADR 0042). Schon angewendet.
@@ -246,6 +261,13 @@ pub enum SongEvent {
         /// Platz in der Spur, 0 bis 9.
         slot: usize,
     },
+    /// Zeile "Ketten" im Menü eines Platzes: die Shell zeigt die Liste der Effektketten (ADR 0073).
+    OpenChains {
+        /// Wessen Plätze eine Kette belegt.
+        owner: crate::popup::effect_logic::InsertOwner,
+        /// Wo das Menü stand.
+        at: Point<Pixels>,
+    },
     /// Der Nutzer hat den Abspielkopf versetzt (Klick ins Lineal, Marker, Sektion). Die
     /// Zeitleiste zeigt ihn schon dort, die Shell schickt den Sprung an die Engine.
     Seek(Tick),
@@ -322,6 +344,8 @@ pub struct SongPage {
     assets: Rc<RefCell<AssetTable>>,
     /// Liest abgelegte Dateien, die app speist sie ein. Vorgabe: liest nichts.
     probe: Arc<dyn AudioProbe>,
+    /// Liest MIDI Dateien, die app speist es ein. Vorgabe: liest nichts.
+    midi: Arc<dyn MidiFiles>,
     /// Dehnt Dateien, die app speist sie ein. Vorgabe: dehnt nichts.
     stretcher: Arc<dyn ClipStretcher>,
     /// Zähler für eindeutige Namen gedehnter Dateien.
@@ -338,6 +362,8 @@ pub struct SongPage {
     freezing: HashSet<TrackId>,
     /// Tempo der Transportleiste, wie es die Shell zuletzt gemeldet hat.
     tempo_bpm: f32,
+    /// Führt Audio bei einem Tempo Wechsel nach.
+    retimer: Retimer,
     /// Die Clips des letzten Audio Imports, für die Ausrichtung nach der Tempo Erkennung.
     imported: Vec<ClipId>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
@@ -466,6 +492,7 @@ impl SongPage {
             jobs: 0,
             assets,
             probe: Arc::new(NoProbe),
+            midi: Arc::new(NoMidiFiles),
             stretcher: Arc::new(NoStretcher),
             stretch_serial: 0,
             freezer: Arc::new(NoFreezer),
@@ -474,6 +501,7 @@ impl SongPage {
             monitored: HashSet::new(),
             freezing: HashSet::new(),
             tempo_bpm: 120.0,
+            retimer: Retimer::default(),
             imported: Vec::new(),
             project,
             insert_window: SlotWindow::default(),
@@ -696,6 +724,7 @@ impl SongPage {
     /// (`target.keep_track`) kommen die Clips wie früher auf die Zielspur und darunter, MIDI
     /// und Send Spuren lehnen dann ab. Die Dateien werden im Hintergrund gelesen, danach folgt
     /// ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung ([`SongEvent::Status`]).
+    /// MIDI Dateien darunter gehen ihren eigenen Weg (siehe [`SongPage::import_midi`]).
     pub fn import_files(
         &mut self,
         paths: Vec<PathBuf>,
@@ -712,6 +741,11 @@ impl SongPage {
             // Meldet "Keine Datei abgelegt", statt still nichts zu tun (etwa wenn die Plattform
             // eine Ablage ohne lesbare Pfade liefert).
             cx.emit(SongEvent::Status(ImportReport::default().message()));
+            return;
+        }
+        if paths.iter().any(|p| is_midi_path(p)) {
+            let (midi, audio) = paths.into_iter().partition(|p| is_midi_path(p));
+            self.import_midi(midi, audio, target, cx);
             return;
         }
         if target_rejects_audio(&self.project, target) {
@@ -879,6 +913,21 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
+        let report = self.place_audio(probed, target, cx);
+        cx.emit(SongEvent::Status(report.message()));
+        if !report.file_paths.is_empty() {
+            cx.emit(SongEvent::AudioImported(report.file_paths));
+        }
+        self.project_edited(cx);
+    }
+
+    /// Plant die Clips der gelesenen Audio Dateien und wendet sie als einen Schritt an.
+    fn place_audio(
+        &mut self,
+        probed: Vec<crate::song::import::Probed>,
+        target: DropTarget,
+        cx: &mut Context<Self>,
+    ) -> ImportReport {
         let plan = plan_import(
             &mut self.project,
             &mut self.assets.borrow_mut(),
@@ -891,11 +940,7 @@ impl SongPage {
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::ImportAudio(Box::new(edit)));
         }
-        cx.emit(SongEvent::Status(plan.report.message()));
-        if !plan.report.file_paths.is_empty() {
-            cx.emit(SongEvent::AudioImported(plan.report.file_paths));
-        }
-        self.project_edited(cx);
+        plan.report
     }
 
     /// Ändert das Projekt mit `change` (etwa Undo oder Redo der Shell) und führt danach die
@@ -931,6 +976,10 @@ impl SongPage {
     /// zeichnet die Seite neu.
     pub fn project_edited(&mut self, cx: &mut Context<Self>) {
         self.revision = self.revision.wrapping_add(1);
+        // Undo und Laden bringen eine Karte mit, zu der die Offsets der Clips schon passen.
+        self.assets
+            .borrow_mut()
+            .follow_tempo(&self.project.tempo_map);
         // Neue Clips können neue Dateien bringen, geänderte stehen an anderen Stellen.
         self.start_transient_jobs(cx);
         self.refresh_transient_map(cx);
@@ -1392,13 +1441,16 @@ impl SongPage {
 
     /// Linker Klick auf eine Spurzeile (Druck und Loslassen auf derselben Zeile): Seitenleiste
     /// öffnen, wechseln oder schließen (siehe [`Sidebar::click`]). Ein Knopf der Zeile wechselt
-    /// nur den Inhalt einer offenen Leiste.
+    /// nur den Inhalt einer offenen Leiste. Ein Doppelklick öffnet das Einstellungsfenster.
     pub(crate) fn row_click(&mut self, track: TrackId, click_count: usize, cx: &mut Context<Self>) {
         let Some((pressed, on_control)) = self.row_press.take() else {
             return;
         };
         if pressed != track {
             return;
+        }
+        if click_count == 2 && !on_control {
+            cx.emit(SongEvent::OpenTrackSettings(track));
         }
         let clicked = self
             .sidebar
@@ -2114,9 +2166,7 @@ impl SongPage {
             // Die Zeitleiste hat die Karte in ihrer Kopie schon geändert, das Projekt der Seite
             // folgt. Das Tempo bei Tick 0 gleicht die Shell mit der Transportleiste ab.
             TimelineEvent::TempoEdit(edit) => {
-                edit.apply_project(&mut self.project);
-                cx.emit(SongEvent::TempoEdit(edit.clone()));
-                self.project_edited(cx);
+                self.apply_tempo_edit((**edit).clone(), cx);
             }
             TimelineEvent::MarkerEdit(edit) => {
                 edit.apply_project(&mut self.project);
@@ -2559,6 +2609,28 @@ mod tests {
             .filter(|e| matches!(e, SongEvent::Manage(_)))
             .count();
         assert_eq!(manage, 1);
+    }
+
+    #[gpui::test]
+    fn a_double_click_on_a_track_opens_its_settings(cx: &mut TestAppContext) {
+        let (page, events) = page(cx);
+        let track = page.read_with(cx, |p, _| p.project().tracks[0].id);
+        let opened = || {
+            let events = events.borrow();
+            let settings =
+                |e: &&SongEvent| matches!(e, SongEvent::OpenTrackSettings(t) if *t == track);
+            events.iter().filter(settings).count()
+        };
+        // Druck auf einen Knopf der Zeile, Zahl der Klicks, Fenster danach.
+        for (on_control, clicks, want) in
+            [(false, 1, 0), (true, 2, 0), (false, 2, 1), (false, 3, 1)]
+        {
+            page.update(cx, |p, cx| {
+                p.row_press = Some((track, on_control));
+                p.row_click(track, clicks, cx);
+            });
+            assert_eq!(opened(), want, "{on_control} {clicks}");
+        }
     }
 
     #[gpui::test]

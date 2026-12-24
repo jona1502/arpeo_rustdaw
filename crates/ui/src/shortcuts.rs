@@ -402,6 +402,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Rechtsklick auf einen Marker",
                 "Menü mit Umbenennen, Löschen und Schleife bis zum nächsten Marker",
             ),
+            (
+                "Doppelklick auf einen Spurkopf",
+                "Spur Einstellungen öffnen",
+            ),
             ("Doppelklick auf eine leere Spur", "Clip anlegen"),
             (
                 "Doppelklick auf die leere Sektionsleiste",

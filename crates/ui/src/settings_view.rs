@@ -29,6 +29,8 @@ use crate::theme::{Theme, ThemeMode};
 const WINDOW_W: f32 = 540.0;
 /// Höchste Höhe des Inhalts, darüber scrollt er.
 const CONTENT_MAX_H: f32 = 460.0;
+/// Abstand zum oberen und unteren Rand des Hauptfensters, wenn der Platz knapp ist.
+const WINDOW_MARGIN: f32 = 12.0;
 /// Höhe der Knöpfe in Pixeln.
 const BUTTON_H: f32 = 28.0;
 /// Abstand, in dem das Fenster nach dem Ergebnis eines Plugin Scans fragt.
@@ -180,24 +182,52 @@ fn section(title: &str, t: &Theme) -> gpui::Div {
         .border_color(Hsla::from(t.border))
         .text_size(px(FONT_LABEL))
         .font_weight(FontWeight::SEMIBOLD)
+        .debug_selector(|| format!("settings-section-{title}"))
         .child(title.to_owned())
 }
 
-/// Zeile mit Beschriftung links und Bedienung rechts.
-fn labeled(label: &str, t: &Theme) -> gpui::Div {
+/// Zeile mit Beschriftung links und den Knöpfen `chips` rechts. Knöpfe, die nicht in eine Zeile
+/// passen, brechen in ihrer Spalte um. Die Beschriftung steht neben der ersten Zeile.
+fn labeled(label: &str, chips: Vec<gpui::Stateful<gpui::Div>>, t: &Theme) -> gpui::Div {
     div()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(12.0))
-        .min_h(px(34.0))
+        .py(px(3.0))
         .text_size(px(FONT_CHIP))
         .child(
             div()
+                .debug_selector(|| format!("settings-label-{label}"))
+                .flex()
+                .items_center()
                 .w(px(180.0))
+                .min_h(px(BUTTON_H))
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
-                .child(label.to_owned()),
+                .child(
+                    div()
+                        .debug_selector(|| format!("settings-text-{label}"))
+                        .min_w_0()
+                        .child(label.to_owned()),
+                ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .flex_1()
+                .min_w_0()
+                .children(chips),
+        )
+}
+
+/// Ein Kästchen mit Text in Schrift und Rand der übrigen Zeilen.
+fn check_line(id: &'static str, label: &str, on: bool, t: &Theme) -> gpui::Stateful<gpui::Div> {
+    check_row(id, label, on, t)
+        .mx_0()
+        .px_0()
+        .text_size(px(FONT_CHIP))
 }
 
 /// Ein Knopf zur Auswahl, der gewählte ist hervorgehoben.
@@ -207,7 +237,9 @@ fn chip(
     selected: bool,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
     let base = div()
+        .debug_selector(|| id.to_string())
         .id(id)
         .flex_none()
         .flex()
@@ -244,6 +276,7 @@ fn list_row(t: &Theme) -> gpui::Div {
 /// Ein Pfad, der in der Zeile gekürzt wird.
 fn path_cell(text: String) -> gpui::Div {
     div()
+        .debug_selector(|| format!("settings-path-{text}"))
         .flex_1()
         .min_w_0()
         .overflow_hidden()
@@ -405,9 +438,9 @@ impl Render for SettingsWindow {
         let t = self.theme;
         let s = self.settings.clone();
 
-        let mut theme_row = labeled("Theme", &t);
+        let mut themes = Vec::new();
         for (ix, mode) in [ThemeMode::Dark, ThemeMode::Light].into_iter().enumerate() {
-            theme_row = theme_row.child(
+            themes.push(
                 chip(
                     ("settings-theme", ix),
                     theme_label(mode),
@@ -418,18 +451,18 @@ impl Render for SettingsWindow {
             );
         }
 
-        let mut answer_row = labeled("BPM automatisch erkennen?", &t).flex_wrap();
+        let mut answers = Vec::new();
         for (ix, (answer, label)) in bpm_answer_choices().into_iter().enumerate() {
-            answer_row = answer_row.child(
+            answers.push(
                 chip(("settings-answer", ix), label, s.bpm_answer == answer, &t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(Change::BpmAnswer(answer), cx)),
                 ),
             );
         }
 
-        let mut log_row = labeled("Audio Logger (Master, im Speicher)", &t).flex_wrap();
+        let mut logs = Vec::new();
         for (ix, minutes) in AUDIO_LOG_CHOICES.into_iter().enumerate() {
-            log_row = log_row.child(
+            logs.push(
                 chip(
                     ("settings-audio-log", ix),
                     &audio_log_label(minutes),
@@ -442,17 +475,14 @@ impl Render for SettingsWindow {
             );
         }
 
-        let mut grid_wrap = div().flex().flex_wrap().gap(px(6.0)).flex_1();
+        let mut grids = Vec::new();
         for (ix, snap) in grid_choices().into_iter().enumerate() {
-            grid_wrap = grid_wrap.child(
+            grids.push(
                 chip(("settings-grid", ix), &snap.label(), s.grid == snap, &t).on_click(
                     cx.listener(move |this, _, _, cx| this.change(Change::Grid(snap), cx)),
                 ),
             );
         }
-        let grid_row = labeled("Standard-Raster", &t)
-            .items_start()
-            .child(grid_wrap);
 
         let mut favorites = div().flex().flex_col();
         if s.favorites.is_empty() {
@@ -472,14 +502,7 @@ impl Render for SettingsWindow {
                     .gap(px(10.0))
                     .min_h(px(32.0))
                     .text_size(px(FONT_CHIP))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(path.display().to_string()),
-                    )
+                    .child(path_cell(path.display().to_string()))
                     .child(
                         chip(("settings-fav-remove", ix), "Entfernen", false, &t).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -492,16 +515,13 @@ impl Render for SettingsWindow {
 
         let plugins = self.render_plugins(&t, cx);
 
-        let content = div()
-            .id("settings-content")
+        let rows = div()
             .flex()
             .flex_col()
-            .max_h(px(CONTENT_MAX_H))
-            .overflow_y_scroll()
             .child(section("Allgemein", &t))
-            .child(theme_row)
+            .child(labeled("Theme", themes, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-auto-bpm",
                     "Auto BPM standardmäßig an",
                     s.auto_bpm,
@@ -512,9 +532,9 @@ impl Render for SettingsWindow {
                     this.change(Change::AutoBpm(on), cx)
                 })),
             )
-            .child(answer_row)
+            .child(labeled("BPM automatisch erkennen?", answers, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-warp-import",
                     "Loops beim Import ans Projekt Tempo anpassen",
                     s.warp_import,
@@ -526,9 +546,9 @@ impl Render for SettingsWindow {
                 })),
             )
             .child(section("Bearbeiten", &t))
-            .child(grid_row)
+            .child(labeled("Standard-Raster", grids, &t))
             .child(
-                check_row(
+                check_line(
                     "settings-snap-on",
                     "Einrasten standardmäßig an",
                     s.snap_on,
@@ -544,7 +564,7 @@ impl Render for SettingsWindow {
             .child(section("Plugins", &t))
             .child(plugins)
             .child(section("Audio", &t))
-            .child(log_row)
+            .child(labeled("Audio Logger (Master, im Speicher)", logs, &t))
             .child(
                 div().py(px(8.0)).child(
                     chip("settings-audio", "Audio Einstellungen öffnen …", false, &t)
@@ -552,8 +572,19 @@ impl Render for SettingsWindow {
                 ),
             );
 
+        // Die Zeilen liegen in einer eigenen Spalte: direkt in der begrenzten Fläche würde Flex
+        // sie stauchen, statt dass die Fläche scrollt.
+        let content = div()
+            .id("settings-content")
+            .debug_selector(|| "settings-content".into())
+            .min_h_0()
+            .max_h(px(CONTENT_MAX_H))
+            .overflow_y_scroll()
+            .child(rows);
+
         let panel = div()
             .id("settings-window")
+            .debug_selector(|| "settings-window".into())
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
@@ -562,6 +593,7 @@ impl Render for SettingsWindow {
             .flex_col()
             .gap(px(8.0))
             .w(px(WINDOW_W))
+            .max_h_full()
             .p(px(20.0))
             .rounded(px(POPUP_RADIUS))
             .border_1()
@@ -571,13 +603,15 @@ impl Render for SettingsWindow {
             .text_color(Hsla::from(t.text))
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(FONT_POPUP_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "settings-title".into())
                     .child("Einstellungen"),
             )
             .child(content)
             .child(
-                div().flex().justify_end().child(
+                div().flex().flex_none().justify_end().child(
                     chip("settings-close", "Schließen", true, &t)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Dismiss))),
                 ),
@@ -589,6 +623,7 @@ impl Render for SettingsWindow {
             .top_0()
             .left_0()
             .size_full()
+            .py(px(WINDOW_MARGIN))
             .flex()
             .items_center()
             .justify_center()
@@ -608,6 +643,10 @@ impl Render for SettingsWindow {
             .child(panel)
     }
 }
+
+#[cfg(test)]
+#[path = "settings_view_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {

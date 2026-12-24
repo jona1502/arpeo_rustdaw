@@ -66,6 +66,16 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0062 | LV2 Fenster aus GTK | [0062-lv2-fenster-aus-gtk.md](0062-lv2-fenster-aus-gtk.md) |
 | 0063 | Sidechain und weitere Ausgänge der Plugins | [0063-sidechain-und-ausgaenge.md](0063-sidechain-und-ausgaenge.md) |
 | 0064 | Kabel der Plugins im Projekt | [0064-kabel-der-plugins-im-projekt.md](0064-kabel-der-plugins-im-projekt.md) |
+| 0065 | Presets von CLAP und aus Dateien | [0065-presets-aus-dateien-und-clap.md](0065-presets-aus-dateien-und-clap.md) |
+| 0066 | Studio Effekte mit gemeinsamer Reglertabelle | [0066-studio-effekte.md](0066-studio-effekte.md) |
+| 0067 | Anzeige der Absenkung je Insert Platz | [0067-anzeige-der-absenkung.md](0067-anzeige-der-absenkung.md) |
+| 0068 | Eigene Presets der eingebauten Effekte | [0068-eigene-presets-der-effekte.md](0068-eigene-presets-der-effekte.md) |
+| 0069 | MIDI Dateien lesen und schreiben | [0069-midi-dateien.md](0069-midi-dateien.md) |
+| 0070 | Tune Fenster und gemeinsames Schema der Effektfenster | [0070-tune-fenster.md](0070-tune-fenster.md) |
+| 0071 | MIDI Learn | [0071-midi-learn.md](0071-midi-learn.md) |
+| 0073 | Effektketten | [0073-effektketten.md](0073-effektketten.md) |
+| 0074 | Latenz im Betrieb umschalten | [0074-latenz-im-betrieb.md](0074-latenz-im-betrieb.md) |
+| 0075 | Tune folgt einer Melodie | [0075-tune-melodie.md](0075-tune-melodie.md) |
 
 ## Vorlage
 

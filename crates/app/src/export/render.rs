@@ -293,6 +293,9 @@ fn shift(plan: &mut Plan, by: u64) {
     for n in &mut plan.notes {
         n.sample = n.sample.saturating_add(by);
     }
+    for step in plan.guides.iter_mut().flat_map(|g| &mut g.steps) {
+        step.at = step.at.saturating_add(by);
+    }
     for lane in &mut plan.lanes {
         for p in &mut lane.points {
             p.sample = p.sample.saturating_add(by);
