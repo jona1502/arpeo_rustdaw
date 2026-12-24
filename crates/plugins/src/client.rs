@@ -320,15 +320,7 @@ impl PluginControl {
     /// das Signal trocken ([`DryReason::Superseded`]). So wandert ein Plugin auf einen anderen
     /// Platz oder überlebt den Neustart der Engine, ohne neu zu laden. Klingende Noten enden.
     pub fn audio(&self) -> PluginAudio {
-        let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        self.shared.panic();
-        PluginAudio {
-            generation,
-            seq: self.shared.shm.header().request.load(Ordering::Acquire),
-            max_frames: self.shared.shm.layout().max_frames as usize,
-            shared: self.shared.clone(),
-            timing: None,
-        }
+        PluginAudio::of(&self.shared)
     }
 
     /// Was das Plugin kann.
@@ -655,12 +647,22 @@ pub struct Transport {
 pub struct PluginAudio {
     shared: Arc<Shared>,
     generation: u32,
-    seq: u32,
     max_frames: usize,
     timing: Option<BlockTiming>,
 }
 
 impl PluginAudio {
+    fn of(shared: &Arc<Shared>) -> Self {
+        let generation = shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        shared.panic();
+        Self {
+            generation,
+            max_frames: shared.shm.layout().max_frames as usize,
+            shared: shared.clone(),
+            timing: None,
+        }
+    }
+
     /// Größter Block in Frames.
     pub fn max_frames(&self) -> usize {
         self.max_frames
@@ -766,7 +768,10 @@ impl PluginAudio {
         }
         let shm = &self.shared.shm;
         let header = shm.header();
-        if header.done.load(Ordering::Acquire) != self.seq {
+        // Die Nummer steht im Kopf statt in der Hälfte: beim Tausch kann die alte noch einen Block
+        // anfordern, nachdem es die neue schon gibt.
+        let last = header.request.load(Ordering::Acquire);
+        if header.done.load(Ordering::Acquire) != last {
             self.shared.misses.fetch_add(1, Ordering::Relaxed);
             return dry(input, output, DryReason::Busy);
         }
@@ -778,15 +783,15 @@ impl PluginAudio {
         header.frames.store(frames as u32, Ordering::Relaxed);
         let start = now_ns();
         header.request_ns.store(start, Ordering::Relaxed);
-        self.seq = self.seq.wrapping_add(1);
-        header.request.store(self.seq, Ordering::Release);
+        let seq = last.wrapping_add(1);
+        header.request.store(seq, Ordering::Release);
         let _ = futex::wake(&header.request, futex::Flags::empty(), 1);
 
         let timeout_ns = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
         let deadline = start.saturating_add(timeout_ns);
         loop {
             let done = header.done.load(Ordering::Acquire);
-            if done == self.seq {
+            if done == seq {
                 break;
             }
             if self.is_dead() {
@@ -856,6 +861,44 @@ mod tests {
         let cmd = HostCommand::new("/gibt/es/nicht/rustdaw-plugin-host");
         let got = spawn(&cmd, &HostConfig::new("/p/x.clap", "x", 48_000.0, 128));
         assert!(matches!(got, Err(HostError::Spawn(_))), "{:?}", got.err());
+    }
+
+    /// Der Tausch der Hälften mitten in einem Block: die alte fordert ihn an, nachdem die neue
+    /// schon da ist.
+    #[test]
+    fn a_new_half_follows_a_block_the_old_one_requested_late() {
+        let (shm, _fd) = SharedBlock::create(CHANNELS, 64).unwrap();
+        let shared = Arc::new(Shared {
+            shm,
+            dead: AtomicBool::new(false),
+            misses: AtomicU64::new(0),
+            generation: AtomicU32::new(0),
+        });
+        let mut new = PluginAudio::of(&shared);
+        let header = shared.shm.header();
+        header.request.store(1, Ordering::Release);
+        header.done.store(1, Ordering::Release);
+        let host = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let header = shared.shm.header();
+                let until = std::time::Instant::now() + Duration::from_secs(5);
+                while header.request.load(Ordering::Acquire) != 2 {
+                    if std::time::Instant::now() > until {
+                        return;
+                    }
+                    std::thread::yield_now();
+                }
+                header.result.store(RESULT_OK, Ordering::Relaxed);
+                header.done.store(2, Ordering::Release);
+                let _ = futex::wake(&header.done, futex::Flags::empty(), 1);
+            })
+        };
+        let silent = [0.0f32; 64];
+        let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+        let got = new.process([&silent, &silent], [&mut l, &mut r], Duration::from_secs(5));
+        host.join().unwrap();
+        assert_eq!(got, Processed::Wet);
     }
 
     #[test]
