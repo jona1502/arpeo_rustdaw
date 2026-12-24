@@ -479,3 +479,141 @@ fn a_held_tone_on_every_path_survives_wild_switching() {
         assert_eq!((stats.dropped, stats.overflow), (0, 0), "{stats:?}");
     }
 }
+
+/// Zwei Spuren mit gehaltenem Ton, auf der zweiten der Pruef Effekt mit eigenem Pegel.
+fn two_tones() -> (Engine, CommandSender) {
+    let mut plan = pair(0, &[]);
+    plan.regions = vec![region(0, 0, held(0)), region(1, 0, held(70))];
+    plan.tracks[0].pan = 0.0;
+    plan.loop_range = Some((0, 48_000));
+    let (e, mut tx) = start(plan, TUNE, |tx| set(tx, TUNE, 0, LEVEL, 1.25));
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    (e, tx)
+}
+
+fn kind(tx: &mut CommandSender, slot: usize, kind: Option<InsertKind>) {
+    let target = TUNE;
+    tx.send(Command::SetInsertKind { target, slot, kind })
+        .unwrap();
+}
+
+fn put_switched(tx: &mut CommandSender) {
+    tx.install(TUNE, 0, switched()).unwrap();
+    set(tx, TUNE, 0, LEVEL, 1.25);
+}
+
+/// Bringt die Kette mit `before` in ihren Stand, laesst dann `steps` mit je `gap` Frames dazwischen
+/// laufen und sucht Knackse, fuer viele Abstaende.
+fn no_click_at_any_gap(
+    what: &str,
+    before: impl Fn(&mut CommandSender),
+    steps: &[&dyn Fn(&mut CommandSender)],
+) {
+    for block in [32, 256, 1024] {
+        for gap in (0..2_400usize).step_by(160) {
+            let (mut e, mut tx) = two_tones();
+            render(&mut e, 9_600, block);
+            let calm = render(&mut e, 4_800, block);
+            let mut out = calm[calm.len() - 2..].to_vec();
+            before(&mut tx);
+            out.extend(render(&mut e, 4_800, block));
+            for step in steps {
+                step(&mut tx);
+                out.extend(render(&mut e, gap / block * block + block, block));
+            }
+            out.extend(render(&mut e, 9_600, block));
+            assert!(
+                !clicks(&calm, &out),
+                "{what}, Block {block}, Abstand {gap}: {:?} statt {:?}",
+                bend(&out),
+                bend(&calm)
+            );
+        }
+    }
+}
+
+#[test]
+fn switching_while_an_effect_fades_in_or_out_never_clicks() {
+    // Ein Nachbar mit und ohne Latenz kommt und geht, dazwischen schaltet "Live".
+    for neighbour in [InsertKind::Eq, InsertKind::Denoise] {
+        no_click_at_any_gap(
+            &format!("{neighbour:?} kommt"),
+            |_| {},
+            &[&|tx| kind(tx, 1, Some(neighbour)), &|tx| {
+                live(tx, TUNE, true)
+            }],
+        );
+        no_click_at_any_gap(
+            &format!("{neighbour:?} geht"),
+            |tx| {
+                kind(tx, 1, Some(neighbour));
+                live(tx, TUNE, true);
+            },
+            &[&|tx| kind(tx, 1, None), &|tx| live(tx, TUNE, false)],
+        );
+    }
+    // Der Effekt selbst blendet noch ein.
+    no_click_at_any_gap(
+        "selbst",
+        |tx| kind(tx, 0, Some(InsertKind::Eq)),
+        &[&|tx| put_switched(tx), &|tx| live(tx, TUNE, true), &|tx| {
+            live(tx, TUNE, false)
+        }],
+    );
+}
+
+#[test]
+fn replacing_or_removing_the_effect_while_it_switches_never_clicks() {
+    for next in [None, Some(InsertKind::Eq), Some(InsertKind::Denoise)] {
+        for on in [true, false] {
+            no_click_at_any_gap(
+                &format!("{next:?} statt Live {on}"),
+                |tx| live(tx, TUNE, !on),
+                &[&|tx| live(tx, TUNE, on), &|tx| kind(tx, 0, next)],
+            );
+        }
+    }
+}
+
+/// Ein stark senkender Effekt wird durch einen ersetzt, der erst nach seiner Latenz etwas liefert.
+/// Dazwischen darf das unbearbeitete, 20 dB lautere Signal nicht durchkommen.
+#[test]
+fn the_old_effect_works_until_the_latent_one_is_ready() {
+    for block in [32, 256, 1024] {
+        for back in [None, Some(3)] {
+            let (mut e, mut tx) = two_tones();
+            tx.send(Command::SetPlanTrack {
+                track: 0,
+                value: rustdaw_engine::PlanTrackValue::Mute(true),
+            })
+            .unwrap();
+            // 20 dB weniger, ohne Latenz.
+            let compressor = |tx: &mut CommandSender| {
+                kind(tx, 0, Some(InsertKind::Compressor));
+                for (param, value) in [(0, -80.0), (1, 1.0), (5, -20.0)] {
+                    set(tx, TUNE, 0, param, value);
+                }
+            };
+            compressor(&mut tx);
+            render(&mut e, 24_000, block);
+            let calm = render(&mut e, 4_800, block);
+            let loudest = |out: &[[f32; 2]]| out.iter().map(|f| f[1].abs()).fold(0.0, f32::max);
+            let want = loudest(&calm);
+            tx.install(TUNE, 0, switched()).unwrap();
+            set(&mut tx, TUNE, 0, LEVEL, 0.1);
+            let mut out = calm[calm.len() - 2..].to_vec();
+            if let Some(blocks) = back {
+                // Zurueck, bevor der neue Effekt zu hoeren war.
+                out.extend(render(&mut e, blocks * 32, 32));
+                compressor(&mut tx);
+            }
+            out.extend(render(&mut e, 9_600, block));
+            let got = loudest(&out);
+            assert!(
+                got < 1.1 * want,
+                "Block {block}, {back:?}: {got} statt {want}"
+            );
+            assert!(!clicks(&calm, &out), "Block {block}, {back:?}: Knacks");
+        }
+    }
+}
