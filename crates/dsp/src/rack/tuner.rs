@@ -300,6 +300,8 @@ pub struct Tuner {
     centre: (f32, f32),
     /// Geglaetteter Abstand zur Note fuer "Flex".
     apart: f32,
+    /// Dauerhafte Verstimmung der Stimme in Halbtoenen.
+    lean: f32,
     /// Zusatz fuer das gesungene Vibrato.
     sung: f32,
     turn: f32,
@@ -363,6 +365,7 @@ impl Tuner {
             heard: [0.0; 3],
             centre: (0.0, 0.0),
             apart: 0.0,
+            lean: 0.0,
             sung: 0.0,
             turn: 0.0,
             shift: 0.0,
@@ -442,9 +445,18 @@ impl Tuner {
             self.notes = self.finder.notes();
         }
         let hard = self.choice(MODE) == 1;
-        // Wer durchweg etwas zu hoch oder zu tief singt, meint trotzdem die Noten.
-        let lean = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
-        let lean = lean.unwrap_or(0.0);
+        // Wer durchweg zu hoch oder zu tief singt, meint trotzdem die Noten. Auch das wechselt nie
+        // mitten in einem Ton.
+        if new || self.melody.wavers() {
+            self.lean = if self.auto() {
+                Some(self.finder.offset())
+                    .filter(|o| o.abs() < LEAN)
+                    .unwrap_or(0.0)
+            } else {
+                self.finder.lean(self.notes)
+            };
+        }
+        let lean = self.lean;
         let patience = if hard {
             HARD_PATIENCE
         } else {
@@ -768,7 +780,7 @@ impl Effect for Tuner {
         self.finder.reset();
         self.melody.clear();
         (self.target, self.tone) = (None, None);
-        (self.shift, self.effort) = (0.0, 0.0);
+        (self.shift, self.effort, self.lean) = (0.0, 0.0, 0.0);
         self.notes = if self.auto() {
             self.finder.notes()
         } else {

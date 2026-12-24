@@ -20,6 +20,12 @@ const BEYOND: f32 = 1.2;
 const CLOSE: f32 = 0.95;
 const EARLY: f32 = 0.2;
 
+/// Wer die Note langsam verlaesst, rutscht nur weg. Langsam heisst: naeher als die erste Zahl an
+/// der Tonhoehe, die ueber `LAG` Sekunden geglaettet ist. Bis zu so vielen Halbtoenen Abstand gilt
+/// die alte Note dann noch so viele Sekunden.
+const LAG: f32 = 0.06;
+const SLOW: (f32, f32, f32) = (0.3, 1.3, 0.6);
+
 /// Kommt die vorige Note so bald zurueck, war der Wechsel nur ein Ausschlag (Sekunden).
 const RETURN: f32 = 0.25;
 
@@ -52,6 +58,9 @@ pub struct Melody {
     /// Groesster Ausschlag in Halbtoenen, einmal innerhalb der Note und einmal im Ausflug.
     swing: f32,
     peak: f32,
+    /// Geglaettete Tonhoehe und der groesste Abstand zu ihr im Ausflug.
+    slow: f32,
+    pace: f32,
     /// So lange liegt eine andere Note ohne Unterbrechung naeher, auch ohne Vorsprung.
     closer: f32,
 }
@@ -91,11 +100,29 @@ impl Melody {
         };
         let Some(note) = self.note.filter(|&n| allowed(n, notes)) else {
             self.start(best);
+            self.slow = pitch;
             return true;
         };
         self.age += hop;
         self.since += hop;
+        self.slow += (pitch - self.slow) * (hop / LAG).min(1.0);
         self.closer = if best == note { 0.0 } else { self.closer + hop };
+        self.pace = if best == note {
+            0.0
+        } else {
+            self.pace.max((pitch - self.slow).abs())
+        };
+        let slides =
+            self.since > EARLY && self.pace < SLOW.0 && (pitch - note as f32).abs() < SLOW.1;
+        let patience = if slides {
+            Patience {
+                step: SLOW.2,
+                sway: SLOW.2,
+                most: SLOW.2,
+            }
+        } else {
+            patience
+        };
         if self.closer > 1.2 * patience.sway {
             self.start(best);
             return true;
@@ -149,6 +176,7 @@ impl Melody {
             before: self.note,
             since: self.since,
             swing,
+            slow: self.slow,
             ..Self::default()
         };
     }

@@ -11,7 +11,7 @@
 //!
 //! Gerechnet wird nur am Ende einer Note, der Aufwand ist fest.
 
-use super::melody::{Melody, Patience};
+use super::melody::{Melody, Patience, allowed};
 
 /// Haeufigkeit der Tonklassen ab dem Grundton in Dur und Moll, in Anlehnung an veroeffentlichte
 /// Auszaehlungen, mit einem Sockel fuer leiterfremde Toene.
@@ -52,6 +52,9 @@ const LEAVE: f32 = 0.02;
 const OWN: (f32, usize) = (0.07, 3);
 /// Ab dieser Sicherheit gilt die Tonart, unter der zweiten gilt sie nicht mehr.
 const SURE: (f32, f32) = (0.9, 0.5);
+/// Ab diesem Gewicht darf eine Stimme auch um mehr als einen halben Halbton danebenliegen. Dann
+/// muss der Anteil passender Noten um die zweite Zahl je Halbton groesser sein.
+const FAR: (f32, f32) = (2.0, 0.3);
 /// Die Verstimmung der Stimme zaehlt ab diesem Gewicht und dieser Einigkeit.
 const TUNED: (f32, f32) = (1.5, 0.6);
 const PATIENCE: Patience = Patience {
@@ -136,6 +139,36 @@ impl KeyFinder {
     /// Verstimmung der Stimme in Halbtoenen, 0 solange sie nicht eindeutig ist.
     pub fn offset(&self) -> f32 {
         self.offset
+    }
+
+    /// Verstimmung gegen einen festen Vorrat, bis etwa 1.3 Halbtoene. Wer jeden Ton gleich weit
+    /// daneben singt, trifft um diesen Weg verschoben viel oefter Noten des Vorrats. Lassen die
+    /// Noten es offen, gilt der kleinste Weg.
+    pub fn lean(&self, notes: u16) -> f32 {
+        if self.offset == 0.0 {
+            return 0.0;
+        }
+        let all: f32 = self.recent().map(|(_, w)| w).sum();
+        // Wer genau auf Halbtoenen singt, trifft wohl, und die eingestellte Tonleiter passt nicht.
+        let doubt = FAR.1 + 2.0 * (0.25 - self.offset.abs()).max(0.0);
+        let value = |off: f32| {
+            let fits = (self.recent())
+                .filter(|(s, _)| allowed((s.pitch - off).round() as i32, notes))
+                .map(|(_, w)| w)
+                .sum::<f32>();
+            fits / all - doubt * off.abs()
+        };
+        let near = self.offset;
+        if all < FAR.0 {
+            return if near.abs() < 0.35 { near } else { 0.0 };
+        }
+        [near - 1.0, near + 1.0]
+            .into_iter()
+            .filter(|o| o.abs() < 1.35)
+            .fold(
+                near,
+                |best, o| if value(o) > value(best) { o } else { best },
+            )
     }
 
     /// Eine Auswertung der Erkennung, `None` ohne Ton.
