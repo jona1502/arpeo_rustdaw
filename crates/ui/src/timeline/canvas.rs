@@ -29,6 +29,7 @@
 //! * [`TimelineInput`] hält das Projekt als `Arc`, ein Frame kopiert nur den Zeiger.
 
 mod lanes;
+mod takes;
 
 pub use lanes::{LaneInput, LaneTip};
 
@@ -43,8 +44,8 @@ use gpui::{
     font, point, px, quad, size, transparent_black,
 };
 use rustdaw_model::{
-    Clip, ClipContent, ClipId, Fades, Project, Rgb, TempoCurve, TempoMap, Tick, TimeSig, Track,
-    TrackId, TrackKind,
+    Clip, ClipContent, ClipId, Fades, Project, Rgb, TakeGroup, TempoCurve, TempoMap, Tick, TimeSig,
+    Track, TrackId, TrackKind,
 };
 
 use super::arrange::ArrangePreview;
@@ -67,6 +68,7 @@ use super::markers::{FLAG_H, FLAG_PAD_X, Marker, flag_spans};
 use super::peaks::{COLUMN_PX, DetailWindow, PeakCache, detail_window, zoom_level};
 use super::rows::{ROW_SEPARATOR_H, RowHeights, RowLayout, group_end_rows, separator_height};
 use super::scissors::Cut;
+use super::sectionedit::section_fill;
 use super::tempolane::{EMPTY_HINT, POINT_R, Scale as TempoScale, sig_strip_top};
 use super::transients::TransientMap;
 use super::viewport::{GridKind, Snap, Viewport};
@@ -82,8 +84,10 @@ use crate::design::{
 };
 use crate::song::clip_load::{ClipLoad, ClipLoads};
 use crate::song::import::armed_audio_tracks;
+use crate::song::take_rows::is_take_row;
 use crate::song::wiring::{GAP_TRACK_ID, is_lane_row};
 use crate::theme::{Color, Theme};
+use crate::timeline::chordtrack::{KEY_FLAG_W, KEY_STRIP_H};
 
 /// Abstand der Wellenform vom oberen und unteren Clip Rand in Pixel.
 const WAVE_PAD: f32 = 5.0;
@@ -161,6 +165,8 @@ pub struct TimelineInput {
     pub tempo: Option<TempoLaneInput>,
     /// Zustand der Automation Zeilen: Auswahl, Vorschau beim Ziehen, Wert unter dem Zeiger.
     pub lanes: LaneInput,
+    /// Das Comp während eines Zugs in einer Take Zeile, es gilt statt dem der Gruppe.
+    pub comp_preview: Option<Arc<TakeGroup>>,
 }
 
 /// Was die Tempo Spur zum Zeichnen braucht.
@@ -185,6 +191,23 @@ pub struct ChordLaneInput {
     pub reference: Option<String>,
     /// Der Block unter dem Zeiger.
     pub hover: Option<usize>,
+    /// Die Akkorde des Projekts, beim Zug die Vorschau.
+    pub events: Vec<ChordDraw>,
+    /// Die Tonart Wechsel des Projekts mit Namen.
+    pub keys: Vec<(Tick, String)>,
+}
+
+/// Ein Akkord des Projekts zum Zeichnen.
+#[derive(Clone)]
+pub struct ChordDraw {
+    /// Beginn.
+    pub start: Tick,
+    /// Ende, exklusiv.
+    pub end: Tick,
+    /// Name, `None` ist "kein Akkord".
+    pub label: Option<String>,
+    /// Gewählt.
+    pub selected: bool,
 }
 
 /// Was beim Zeichnen eines Audio Clips zum Gain gehört.
@@ -388,6 +411,20 @@ fn paint_rows(
         let Some(track) = project.tracks.get(index) else {
             continue;
         };
+        // Take Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Gruppe.
+        if is_take_row(track.id) {
+            takes::paint_take_row(
+                track,
+                (top, row_h),
+                input,
+                viewport,
+                peaks,
+                frame,
+                window,
+                cx,
+            );
+            continue;
+        }
         // Automation Zeilen sind Platzhalter Spuren ohne Clips, sie tragen ihre Lane.
         if is_lane_row(track.id) {
             lanes::paint_lane_row(
@@ -1216,7 +1253,7 @@ fn paint_header(
         window.paint_quad(quad(
             bounds,
             Corners::all(px(SECTION_RADIUS)),
-            hsla(t.section_bg),
+            hsla(section_fill(t, section.color)),
             Edges::all(px(0.0)),
             transparent_black(),
             BorderStyle::Solid,
@@ -1405,9 +1442,10 @@ const CHORD_PAD_X: f32 = 5.0;
 /// Kleinste Deckkraft der Schrift bei Zuverlässigkeit 0.
 const CHORD_MIN_ALPHA: f32 = 0.45;
 
-/// Die Akkord Spur unter den Sektionen: Blöcke mit Namen, gedämpft nach Zuverlässigkeit, dazu
-/// die Beschriftung "erkannt", damit niemand die Spur für bearbeitbar hält. Sie liegt in den
-/// unteren [`CHORD_LANE_H`] Pixeln des Kopfbereichs.
+/// Die Akkord Spur unter den Sektionen (ADR 0042): oben der Streifen mit Beschriftung und
+/// Tonarten, darunter die Akkorde. Die des Projekts sind gefüllt und bearbeitbar, die erkannten
+/// nur als Umriss mit "?" in den Lücken dazwischen. Sie liegt in den unteren [`CHORD_LANE_H`]
+/// Pixeln des Kopfbereichs.
 fn paint_chord_lane(
     chords: &ChordLaneInput,
     input: &TimelineInput,
@@ -1418,7 +1456,9 @@ fn paint_chord_lane(
 ) {
     let t = &input.theme;
     let top = HEADER_H;
-    let cy = top + CHORD_LANE_H / 2.0;
+    let row_top = top + KEY_STRIP_H;
+    let row_h = CHORD_LANE_H - KEY_STRIP_H;
+    let cy = row_top + row_h / 2.0;
     window.paint_quad(fill(
         frame.bounds(Rect::new(0.0, top, frame.width, CHORD_LANE_H)),
         hsla(t.ruler),
@@ -1427,67 +1467,118 @@ fn paint_chord_lane(
         frame.bounds(Rect::new(0.0, top + CHORD_LANE_H - 1.0, frame.width, 1.0)),
         hsla(t.border),
     ));
-    for (ix, block) in chords.blocks.iter().enumerate() {
-        let x0 = viewport.tick_to_x(block.start) as f32;
-        let x1 = viewport.tick_to_x(block.end) as f32;
-        if !(x0.is_finite() && x1.is_finite()) || x1 < 0.0 || x0 > frame.width {
-            continue;
-        }
-        let (x0, x1) = (x0.round(), x1.round());
-        let rect = frame.bounds(Rect::new(
+    let span = |start: Tick, end: Tick| {
+        let x0 = viewport.tick_to_x(start) as f32;
+        let x1 = viewport.tick_to_x(end) as f32;
+        (x0.is_finite() && x1.is_finite() && x1 >= 0.0 && x0 <= frame.width)
+            .then(|| (x0.round(), x1.round()))
+    };
+    let block = |x0: f32, x1: f32| {
+        frame.bounds(Rect::new(
             x0,
-            top + 2.0,
+            row_top + 1.0,
             (x1 - x0 - 1.0).max(1.0),
-            CHORD_LANE_H - 4.0,
-        ));
+            row_h - 3.0,
+        ))
+    };
+    let name = |text: String, color: Hsla, x0: f32, rect, window: &mut Window, cx: &mut App| {
+        window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
+            paint_text(
+                &SharedString::from(text),
+                CHORD_FONT,
+                FontWeight::MEDIUM,
+                color,
+                frame.pt(x0.max(0.0) + CHORD_PAD_X, cy),
+                window,
+                cx,
+            );
+        });
+    };
+    for (ix, detected) in chords.blocks.iter().enumerate() {
+        let Some((x0, x1)) = span(detected.start, detected.end) else {
+            continue;
+        };
+        let rect = block(x0, x1);
         let fill_color = if chords.hover == Some(ix) {
-            hsla(t.accent).opacity(0.45)
+            hsla(t.accent).opacity(0.25)
         } else {
-            hsla(t.control)
+            hsla(t.ruler)
         };
         window.paint_quad(quad(
             rect,
             Corners::all(px(3.0)),
             fill_color,
             Edges::all(px(1.0)),
-            hsla(t.border_strong),
-            BorderStyle::Solid,
+            hsla(t.border),
+            BorderStyle::Dashed,
         ));
-        if let Some(label) = &block.label {
+        if let Some(label) = &detected.label {
             let alpha =
-                CHORD_MIN_ALPHA + (1.0 - CHORD_MIN_ALPHA) * block.confidence.clamp(0.0, 1.0);
-            window.with_content_mask(Some(ContentMask { bounds: rect }), |window| {
-                paint_text(
-                    &SharedString::from(label.clone()),
-                    CHORD_FONT,
-                    FontWeight::MEDIUM,
-                    hsla(t.text).opacity(alpha),
-                    frame.pt((x0.max(0.0)) + CHORD_PAD_X, cy),
-                    window,
-                    cx,
-                );
-            });
+                CHORD_MIN_ALPHA + (1.0 - CHORD_MIN_ALPHA) * detected.confidence.clamp(0.0, 1.0);
+            let color = hsla(t.text_muted).opacity(alpha);
+            name(format!("{label} ?"), color, x0, rect, window, cx);
         }
     }
-    // Beschriftung links über den Blöcken, mit eigenem Grund.
+    for event in &chords.events {
+        let Some((x0, x1)) = span(event.start, event.end) else {
+            continue;
+        };
+        let rect = block(x0, x1);
+        window.paint_quad(quad(
+            rect,
+            Corners::all(px(3.0)),
+            hsla(t.control),
+            Edges::all(px(if event.selected { 2.0 } else { 1.0 })),
+            hsla(if event.selected {
+                t.accent
+            } else {
+                t.border_strong
+            }),
+            BorderStyle::Solid,
+        ));
+        let (text, color) = match &event.label {
+            Some(label) => (label.clone(), hsla(t.text)),
+            None => ("kein Akkord".to_string(), hsla(t.text_muted)),
+        };
+        name(text, color, x0, rect, window, cx);
+    }
+    let strip_cy = top + KEY_STRIP_H / 2.0;
     let text = match &chords.reference {
-        Some(name) => format!("Akkord Spur \u{b7} erkannt \u{b7} {name}"),
-        None => "Akkord Spur \u{b7} erkannt \u{b7} keine Audio Spur".to_string(),
+        Some(name) => format!("Akkord Spur \u{b7} ? = erkannt aus {name}"),
+        None => "Akkord Spur".to_string(),
     };
-    let w = (text.chars().count() as f32 * 6.0 + 12.0).min(frame.width);
-    window.paint_quad(fill(
-        frame.bounds(Rect::new(0.0, top + 1.0, w, CHORD_LANE_H - 2.0)),
-        hsla(t.ruler).opacity(0.9),
-    ));
     paint_text(
         &SharedString::from(text),
         FONT_SMALL,
         FontWeight::NORMAL,
         hsla(t.text_muted),
-        frame.pt(6.0, cy),
+        frame.pt(6.0, strip_cy),
         window,
         cx,
     );
+    for (at, key) in &chords.keys {
+        let x0 = (viewport.tick_to_x(*at) as f32).round();
+        if !x0.is_finite() || x0 + KEY_FLAG_W < 0.0 || x0 > frame.width {
+            continue;
+        }
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(x0, top + 1.0, KEY_FLAG_W, KEY_STRIP_H - 1.0)),
+            hsla(t.panel),
+        ));
+        window.paint_quad(fill(
+            frame.bounds(Rect::new(x0, top, 1.0, CHORD_LANE_H)),
+            hsla(t.accent),
+        ));
+        paint_text(
+            &SharedString::from(key.clone()),
+            FONT_SMALL,
+            FontWeight::NORMAL,
+            hsla(t.text),
+            frame.pt(x0 + 4.0, strip_cy),
+            window,
+            cx,
+        );
+    }
 }
 
 /// Marker in ihrer Spur: eine Stange und ein Fähnchen mit dem Namen. Ein Fähnchen endet vor dem

@@ -22,30 +22,10 @@ use rustdaw_model::{
 };
 
 use crate::fx_params::FxKind;
+use crate::persist::Moved;
 use crate::song::publish::AssetSource;
 
-/// Eine eingefrorene Spur: die gerenderte Datei und der Inhalt, aus dem sie entstand.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FrozenTrack {
-    /// Die gerenderte WAV Datei (32 Bit Float, Stereo, ab Tick 0 der Zeitleiste).
-    pub path: PathBuf,
-    /// Hash des Inhalts beim Einfrieren (siehe [`track_hash`]).
-    pub hash: u64,
-    /// Tempo der Transportleiste beim Einfrieren, als Bits. Die Datei hat feste Sekunden, bei
-    /// einem anderen Tempo lägen die Clips der anderen Spuren woanders.
-    pub bpm_bits: u32,
-    /// Länge der Datei in Frames.
-    pub frames: u64,
-    /// Abtastrate der Datei.
-    pub sample_rate: u32,
-}
-
-impl FrozenTrack {
-    /// Dauer der Datei in Sekunden.
-    pub fn duration_seconds(&self) -> f64 {
-        self.frames as f64 / f64::from(self.sample_rate.max(1))
-    }
-}
+pub use rustdaw_model::FrozenTrack;
 
 /// Alle eingefrorenen Spuren der Sitzung.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -77,7 +57,7 @@ impl FrozenTracks {
     /// Ob die Spur eingefroren ist und die Datei noch zu ihrem Inhalt und dem Tempo `bpm` passt.
     pub fn is_frozen(&self, project: &Project, track: TrackId, bpm: f32) -> bool {
         self.map.get(&track).is_some_and(|f| {
-            f.bpm_bits == bpm.to_bits() && track_hash(project, track) == Some(f.hash)
+            f.bpm.to_bits() == bpm.to_bits() && track_hash(project, track) == Some(f.hash)
         })
     }
 
@@ -105,6 +85,20 @@ impl FrozenTracks {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// Die gerenderten Dateien aller Einträge.
+    pub fn paths(&self) -> impl Iterator<Item = PathBuf> {
+        self.map.values().map(|f| f.path.clone())
+    }
+
+    /// Stellt die Pfade nach dem Verschieben von Dateien um.
+    pub fn relocate(&mut self, moved: &[Moved]) {
+        for frozen in self.map.values_mut() {
+            if let Some(m) = moved.iter().find(|m| m.from == frozen.path) {
+                frozen.path.clone_from(&m.to);
+            }
+        }
     }
 
     /// Vergisst Einträge von Spuren, die es nicht mehr gibt.
@@ -245,6 +239,7 @@ pub fn apply(
             nominal_ticks: length,
         });
         let clip = Clip {
+            comp_of: None,
             id: ClipId(next_clip),
             start: Tick::ZERO,
             length,
@@ -252,6 +247,7 @@ pub fn apply(
             name: "Eingefroren".to_owned(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -373,6 +369,7 @@ mod tests {
 
     fn audio_clip(id: u32, start: u64, len: u64, asset: u32) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(len),
@@ -380,6 +377,7 @@ mod tests {
             name: format!("c{id}"),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(asset),
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -413,7 +411,7 @@ mod tests {
             FrozenTrack {
                 path: PathBuf::from("/x/frozen.wav"),
                 hash: track_hash(p, TrackId(id)).unwrap(),
-                bpm_bits: 120.0f32.to_bits(),
+                bpm: 120.0,
                 frames: 96_000,
                 sample_rate: 48_000,
             },

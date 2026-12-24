@@ -10,7 +10,7 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use rustdaw_model::{AutoLane, Project, Rgb, Slot, Track, TrackId, TrackKind};
+use rustdaw_model::{AutoLane, Project, Rgb, Slot, Take, TakeGroup, Track, TrackId, TrackKind};
 
 use crate::assets::{Icon, icon};
 use crate::design::{
@@ -32,6 +32,8 @@ use crate::song::lane_rows_view;
 use crate::song::send_overlay::SendUi;
 use crate::song::sends::{can_have_sends, nth_free_slot};
 use crate::song::slot_widgets;
+use crate::song::take_rows::take_rows;
+use crate::song::take_rows_view;
 use crate::song::track_layout::{COLLAPSED_ROW_H, ColumnWidths};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_volume;
@@ -113,6 +115,22 @@ pub fn list_tracks(project: &Project) -> impl Iterator<Item = &Track> {
 pub enum ListRow<'a> {
     /// Eine Spur, normal oder Bus.
     Track(&'a Track),
+    /// Die Zeile eines Takes unter seiner Spur (ADR 0038).
+    Take {
+        /// Die Spur der Gruppe.
+        track: &'a Track,
+        /// Die Gruppe.
+        group: &'a TakeGroup,
+        /// Der Take.
+        take: &'a Take,
+    },
+    /// Die Fußzeile unter den Takes einer Gruppe.
+    TakeFooter {
+        /// Die Spur der Gruppe.
+        track: &'a Track,
+        /// Die Gruppe.
+        group: &'a TakeGroup,
+    },
     /// Eine Automation Zeile unter ihrer Spur (ADR 0040).
     Lane {
         /// Die Spur, der die Lane gehört.
@@ -145,6 +163,19 @@ pub fn list_rows(project: &Project) -> Vec<ListRow<'_>> {
 pub fn list_rows_with<'a>(project: &'a Project, shown: &LanesShown) -> Vec<ListRow<'a>> {
     let push_track = |rows: &mut Vec<ListRow<'a>>, t: &'a Track| {
         rows.push(ListRow::Track(t));
+        if shown.takes_shown(t.id) {
+            rows.extend(take_rows(t).map(|row| match row.take {
+                Some(take) => ListRow::Take {
+                    track: t,
+                    group: row.group,
+                    take,
+                },
+                None => ListRow::TakeFooter {
+                    track: t,
+                    group: row.group,
+                },
+            }));
+        }
         if shown.contains(t.id) {
             rows.extend(visible_lanes(t).map(|lane| ListRow::Lane { track: t, lane }));
             if has_add_row(project, LaneOwner::Track(t.id)) {
@@ -252,6 +283,7 @@ pub fn header(
     inserts: SlotWindow,
     sends: SlotWindow,
     cols: ColumnWidths,
+    playing: bool,
     cx: &mut Context<SongPage>,
 ) -> Div {
     let t = *theme;
@@ -285,7 +317,7 @@ pub fn header(
         .child(
             column(cols.track)
                 .child(label("TRACK".to_string(), HEADER_TRACK_PAD_L))
-                .child(section_lane_label(&t, height)),
+                .child(section_lane_label(&t, height, playing, cx)),
         )
         // Ausgeblendete Spalten (0 breit) bekommen keinen Kopf.
         .when(cols.inserts > 0.0, |d| {
@@ -326,10 +358,31 @@ pub fn header(
         })
 }
 
-/// Beschriftung der Sektionsleiste: steht am rechten Rand der Spaltenkopfzeile, die auf der Höhe
+/// Beschriftung der Sektionsleiste mit dem Knopf der Pad Ansicht: steht am rechten Rand der Spaltenkopfzeile, die auf der Höhe
 /// der Leiste liegt. Der Hinweis zum Doppelklick steht im Tooltip.
-fn section_lane_label(theme: &Theme, height: f32) -> impl IntoElement {
+fn section_lane_label(
+    theme: &Theme,
+    height: f32,
+    playing: bool,
+    cx: &mut Context<SongPage>,
+) -> impl IntoElement {
     let t = *theme;
+    let pads = div()
+        .id("pad-toggle")
+        .mr(px(8.0))
+        .px(px(4.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(Hsla::from(if playing { t.accent } else { t.border }))
+        .when(playing, |d| d.text_color(Hsla::from(t.accent)))
+        .child(if playing { "Pads \u{25CF}" } else { "Pads" })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                page.toggle_pad_panel(event.position, cx);
+            }),
+        );
     div()
         .id("section-lane-label")
         .absolute()
@@ -340,6 +393,7 @@ fn section_lane_label(theme: &Theme, height: f32) -> impl IntoElement {
         .items_center()
         .text_size(px(FONT_SMALL))
         .text_color(Hsla::from(t.text_muted))
+        .child(pads)
         .child(SECTION_LANE_LABEL)
         .tooltip(move |_, cx| cx.new(|_| NameTip(SECTION_HINT.into(), t)).into())
 }
@@ -435,6 +489,12 @@ pub fn rows_with_ui(
         .into_iter()
         .map(|entry| match entry {
             ListRow::Track(track) => row(project, track, theme, inserts, sends, ui, send_ui, cx),
+            ListRow::Take { track, group, take } => {
+                take_rows_view::take_row(track, group, take, ui, theme, cx)
+            }
+            ListRow::TakeFooter { track, group } => {
+                take_rows_view::footer_row(track, group, ui, theme, cx)
+            }
             ListRow::Lane { track, lane } => lane_rows_view::lane_row(
                 project,
                 LaneOwner::Track(track.id),
@@ -1169,6 +1229,8 @@ mod tests {
                 ListRow::MasterAddLane => "M+Lane".to_string(),
                 ListRow::AddTrack => "+Spur".to_string(),
                 ListRow::AddSend => "+Send".to_string(),
+                ListRow::Take { take, .. } => take.name.clone(),
+                ListRow::TakeFooter { .. } => "Fuß".to_string(),
             })
             .collect()
     }

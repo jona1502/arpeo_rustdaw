@@ -206,6 +206,12 @@ pub const FILE_LOAD_DEMO: CommandId = CommandId("file.load_demo");
 pub const FILE_EXPORT: CommandId = CommandId("file.export");
 /// Kennung: neues, leeres Projekt anlegen.
 pub const FILE_NEW_PROJECT: CommandId = CommandId("file.new_project");
+/// Kennung: ein Projekt öffnen.
+pub const FILE_OPEN: CommandId = CommandId("file.open");
+/// Kennung: das Projekt speichern.
+pub const FILE_SAVE: CommandId = CommandId("file.save");
+/// Kennung: das Projekt unter einem neuen Namen speichern.
+pub const FILE_SAVE_AS: CommandId = CommandId("file.save_as");
 
 /// Kennung: alle Clip Anzeigen des Mixers löschen.
 pub const MIXER_RESET_CLIPS: CommandId = CommandId("mixer.reset_clips");
@@ -219,7 +225,7 @@ pub const TOOLS_SAVE_AUDIO_LOG: CommandId = CommandId("tools.save_audio_log");
 
 /// Das Register mit allen Befehlen, die es heute gibt. Ein neuer Befehl ist eine Zeile.
 pub fn default_registry() -> CommandRegistry {
-    const DEFAULTS: [CommandInfo; 66] = [
+    const DEFAULTS: [CommandInfo; 69] = [
         CommandInfo {
             id: TRANSPORT_TOGGLE_PLAY,
             title: "Wiedergabe starten oder stoppen",
@@ -603,6 +609,24 @@ pub fn default_registry() -> CommandRegistry {
             title: "Neues Projekt",
             category: "Datei",
             default_keys: &[],
+        },
+        CommandInfo {
+            id: FILE_OPEN,
+            title: "Projekt öffnen …",
+            category: "Datei",
+            default_keys: &["ctrl-o"],
+        },
+        CommandInfo {
+            id: FILE_SAVE,
+            title: "Speichern",
+            category: "Datei",
+            default_keys: &["ctrl-s"],
+        },
+        CommandInfo {
+            id: FILE_SAVE_AS,
+            title: "Speichern unter …",
+            category: "Datei",
+            default_keys: &["ctrl-shift-s"],
         },
         CommandInfo {
             id: FILE_LOAD_DEMO,

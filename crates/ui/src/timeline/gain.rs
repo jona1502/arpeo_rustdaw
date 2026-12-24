@@ -223,6 +223,7 @@ pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClip
         asset,
         gain_db,
         fades,
+        warp,
     } = before.clip.content
     else {
         return None;
@@ -234,6 +235,7 @@ pub fn gain_edit(project: &Project, clip: ClipId, db: f32) -> Option<ReplaceClip
     let after = ClipPlacement {
         clip: Clip {
             content: ClipContent::Audio {
+                warp,
                 asset,
                 gain_db: db,
                 fades,
@@ -321,6 +323,7 @@ mod tests {
 
     fn audio(id: u32, gain_db: f32) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(u64::from(id) * 1000),
             length: Tick(960),
@@ -328,6 +331,7 @@ mod tests {
             name: format!("A{id}"),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db,
                 fades: rustdaw_model::Fades::NONE,
@@ -551,6 +555,26 @@ mod tests {
         assert_eq!(gain_edit(&p, ClipId(1), -3.0), None);
         assert_eq!(gain_edit(&p, ClipId(4), 1.0), None, "MIDI");
         assert_eq!(gain_edit(&p, ClipId(99), 1.0), None, "unbekannt");
+    }
+
+    #[test]
+    fn gain_edit_keeps_the_source_tempo() {
+        use rustdaw_model::{Warp, WarpQuality};
+        let tempo = Some(Warp {
+            source_bpm: 93.0,
+            follow: true,
+            quality: WarpQuality::Tonal,
+        });
+        let mut p = project();
+        if let ClipContent::Audio { warp, .. } = &mut p.tracks[0].clips[0].content {
+            *warp = tempo;
+        }
+        let edit = gain_edit(&p, ClipId(1), 2.0).expect("edit");
+        edit.apply_project(&mut p);
+        assert!(matches!(
+            p.tracks[0].clips[0].content,
+            ClipContent::Audio { warp, .. } if warp == tempo
+        ));
     }
 
     #[test]

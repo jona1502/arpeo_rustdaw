@@ -30,15 +30,15 @@ use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
 use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
-use crate::history::{
-    AddTrackEdit, Edit, ReplaceProjectEdit, SetTrackColorEdit, TrackFlag, TrackFlagEdit,
-};
+use crate::history::{AddTrackEdit, Edit, SetTrackColorEdit, TrackFlag, TrackFlagEdit};
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
+use crate::song::chord_edit::{ChordEdit, KeyEdit};
 use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
-use crate::song::demo::{demo_project, empty_project, loaded};
+use crate::song::comp_guard::{admit, admit_group};
+use crate::song::demo::{empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
@@ -49,6 +49,7 @@ use crate::song::inserts::{self, ChipAction, EFFECTS, InsertEdit};
 use crate::song::lane_rows::LanesShown;
 use crate::song::master_row_view;
 use crate::song::new_track::new_track_edit;
+use crate::song::pads::{PadRequest, READ_ONLY_NOTE, engine_tick};
 use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::record_place::{TakeTiming, place};
@@ -89,6 +90,7 @@ use crate::timeline::edit::ReplaceClipEdit;
 use crate::timeline::editmode::EditMode;
 use crate::timeline::group::GroupClipEdit;
 use crate::timeline::input::WHEEL_LINE_PX;
+use crate::timeline::markers::MarkersEdit;
 use crate::timeline::overview_strip::{OverviewEvent, OverviewStrip};
 use crate::timeline::tempolane::TempoEdit;
 use crate::timeline::toolstrip::{Toolstrip, ToolstripEvent};
@@ -105,6 +107,9 @@ mod clipboard;
 mod freeze;
 mod lanes;
 mod master;
+mod pads;
+mod project;
+mod takes;
 mod tempo;
 mod transients;
 
@@ -121,11 +126,9 @@ pub enum SongEvent {
     /// Die Seite hat die Farbe einer Spur geändert, eventuell mit Tausch. Der Edit ist schon
     /// angewendet.
     SetColor(Box<SetTrackColorEdit>),
-    /// Die Seite hat das ganze Projekt ersetzt (Demo laden). Der Edit ist schon angewendet.
-    ReplaceProject(Box<ReplaceProjectEdit>),
-    /// Die Seite hat ein neues, leeres Projekt angelegt (der Edit kam schon als
-    /// [`SongEvent::ReplaceProject`]). Die Shell setzt den Projektnamen zurück.
-    NewProject,
+    /// Eine Absicht aus der Pad Ansicht. Die Shell lehnt sie ab oder gibt sie an
+    /// [`SongPage::apply_pad`].
+    PadRequest(PadRequest),
     /// Das Kürzel für die Schleife in der Zeitleiste wurde gedrückt. Die Shell schaltet
     /// `chrome.looping` um und gibt es mit `SongPage::set_looping` zurück.
     ToggleLoop,
@@ -144,6 +147,12 @@ pub enum SongEvent {
     /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
     /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
     TempoEdit(Box<TempoEdit>),
+    /// Die Marker haben sich geändert. Der Edit ist schon angewendet.
+    MarkerEdit(Box<MarkersEdit>),
+    /// Die Akkorde haben sich geändert (Akkord Spur, ADR 0042). Schon angewendet.
+    ChordEdit(Box<ChordEdit>),
+    /// Die Tonarten haben sich geändert. Schon angewendet.
+    KeyEdit(Box<KeyEdit>),
     /// Die Seite hat eine Automation Lane geändert (Punkte, Kurvenform, Modus). Der Edit ist
     /// schon angewendet, die Shell zeichnet ihn nur auf.
     LaneEdit(Box<LaneEdit>),
@@ -163,6 +172,9 @@ pub enum SongEvent {
     /// Die Seite hat mehrere Clips gemeinsam bewegt, kopiert oder gelöscht, ein Schritt der
     /// Historie. Der Edit ist schon angewendet.
     ClipGroupEdit(Box<GroupClipEdit>),
+    /// Takes und Comp geändert (ADR 0038), auch eine Loop Aufnahme. Der Edit ist schon
+    /// angewendet.
+    CompEdit(Box<crate::song::comp_edit::CompEdit>),
     /// Die Seite hat einen Insert Platz geändert (einsetzen, entfernen, Bypass, verschieben).
     /// Der Edit ist schon angewendet.
     Insert(Box<InsertEdit>),
@@ -277,6 +289,10 @@ pub struct InsertMenu {
 /// Die Song Seite mit Spurliste.
 pub struct SongPage {
     pub(crate) theme: Theme,
+    /// Zählt die Projektwechsel (siehe [`SongPage::epoch`]).
+    epoch: u64,
+    /// Laufende Aufträge im Hintergrund (siehe [`SongPage::is_busy`]).
+    jobs: usize,
     pub(crate) project: Project,
     insert_window: SlotWindow,
     send_window: SlotWindow,
@@ -338,6 +354,7 @@ pub struct SongPage {
     restore_focus: Option<FocusHandle>,
     /// Die Eingabe ist zu Ende, der Fokus soll beim nächsten Zeichnen zurück.
     release_focus: bool,
+    pad_panel: pads::PadPanel,
     /// Laufendes Ziehen eines Spurkopfs.
     drag: Option<TrackDrag>,
     /// Die Master Zeile oben in der Spurliste (Sitzungszustand).
@@ -442,6 +459,8 @@ impl SongPage {
         ];
         Self {
             theme,
+            epoch: 0,
+            jobs: 0,
             assets,
             probe: Arc::new(NoProbe),
             stretcher: Arc::new(NoStretcher),
@@ -471,6 +490,7 @@ impl SongPage {
             focus_pending: false,
             restore_focus: None,
             release_focus: false,
+            pad_panel: pads::PadPanel::default(),
             menu: OpenMenu::None,
             drag: None,
             master: Default::default(),
@@ -573,21 +593,24 @@ impl SongPage {
         cx.emit(SongEvent::Status(format!("{stem} wird gedehnt…")));
         let stretcher = self.stretcher.clone();
         let probe = self.probe.clone();
-        let work = cx.background_spawn(async move {
+        let work = async move {
             let path = stretcher.stretch(&source, ratio, algo, &file_name)?;
             let probed = probe_files(probe.as_ref(), std::slice::from_ref(&path));
             Ok::<_, String>((path, probed))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            // Schlägt das fehl, ist die Seite weg und es gibt nichts umzustellen.
-            this.update(cx, |page, cx| {
+        };
+        self.background_job(
+            work,
+            move |page, result, cx| {
                 let align = beats.map(|b| (crate::song::warp::scale_beats(&b, ratio), project_bpm));
                 page.finish_stretch(clip, ratio, align, result, cx)
-            })
-            .ok();
-        })
-        .detach();
+            },
+            cx,
+        );
+    }
+
+    /// Vergisst die gedehnten Dateien, ohne sie zu löschen (siehe [`ClipStretcher::forget_all`]).
+    pub(crate) fn forget_stretched_files(&self) {
+        self.stretcher.forget_all();
     }
 
     /// Zweiter Teil von [`SongPage::start_stretch`] im UI Thread.
@@ -675,6 +698,10 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
+        if self.pad_playing() {
+            cx.emit(SongEvent::Status(READ_ONLY_NOTE.to_owned()));
+            return;
+        }
         // Eine Zeile auf stderr, damit man sieht, dass die Ablage im UI Thread angekommen ist.
         eprintln!("{}", drop_log_line(paths.len()));
         if paths.is_empty() {
@@ -692,14 +719,11 @@ impl SongPage {
             return;
         }
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &paths) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            // Schlägt das fehl, ist die Seite weg und es gibt nichts mehr anzulegen.
-            this.update(cx, |page, cx| page.finish_import(probed, target, cx))
-                .ok();
-        })
-        .detach();
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &paths) },
+            move |page, probed, cx| page.finish_import(probed, target, cx),
+            cx,
+        );
     }
 
     /// Zeigt den wachsenden Clip der laufenden Aufnahme, siehe
@@ -729,23 +753,22 @@ impl SongPage {
         start: Tick,
         (lead_micros, wait_micros): (u64, u64),
         punch: Option<(Tick, Tick)>,
+        looped: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            this.update(cx, |page, cx| {
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &[path]) },
+            move |page, probed, cx| {
                 let timing = TakeTiming {
                     start,
                     lead_micros,
                     wait_micros,
                 };
-                page.finish_recording(probed, timing, punch, cx)
-            })
-            .ok();
-        })
-        .detach();
+                page.finish_recording(probed, timing, punch, looped, cx)
+            },
+            cx,
+        );
     }
 
     /// Legt eine fertige Datei als Clip auf eine neue Audio Spur `name` (ein Undo Schritt, ADR
@@ -758,15 +781,11 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) {
         let probe = self.probe.clone();
-        let reading = cx.background_spawn(async move { probe_files(probe.as_ref(), &[path]) });
-        cx.spawn(async move |this, cx| {
-            let probed = reading.await;
-            this.update(cx, |page, cx| {
-                page.finish_on_new_track(probed, anchor, &name, cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.background_job(
+            async move { probe_files(probe.as_ref(), &[path]) },
+            move |page, probed, cx| page.finish_on_new_track(probed, anchor, &name, cx),
+            cx,
+        );
     }
 
     /// Zweiter Teil von [`SongPage::import_on_new_track`] im UI Thread.
@@ -806,12 +825,25 @@ impl SongPage {
         probed: Vec<crate::song::import::Probed>,
         timing: TakeTiming,
         punch: Option<(Tick, Tick)>,
+        looped: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
     ) {
         let Some(file) = probed.into_iter().next() else {
             self.clear_live_take(cx);
             return;
         };
+        // Loop Aufnahme (ADR 0038): die Durchgänge werden Takes.
+        if let Some(range) = looped {
+            let looped_timing = crate::song::loop_takes::LoopTiming {
+                range,
+                start: timing.start,
+                lead_seconds: timing.lead_micros as f64 / 1e6,
+                wait_seconds: timing.wait_micros as f64 / 1e6,
+            };
+            if self.finish_loop_recording(&file, looped_timing, punch, cx) {
+                return;
+            }
+        }
         // Latenzausgleich: der Clip beginnt um Ein plus Ausgabe Latenz früher.
         let at = place(&self.project, timing);
         let plan = plan_recording(
@@ -943,6 +975,10 @@ impl SongPage {
 
     /// Der Schleifenbereich der Zeitleiste, auch bei ausgeschalteter Schleife.
     pub fn loop_range(&self, cx: &App) -> Option<(Tick, Tick)> {
+        // Eine Schleife des Arrangements passt nicht zur Zeitleiste eines Pads.
+        if self.pad_playing() {
+            return None;
+        }
         self.timeline
             .read(cx)
             .loop_range()
@@ -1233,39 +1269,6 @@ impl SongPage {
             edit.apply_project(&mut self.project);
             cx.emit(SongEvent::SetColor(Box::new(edit)));
         }
-        self.project_edited(cx);
-    }
-
-    /// Ersetzt das Projekt durch das Demo Projekt "Night Passage". Das ist ein Edit, Undo
-    /// bringt das bisherige Projekt zurück.
-    pub fn load_demo(&mut self, cx: &mut Context<Self>) {
-        self.menu.take_color();
-        self.drop_picker();
-        let edit = ReplaceProjectEdit {
-            label: "Demo Projekt laden".to_string(),
-            old: Box::new(self.project.clone()),
-            new: Box::new(loaded(demo_project())),
-        };
-        edit.apply_project(&mut self.project);
-        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
-        self.project_edited(cx);
-    }
-
-    /// Ersetzt das Projekt durch ein leeres (Befehl `file.new_project`). Wie
-    /// [`SongPage::load_demo`] ein Edit, damit ein Fehlklick rückgängig zu machen ist, solange
-    /// es kein Speichern gibt. [`SongEvent::NewProject`] setzt danach den Titel zurück.
-    pub fn new_project(&mut self, cx: &mut Context<Self>) {
-        self.menu.take_color();
-        self.drop_picker();
-        let edit = ReplaceProjectEdit {
-            label: "Neues Projekt".to_string(),
-            old: Box::new(self.project.clone()),
-            new: Box::new(loaded(empty_project())),
-        };
-        edit.apply_project(&mut self.project);
-        self.track_sel = None;
-        cx.emit(SongEvent::ReplaceProject(Box::new(edit)));
-        cx.emit(SongEvent::NewProject);
         self.project_edited(cx);
     }
 
@@ -1725,6 +1728,7 @@ impl SongPage {
             TrackMenuItem::ShowAutomation | TrackMenuItem::HideAutomation => {
                 self.toggle_lanes(track, cx);
             }
+            TrackMenuItem::ShowTakes | TrackMenuItem::HideTakes => self.toggle_takes(track, cx),
         }
         cx.notify();
     }
@@ -1942,10 +1946,7 @@ impl SongPage {
             OverviewEvent::Show(lo, hi) => {
                 self.timeline.update(cx, |tl, cx| tl.show_ticks(lo, hi, cx))
             }
-            OverviewEvent::Seek(tick) => {
-                self.timeline.update(cx, |tl, cx| tl.set_playhead(tick, cx));
-                cx.emit(SongEvent::Seek(tick));
-            }
+            OverviewEvent::Seek(tick) => self.seek_to(tick, cx),
         }
     }
 
@@ -2036,15 +2037,13 @@ impl SongPage {
 
     /// Ereignisse der Zeitleiste: Klick ins Lineal, Auswahl und senkrechtes Scrollen.
     fn on_timeline(&mut self, event: &TimelineEvent, cx: &mut Context<Self>) {
+        if self.refuse_read_only(event, cx) {
+            return;
+        }
         match event {
             // Der Kopf springt sofort in der Anzeige, die Shell schickt den Sprung an die Engine
             // (`Command::Seek`), deren Position ihn danach bestätigt.
-            TimelineEvent::Seek(tick) => {
-                let tick = *tick;
-                self.timeline
-                    .update(cx, |timeline, cx| timeline.set_playhead(tick, cx));
-                cx.emit(SongEvent::Seek(tick));
-            }
+            TimelineEvent::Seek(tick) => self.seek_to(*tick, cx),
             TimelineEvent::ChordLaneChanged { on, choice } => {
                 self.request_chord_lane(*on, *choice, cx)
             }
@@ -2080,8 +2079,17 @@ impl SongPage {
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 cx.emit(SongEvent::DetectTempo(path));
             }
-            TimelineEvent::AlignClips { clips } => cx.emit(SongEvent::AlignRequest(clips.clone())),
+            TimelineEvent::AlignClips { clips } => {
+                if !self.refuse_comp_clips(clips, cx) {
+                    cx.emit(SongEvent::AlignRequest(clips.clone()));
+                }
+            }
+            TimelineEvent::Comp { track, group, kind } => self.on_comp(*track, group, *kind, cx),
+            TimelineEvent::DissolveComp { track, group } => self.dissolve_comp(*track, *group, cx),
             TimelineEvent::StretchClip { clip } => {
+                if self.refuse_comp_clips(&[*clip], cx) {
+                    return;
+                }
                 let path = clip_audio_path(&self.project, &self.assets.borrow(), *clip);
                 let name = clip_name(&self.project, *clip);
                 cx.emit(SongEvent::StretchRequest {
@@ -2104,6 +2112,13 @@ impl SongPage {
                 cx.emit(SongEvent::TempoEdit(edit.clone()));
                 self.project_edited(cx);
             }
+            TimelineEvent::MarkerEdit(edit) => {
+                edit.apply_project(&mut self.project);
+                cx.emit(SongEvent::MarkerEdit(edit.clone()));
+                self.project_edited(cx);
+            }
+            TimelineEvent::ChordEdit(edit) => self.apply_chord_edit((**edit).clone(), cx),
+            TimelineEvent::KeyEdit(edit) => self.apply_key_edit((**edit).clone(), cx),
             // Die Zeitleiste hat eine Lane gezeichnet und gezogen: der Edit gilt erst hier am
             // Projekt der Seite, danach folgt der neue Stand der Zeitleiste.
             TimelineEvent::LaneEdit(edit) => self.apply_lane_edit((**edit).clone(), cx),
@@ -2111,6 +2126,11 @@ impl SongPage {
             // Die Zeitleiste hat die Kennung des neuen Clips aus ihrer Kopie vergeben, der
             // Zähler des Projekts muss daran vorbei. Danach gilt der Edit wie jeder andere.
             TimelineEvent::Edit(edit) => {
+                let mut edit = edit.clone();
+                if !admit(&mut edit) {
+                    self.refuse_comp_edit(cx);
+                    return;
+                }
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ClipEdit(edit.clone()));
@@ -2118,6 +2138,11 @@ impl SongPage {
             }
             TimelineEvent::PasteRequest => self.paste_clips(cx),
             TimelineEvent::GroupEdit(edit) => {
+                let mut edit = edit.clone();
+                if !admit_group(&mut edit) {
+                    self.refuse_comp_edit(cx);
+                    return;
+                }
                 edit.reserve_ids(&mut self.project);
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ClipGroupEdit(edit.clone()));
@@ -2129,10 +2154,26 @@ impl SongPage {
     /// Sektion der Zeitleiste: macht aus der Absicht einen Edit, wendet ihn an und
     /// meldet ihn der Shell für die Historie.
     fn apply_arrange(&mut self, request: ArrangeRequest, cx: &mut Context<Self>) {
-        let edit = request.into_edit(&mut self.project);
+        let Some(edit) = request.into_edit(&mut self.project) else {
+            return;
+        };
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Arrange(edit));
         self.project_edited(cx);
+    }
+
+    /// Sprung an die Stelle `tick` der Zeitleiste. Während eines Pads geht er an die Stelle im
+    /// Pad, die sie spielt.
+    fn seek_to(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        let Some(engine) = engine_tick(&self.project, tick) else {
+            cx.emit(SongEvent::Status(
+                "Diese Stelle spielt das Scratch Pad nicht".to_owned(),
+            ));
+            return;
+        };
+        self.timeline
+            .update(cx, |timeline, cx| timeline.set_playhead(engine, cx));
+        cx.emit(SongEvent::Seek(engine));
     }
 
     /// Mausrad über der Spurliste: scrollt beide Spalten. Die Zeitleiste klemmt, sie kennt die
@@ -2185,8 +2226,15 @@ impl Render for SongPage {
                 0.0
             };
         let cols = self.column_widths();
-        let header =
-            track_list::header(&t, header_h, self.insert_window, self.send_window, cols, cx);
+        let header = track_list::header(
+            &t,
+            header_h,
+            self.insert_window,
+            self.send_window,
+            cols,
+            self.pad_playing(),
+            cx,
+        );
         // Die Master Zeile steht fest unter der Kopfzeile, die Zeitleiste hat dafür eine leere
         // Spur gleicher Höhe (siehe `song::master_row`).
         let master_row = master_row_view::row(
@@ -2239,8 +2287,9 @@ impl Render for SongPage {
                 let frozen = self.is_frozen(track);
                 let blocked = !frozen && self.freeze_blocker(track).is_some();
                 let lanes = self.lanes_shown.contains(track);
+                let takes = self.takes_menu_state(track);
                 Some(track_manage_view::context_menu(
-                    at, frozen, blocked, lanes, &t, cx,
+                    at, frozen, blocked, lanes, takes, &t, cx,
                 ))
             }
             _ => None,
@@ -2455,6 +2504,7 @@ impl Render for SongPage {
             .children(track_menu)
             .children(master_auto_menu)
             .children(lane_menu)
+            .children(self.pad_panel_view(cx))
             .children(self.send_overlay(window, cx))
     }
 }
@@ -2462,6 +2512,7 @@ impl Render for SongPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song::demo::demo_project;
     use gpui::TestAppContext;
 
     /// Eine Seite mit dem Demo Projekt und alle Ereignisse, die sie meldet.

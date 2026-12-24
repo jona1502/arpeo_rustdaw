@@ -44,9 +44,9 @@ pub const MARKER_LANE_H: f32 = 14.0;
 /// hoch wie der Kopf der Spurliste samt Lineal Platz, damit die Zeilen beider Seiten auf einer
 /// Höhe beginnen.
 pub const HEADER_H: f32 = SECTION_TOP + SECTION_H;
-/// Höhe der Akkord Spur (erkannte Akkorde der Bezugsspur) unter den Sektionen. Sie vergrößert
+/// Höhe der Akkord Spur (Tonart Streifen und Akkorde, ADR 0042) unter den Sektionen. Sie vergrößert
 /// den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet ist.
-pub const CHORD_LANE_H: f32 = 20.0;
+pub const CHORD_LANE_H: f32 = 34.0;
 /// Höhe der Tempo Spur (Tempo Punkte und Taktart Wechsel, ADR 0041) unter der Akkord Spur. Sie
 /// vergrößert den Kopfbereich der Zeitleiste und der Spurliste nur, solange sie eingeschaltet
 /// ist.
@@ -59,6 +59,10 @@ pub const TEMPO_PAD: f32 = 7.0;
 pub const LANE_ROW_H: f32 = 64.0;
 /// Höhe der Zeile "+ Lane" unter den Automation Zeilen einer Spur.
 pub const LANE_ADD_ROW_H: f32 = 28.0;
+/// Höhe der Zeile eines Takes (ADR 0038), Spurliste und Zeitleiste gleich.
+pub const TAKE_ROW_H: f32 = 40.0;
+/// Höhe der Fußzeile unter den Takes einer Gruppe.
+pub const TAKE_FOOT_H: f32 = 26.0;
 /// Rand oben und unten um die Kurve einer Automation Zeile.
 pub const LANE_PAD: f32 = 8.0;
 /// Lücke zwischen zwei Sektionsblöcken (Entwurf: Block endet bei x=864, nächster beginnt 866).

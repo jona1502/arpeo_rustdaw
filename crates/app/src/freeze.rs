@@ -102,6 +102,8 @@ pub fn render_track(
     sub.tracks = vec![left, right];
     sub.master_inserts = std::array::from_fn(|_| Slot::Empty);
     sub.loop_range = None;
+    // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
+    sub.active_pad = None;
     let mut plan = build_plan(1, sample_rate, &sub, assets, audio);
     if !plan.has_content() {
         return Err("Die Spur hat nichts zu rendern".to_owned());
@@ -246,18 +248,20 @@ mod port {
     /// Einfrieren der Oberfläche: schreibt in den Ordner `dir` (siehe [`super::frozen_dir`]).
     #[derive(Clone, Debug)]
     pub struct FileFreezer {
-        dir: PathBuf,
+        /// Fester Ordner, `None` folgt dem laufenden Projekt.
+        dir: Option<PathBuf>,
     }
 
     impl FileFreezer {
-        /// Einfrieren mit Ausgabeordner `dir`.
+        /// Einfrieren mit festem Ausgabeordner `dir`.
         pub fn new(dir: PathBuf) -> Self {
-            Self { dir }
+            Self { dir: Some(dir) }
         }
 
-        /// Im Standardordner, `None` ohne `HOME` und `XDG_DATA_HOME`.
+        /// In den Ordner des laufenden Projekts ([`default_dir`], bei jedem Einfrieren neu
+        /// gefragt), `None` ohne `HOME` und `XDG_DATA_HOME`.
         pub fn for_user() -> Option<Self> {
-            default_dir().map(Self::new)
+            default_dir().map(|_| Self { dir: None })
         }
     }
 
@@ -324,8 +328,13 @@ mod port {
                 |a| loader.source(a),
                 &|f| progress.set(f),
             )?;
-            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-            let path = self.dir.join(&request.file_name);
+            let dir = self
+                .dir
+                .clone()
+                .or_else(default_dir)
+                .ok_or("kein Ordner für eingefrorene Spuren")?;
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let path = dir.join(&request.file_name);
             write_wav(&path, &buffer, WavFormat::Float32).map_err(|e| e.to_string())?;
             Ok(FrozenFile {
                 path,
@@ -680,7 +689,7 @@ mod ui_tests {
             FrozenTrack {
                 path: PathBuf::from("/x/f.wav"),
                 hash: track_hash(p, TrackId(0)).unwrap(),
-                bpm_bits: 120.0f32.to_bits(),
+                bpm: 120.0,
                 frames: 3 * SR as u64,
                 sample_rate: SR,
             },

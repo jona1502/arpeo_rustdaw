@@ -42,6 +42,7 @@ mod tests {
         let id = p.next_track_id();
         let mut track = Track::new(id, "Keys", Rgb(10, 20, 30), TrackKind::Midi);
         track.clips.push(Clip {
+            comp_of: None,
             id: ClipId(7),
             start: Tick(0),
             length: Tick(3840),
@@ -88,6 +89,7 @@ mod tests {
 
     fn midi_clip(id: u32, start: u64, length: u64, notes: Vec<Note>) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),
@@ -182,6 +184,7 @@ mod tests {
             .push(midi_clip(10, 2000, 500, vec![n(0, 50, 60)]));
         let mut audio = midi_clip(11, 1000, 500, vec![]);
         audio.content = ClipContent::Audio {
+            warp: None,
             asset: rustdaw_model::AssetId(1),
             gain_db: 0.0,
             fades: rustdaw_model::Fades::NONE,

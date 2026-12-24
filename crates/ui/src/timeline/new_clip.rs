@@ -58,6 +58,7 @@ pub fn create_clip_edit(
             track,
             index: t.clips.len(),
             clip: Clip {
+                comp_of: None,
                 id: new_id,
                 start,
                 length,
@@ -87,6 +88,7 @@ mod tests {
 
     fn clip(id: u32, start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),
@@ -200,6 +202,7 @@ mod tests {
         let mut p = project();
         let mut audio = clip(20, 0, 3840);
         audio.content = ClipContent::Audio {
+            warp: None,
             asset: rustdaw_model::AssetId(1),
             gain_db: 0.0,
             fades: rustdaw_model::Fades::NONE,

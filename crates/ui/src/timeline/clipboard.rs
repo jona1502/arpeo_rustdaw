@@ -163,6 +163,7 @@ mod tests {
 
     fn midi(n: u32, start: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: id(n),
             start: Tick(start),
             length: Tick(960),
@@ -183,6 +184,7 @@ mod tests {
     fn audio(n: u32, start: u64) -> Clip {
         Clip {
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(7),
                 gain_db: -4.0,
                 fades: Fades {

@@ -1005,6 +1005,7 @@ mod tests {
             let clip_id = p.next_clip_id();
             let mut track = Track::new(id, format!("T{i}"), Rgb(1, 2, 3), TrackKind::Audio);
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start),
                 length: Tick(length),
@@ -1012,6 +1013,7 @@ mod tests {
                 name: String::new(),
                 color: None,
                 content: ClipContent::Audio {
+                    warp: None,
                     asset: AssetId(clip_id.0),
                     gain_db: 0.0,
                     fades: rustdaw_model::Fades::NONE,

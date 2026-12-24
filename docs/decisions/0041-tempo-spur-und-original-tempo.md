@@ -95,7 +95,7 @@ Menü "Clip an Projekt Tempo anpassen" setzt `follow` und `source_bpm` (statt Da
 5. `ui`: `WarpEdit`, Clip Menü, "Original Tempo" Feld. Danach Tempo Spur mit `TempoEdit` (Spur B).
 6. Aufräumen des Caches (nach Alter und Größe).
    * Stand 18.12.2026 (Issue #303), solange es den Cache noch nicht gibt und jedes Dehnen eine Datei schreibt: `app` führt Buch über die Dateien, die der Dehner selbst geschrieben hat (`StretchCache`), und löscht sie, sobald die `AssetTable` sie nicht mehr nennt, also weder ein Clip noch ein Undo Schritt sie braucht. Gelöscht wird nur direkt im Ausgabeordner, nur `.wav`, nur gewöhnliche Dateien, nie Nutzerdateien oder Dateien aus früheren Läufen. Eine frische Datei, die noch nie genutzt wurde, bleibt 10 Minuten geschützt. Aufräumen nach Alter und Größe bleibt offen.
-   * Stand 22.12.2026 (Issue #334): Vor dem Löschen liest `app` die Projektdateien im Projekt Ordner und in `Backup/`. Nennt ein Stand die Datei, bleibt sie für immer, lässt sich ein Stand nicht lesen, bleibt alles liegen. Laufende Aufträge (Dehnen, Einfrieren, Export) halten die Dateien, die sie lesen. Gesucht wird nur im Projekt Ordner, in dem die Datei liegt: Verweise aus anderen Projekten und auf den alten globalen Ordner ohne Projekt Ordner sind nicht geschützt. Wer Projektdateien schreibt, muss deren Dateien halten, bis die Datei auf der Platte ist; beim Speichern und Autosave ist das noch zu verbinden.
+   * Stand 22.12.2026 (Issue #334): Vor dem Löschen liest `app` die Projektdateien im Projekt Ordner und in `Backup/`. Nennt ein Stand die Datei, bleibt sie für immer, lässt sich ein Stand nicht lesen, bleibt alles liegen. Laufende Aufträge (Dehnen, Einfrieren, Export) halten die Dateien, die sie lesen. Gesucht wird nur im Projekt Ordner, in dem die Datei liegt: Verweise aus anderen Projekten und auf den alten globalen Ordner ohne Projekt Ordner sind nicht geschützt. Wer Projektdateien schreibt, muss deren Dateien halten, bis die Datei auf der Platte ist, Speichern und Autosave tun das.
 
 ## Umgesetzt Tempo Spur
 
@@ -107,6 +107,10 @@ Stand 18.12.2026, `ui` (Spur B), ohne Änderung an `model`, `protocol` und `engi
 * **Undo:** `TempoEdit { before, after }`. Ein Zug ist ein Edit beim Loslassen, das Projekt der Seite bleibt bis dahin unberührt.
 * **Weg zur Engine:** Die Karte liegt in `Project::tempo_map` der Song Seite und geht mit jedem Stand des Songs (`SongSnapshot`) an die app, dort baut `plan_build` die `TempoTable`. Das Tempo bei Tick 0 zeigt zusätzlich die Transportleiste: `TempoEdit::apply` und `revert` erzeugen dafür `Command::SetTempo` (nur wenn sich der Wert bei Tick 0 ändert), die Shell schickt es nach dem Aufzeichnen ohne zweiten Historien Schritt. Umgekehrt zieht `SongPage::set_tempo` den Punkt bei Tick 0 nach, wenn die Transportleiste ein neues Tempo meldet. `build_snapshot` setzt Tick 0 weiter auf das Tempo der Transportleiste, beide stimmen damit überein.
 * **Transportleiste:** zeigt das Tempo der Karte an der Abspielposition, am Songanfang das bestätigte Tempo der Engine.
+
+## Umgesetzt Schritt 1
+
+`model` (`warp.rs`): `Warp`, `WarpQuality`, `ClipContent::Audio::warp` (Standard `None`), in der Projektdatei. Nach dem Vorschlag als eigene `Option<Warp>`. Beim Laden wird `source_bpm` auf 20 bis 400 begrenzt, nicht endliche Werte sind ein Fehler. Jede Änderung baut einen neuen Plan, auch bei `follow: false`; gespielt wird der Wert erst ab Schritt 3.
 
 ## Offen (Fragen an Spur A)
 

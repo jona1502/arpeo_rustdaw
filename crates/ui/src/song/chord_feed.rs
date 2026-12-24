@@ -125,6 +125,7 @@ mod tests {
 
     fn clip(id: u32, asset: AssetId, start: u64, length: u64, offset: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick(start),
             length: Tick(length),
@@ -132,6 +133,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset,
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -183,10 +185,12 @@ mod tests {
     fn report(label: &str) -> Arc<ChordReport> {
         Arc::new(ChordReport {
             key: None,
+            key_sym: None,
             spans: vec![ChordSpan {
                 start_sec: 0.0,
                 end_sec: 10.0,
                 label: Some(label.to_string()),
+                sym: None,
                 confidence: 0.9,
             }],
         })

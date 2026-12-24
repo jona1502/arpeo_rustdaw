@@ -121,6 +121,7 @@ mod tests {
 
     fn audio(n: u32, start: u64, offset: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(n),
             start: Tick(start),
             length: Tick(1000),
@@ -128,6 +129,7 @@ mod tests {
             name: format!("C{n}"),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: rustdaw_model::Fades::NONE,

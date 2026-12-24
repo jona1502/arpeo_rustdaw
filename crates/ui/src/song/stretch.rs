@@ -142,6 +142,10 @@ pub trait ClipStretcher: Send + Sync {
         file_name: &str,
     ) -> Result<PathBuf, String>;
 
+    /// Vergisst alle geschriebenen Dateien, ohne eine zu löschen: beim Wechsel des Projekts
+    /// gehören sie zum alten, sie darf kein Aufräumen mehr anfassen.
+    fn forget_all(&self) {}
+
     /// Löscht gedehnte Dateien, die `stretch` geschrieben hat und die in `referenced` nicht mehr
     /// vorkommen (kein Clip und kein Undo Schritt nutzt sie). Gibt die Zahl der gelöschten
     /// Dateien zurück. Andere Dateien rührt es nie an. Standard: löscht nichts.
@@ -279,6 +283,7 @@ mod tests {
         let mut p = Project::new("T");
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         let original = Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(0),
             length: Tick(4 * PPQ),
@@ -286,6 +291,7 @@ mod tests {
             name: "Loop".to_owned(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(0),
                 gain_db: 0.0,
                 fades: Fades::NONE,

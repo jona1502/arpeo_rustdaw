@@ -1,11 +1,16 @@
 //! Clips auf einer Spur: Audio Ausschnitte und MIDI Noten (nur zur Anzeige).
 
-use crate::id::{AssetId, ClipId};
+use serde::{Deserialize, Serialize};
+
+use crate::id::{AssetId, ClipId, TakeGroupId};
+use crate::serde_util::db;
 use crate::time::Tick;
 use crate::track::Rgb;
+use crate::warp::Warp;
 
 /// Eine Note in einem MIDI Clip. Nur zur Anzeige, die Piano Roll gehört nicht zu v1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Note {
     /// Beginn relativ zum Anfang des Clips.
     pub start: Tick,
@@ -19,7 +24,8 @@ pub struct Note {
 
 /// Form einer Ein oder Ausblendung. Beide Kurven laufen von 0 nach 1 (Einblendung) und
 /// gespiegelt von 1 nach 0 (Ausblendung).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FadeCurve {
     /// Gerade Linie. Standard: Zwei gleiche Quellen (ein Schnitt im selben Material) ergeben
     /// bei einer Überblendung genau Gain 1, und eine einzelne Ein oder Ausblendung ist die
@@ -36,7 +42,8 @@ pub enum FadeCurve {
 /// Die Einblendung beginnt am Anfang des Clips, die Ausblendung endet an seinem Ende. Beide
 /// zusammen sind nie länger als der Clip ([`Fades::clamped`]). Das Modell erzwingt das nicht
 /// selbst, wer Felder schreibt, ruft [`Clip::clamp_fades`] auf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Fades {
     /// Länge der Einblendung am Clip Anfang, 0 heißt keine.
     pub fade_in: Tick,
@@ -89,45 +96,121 @@ impl Fades {
 }
 
 /// Was ein Clip enthält.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClipContent {
     /// Ein Ausschnitt einer Audio Datei.
     Audio {
         /// Die Datei.
         asset: AssetId,
         /// Verstärkung des Clips in Dezibel.
+        #[serde(default, with = "db")]
         gain_db: f32,
         /// Ein und Ausblendung am Rand des Clips.
+        #[serde(default)]
         fades: Fades,
+        /// Original Tempo (ADR 0041), `None` ohne Tempo Bezug.
+        #[serde(default)]
+        warp: Option<Warp>,
     },
     /// Noten, nur zur Anzeige.
     Midi {
         /// Die Noten, Beginn relativ zum Clip.
+        #[serde(default)]
         notes: Vec<Note>,
     },
 }
 
 /// Ein Clip auf der Zeitleiste einer Spur.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     /// Kennung, im ganzen Projekt eindeutig.
     pub id: ClipId,
     /// Beginn auf der Zeitleiste.
+    #[serde(default)]
     pub start: Tick,
     /// Länge auf der Zeitleiste.
+    #[serde(default)]
     pub length: Tick,
     /// Wie weit der Clip in sein Material hineinreicht, zum Beispiel nach einem Schnitt
     /// am Anfang.
+    #[serde(default)]
     pub offset: Tick,
     /// Anzeigename.
+    #[serde(default)]
     pub name: String,
     /// Eigene Farbe, sonst gilt die der Spur.
+    #[serde(default)]
     pub color: Option<Rgb>,
     /// Audio oder Noten.
     pub content: ClipContent,
+    /// Die Take Gruppe, aus deren Comp der Clip abgeleitet ist (ADR 0038), `None` für einen
+    /// normalen Clip.
+    #[serde(default)]
+    pub comp_of: Option<TakeGroupId>,
+}
+
+/// Teilt Noten bei `at` (relativ zum Clip): links bleibt, was vor dem Schnitt beginnt (eine
+/// kreuzende Note gekürzt), rechts kommt, was ab dem Schnitt klingt, zurückgesetzt um `at`.
+fn split_notes(notes: &[Note], at: u64) -> (Vec<Note>, Vec<Note>) {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for n in notes {
+        let end = n.start.0.saturating_add(n.length.0);
+        if n.start.0 >= at {
+            right.push(Note {
+                start: Tick(n.start.0 - at),
+                ..*n
+            });
+        } else if end <= at {
+            left.push(*n);
+        } else {
+            left.push(Note {
+                length: Tick(at - n.start.0),
+                ..*n
+            });
+            right.push(Note {
+                start: Tick::ZERO,
+                length: Tick(end - at),
+                ..*n
+            });
+        }
+    }
+    (left, right)
 }
 
 impl Clip {
+    /// Teilt bei `at` (strikt im Inneren, sonst `None`): der linke Teil behält Beginn und
+    /// Kennung, der rechte heißt `right_id` und beginnt am Schnitt. Bei Audio rückt sein
+    /// `offset` vor, bei MIDI werden die Noten aufgeteilt. Der Schnitt ist keine Blende, die
+    /// äußeren Blenden bleiben, begrenzt auf die neue Länge.
+    #[must_use]
+    pub fn split_at(&self, at: Tick, right_id: ClipId) -> Option<(Clip, Clip)> {
+        if !(self.start < at && at < self.end()) {
+            return None;
+        }
+        let cut = at.0 - self.start.0;
+        let mut left = self.clone();
+        let mut right = self.clone();
+        left.length = Tick(cut);
+        right.id = right_id;
+        right.start = at;
+        right.length = Tick(self.length.0 - cut);
+        match (&mut left.content, &mut right.content) {
+            (ClipContent::Midi { notes: l }, ClipContent::Midi { notes: r }) => {
+                (*l, *r) = split_notes(l, cut);
+            }
+            (ClipContent::Audio { fades: l, .. }, ClipContent::Audio { fades: r, .. }) => {
+                l.fade_out = Tick::ZERO;
+                r.fade_in = Tick::ZERO;
+                right.offset = Tick(self.offset.0.saturating_add(cut));
+            }
+            // Beide sind Kopien desselben Inhalts.
+            _ => {}
+        }
+        Some((left.clamp_fades(), right.clamp_fades()))
+    }
+
     /// Die Blenden eines Audio Clips, `None` bei MIDI.
     #[must_use]
     pub fn fades(&self) -> Option<Fades> {
@@ -161,6 +244,7 @@ mod tests {
 
     fn audio_clip(start: u64, length: u64) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),
@@ -168,6 +252,7 @@ mod tests {
             name: "Take".to_string(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: Fades::NONE,
@@ -221,6 +306,7 @@ mod tests {
     fn clip_clamp_fades_follows_a_shorter_length() {
         let mut c = audio_clip(0, 1000);
         c.content = ClipContent::Audio {
+            warp: None,
             asset: AssetId(1),
             gain_db: 0.0,
             fades: faded(400, 400),

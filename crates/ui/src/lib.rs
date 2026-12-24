@@ -41,6 +41,7 @@ pub mod mock;
 pub mod monitor;
 pub mod pages;
 pub mod palette;
+pub mod persist;
 pub mod piano_roll;
 pub mod plugin_settings;
 pub mod popup;
@@ -114,6 +115,10 @@ pub fn global_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-z", Redo, Some("EffectWindow")),
         KeyBinding::new("ctrl-y", Redo, Some("EffectWindow")),
         KeyBinding::new("f2", song::track_manage_view::RenameTrack, Some("Shell")),
+        KeyBinding::new("ctrl-o", shell::OpenProject, Some("Shell")),
+        KeyBinding::new("ctrl-s", shell::SaveProject, Some("Shell")),
+        KeyBinding::new("ctrl-shift-s", shell::SaveProjectAs, Some("Shell")),
+        KeyBinding::new("ctrl-s", shell::SaveProject, Some("EffectWindow")),
     ]
 }
 
@@ -221,6 +226,7 @@ pub fn run_with_detector(
         rows,
         audio,
         Ports {
+            store: Arc::new(persist::NoStore),
             probe,
             devices,
             prefs,
@@ -241,6 +247,8 @@ pub fn run_with_detector(
 
 /// Alle Schnittstellen, die die app in die Oberfläche einspeist. `ui` kennt nur die Traits.
 pub struct Ports {
+    /// Speichert und öffnet Projekte (siehe [`persist::ProjectStore`]).
+    pub store: Arc<dyn persist::ProjectStore>,
     /// Liest abgelegte Audio Dateien (siehe [`song::import::AudioProbe`]).
     pub probe: Arc<dyn song::import::AudioProbe>,
     /// Audio System für das Fenster Audio Einstellungen (siehe [`audio_settings::AudioDevices`]).
@@ -283,6 +291,7 @@ impl Default for Ports {
     /// kein Ladezustand.
     fn default() -> Self {
         Self {
+            store: Arc::new(persist::NoStore),
             probe: Arc::new(song::import::NoProbe),
             devices: Rc::new(audio_settings::NoDevices::new()),
             prefs: Rc::new(prefs::MemoryPreferences::default()),
@@ -325,6 +334,7 @@ pub fn run_with_ports(
         freezer,
         exporter,
         plugins,
+        store,
     } = ports;
     application()
         .with_assets(assets::Assets)
@@ -366,6 +376,7 @@ pub fn run_with_ports(
                         shell.set_track_freezer(freezer, cx);
                         shell.set_exporter(exporter);
                         shell.set_plugin_port(plugins);
+                        shell.set_project_store(store);
                         shell
                     });
                     // Ohne Fokus erreicht die Leertaste die Shell nicht.

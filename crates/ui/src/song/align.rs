@@ -291,6 +291,7 @@ mod tests {
         let mut p = Project::new("T");
         let mut t = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Audio);
         t.clips = vec![Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(start),
             length: Tick(length),
@@ -298,6 +299,7 @@ mod tests {
             name: "Loop".to_owned(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: Fades::NONE,

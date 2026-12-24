@@ -8,13 +8,14 @@
 use std::path::Path;
 
 use gpui::{
-    Context, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    Context, Div, EventEmitter, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use rustdaw_model::{TempoMap, Tick};
 
 use crate::chords::{ChordBlock, ChordPanel, ChordRequest, blocks, position_label};
 use crate::design::{CHIP_RADIUS, FONT_LABEL, FONT_SMALL};
+use crate::song::chord_import::ImportGrid;
 use crate::theme::Theme;
 
 /// Höhe der Blockzeile.
@@ -27,6 +28,22 @@ const ROW_H: f32 = 22.0;
 pub enum ChordsEvent {
     /// Klick auf einen Block: Abspielkopf auf diesen Tick setzen.
     Seek(Tick),
+    /// Die erkannten Akkorde in die Akkord Spur übernehmen, auf dieses Raster gezogen.
+    Import(ImportGrid),
+}
+
+/// Ein anklickbares Feld in der Kopfzeile.
+fn chip(theme: &Theme, id: &'static str, label: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded(px(CHIP_RADIUS))
+        .cursor_pointer()
+        .bg(Hsla::from(theme.control))
+        .text_size(px(FONT_SMALL))
+        .text_color(Hsla::from(theme.text))
+        .child(label)
 }
 
 /// Das Akkord Panel.
@@ -36,6 +53,7 @@ pub struct ChordsView {
     request: Option<ChordRequest>,
     tempo: TempoMap,
     blocks: Vec<ChordBlock>,
+    grid: ImportGrid,
 }
 
 impl EventEmitter<ChordsEvent> for ChordsView {}
@@ -49,6 +67,7 @@ impl ChordsView {
             request: None,
             tempo: TempoMap::default(),
             blocks: Vec::new(),
+            grid: ImportGrid::default(),
         }
     }
 
@@ -100,7 +119,7 @@ impl ChordsView {
             .child(text.into())
     }
 
-    fn header(&self) -> impl IntoElement {
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let file = self
             .request
@@ -131,6 +150,22 @@ impl ChordsView {
                     .text_size(px(FONT_SMALL))
                     .text_color(Hsla::from(t.text_muted))
                     .child(file),
+            )
+            .child(div().flex_1())
+            .child(
+                chip(&t, "chord-grid", format!("Raster: {}", self.grid.label())).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.grid = this.grid.toggled();
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                chip(&t, "chord-import", "Als Akkord Spur übernehmen".to_string()).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| cx.emit(ChordsEvent::Import(this.grid))),
+                ),
             )
     }
 
@@ -251,10 +286,10 @@ impl Render for ChordsView {
                 base.child(self.message(format!("Analyse nicht möglich: {why}")))
             }
             ChordPanel::Ready(_) if self.blocks.is_empty() => base
-                .child(self.header())
+                .child(self.header(cx))
                 .child(self.message("Keine Akkorde erkannt")),
             ChordPanel::Ready(_) => base
-                .child(self.header())
+                .child(self.header(cx))
                 .child(self.lane(cx))
                 .child(self.list(cx)),
         }

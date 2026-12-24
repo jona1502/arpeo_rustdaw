@@ -8,8 +8,8 @@
 use std::mem::size_of;
 
 use rustdaw_model::{
-    AutoLane, AutoPoint, ChordMark, Clip, ClipContent, Note, Project, Section, Slot, TempoMap,
-    Track,
+    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, Project, ScratchPad, Section, Slot,
+    TakeGroup, TempoMap, Timeline, Track, TrackTimeline,
 };
 
 /// Heap eines Insert Platzes: der Name des Plugins.
@@ -44,6 +44,18 @@ pub fn clip_heap(clip: &Clip) -> usize {
         }
 }
 
+/// Heap eines Scratch Pads: Name und Einträge.
+fn pad_heap(pad: &ScratchPad) -> usize {
+    pad.name.len() + std::mem::size_of_val(pad.items.as_slice())
+}
+
+/// Heap einer Take Gruppe: Takes samt Namen und das Comp.
+pub fn take_group_heap(group: &TakeGroup) -> usize {
+    std::mem::size_of_val(group.takes.as_slice())
+        + group.takes.iter().map(|t| t.name.len()).sum::<usize>()
+        + std::mem::size_of_val(group.comp.as_slice())
+}
+
 /// Heap einer Spur: Name, Plätze, Clips und Lanes.
 pub fn track_heap(track: &Track) -> usize {
     track.name.len()
@@ -51,6 +63,12 @@ pub fn track_heap(track: &Track) -> usize {
         + std::mem::size_of_val(track.clips.as_slice())
         + track.clips.iter().map(clip_heap).sum::<usize>()
         + lanes_heap(&track.lanes)
+        + std::mem::size_of_val(track.take_groups.as_slice())
+        + track.take_groups.iter().map(take_group_heap).sum::<usize>()
+        + track
+            .frozen
+            .as_ref()
+            .map_or(0, |f| f.path.as_os_str().len())
 }
 
 /// Heap der Tempo Karte: Tempo Punkte und Taktart Wechsel.
@@ -62,8 +80,30 @@ fn section_heap(section: &Section) -> usize {
     section.name.len()
 }
 
-fn chord_heap(chord: &ChordMark) -> usize {
-    chord.name.len()
+/// Heap der Marker: die Liste und die Namen.
+pub fn markers_heap(markers: &Markers) -> usize {
+    std::mem::size_of_val(markers.all()) + markers.all().iter().map(|m| m.name.len()).sum::<usize>()
+}
+
+/// Heap eines Stands der Abschnitts Bearbeitung.
+pub fn timeline_heap(timeline: &Timeline) -> usize {
+    let track = |part: &TrackTimeline| {
+        std::mem::size_of_val(part.clips.as_slice())
+            + part.clips.iter().map(clip_heap).sum::<usize>()
+            + lanes_heap(&part.lanes)
+            + std::mem::size_of_val(part.take_groups.as_slice())
+            + part.take_groups.iter().map(take_group_heap).sum::<usize>()
+    };
+    std::mem::size_of_val(timeline.tracks.as_slice())
+        + timeline.tracks.iter().map(track).sum::<usize>()
+        + lanes_heap(&timeline.master_lanes)
+        + std::mem::size_of_val(timeline.sections.as_slice())
+        + timeline.sections.iter().map(section_heap).sum::<usize>()
+        + std::mem::size_of_val(timeline.chords.as_slice())
+        + std::mem::size_of_val(timeline.keys.as_slice())
+        + markers_heap(&timeline.markers)
+        + std::mem::size_of_val(timeline.pads.as_slice())
+        + timeline.pads.iter().map(pad_heap).sum::<usize>()
 }
 
 /// Heap eines Projekts: alles, was es besitzt.
@@ -75,9 +115,12 @@ pub fn project_heap(project: &Project) -> usize {
         + std::mem::size_of_val(project.sections.as_slice())
         + project.sections.iter().map(section_heap).sum::<usize>()
         + std::mem::size_of_val(project.chords.as_slice())
-        + project.chords.iter().map(chord_heap).sum::<usize>()
+        + std::mem::size_of_val(project.keys.as_slice())
+        + std::mem::size_of_val(project.pads.as_slice())
+        + project.pads.iter().map(pad_heap).sum::<usize>()
         + project.master_inserts.iter().map(slot_heap).sum::<usize>()
         + lanes_heap(&project.master_lanes)
+        + markers_heap(&project.markers)
 }
 
 #[cfg(test)]
@@ -115,6 +158,7 @@ mod tests {
         assert_eq!(empty, 4);
         track.lanes.push(lane(100));
         track.clips.push(Clip {
+            comp_of: None,
             id: rustdaw_model::ClipId(1),
             start: Tick(0),
             length: Tick(10),

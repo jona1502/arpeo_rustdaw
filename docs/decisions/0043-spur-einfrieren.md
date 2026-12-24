@@ -17,6 +17,8 @@ Große Sessions brauchen Rechenzeit für Inserts und Instrumente. Einfrieren ren
 * **Oberfläche.** Im Kontextmenü des Spurkopfs steht "Spur einfrieren" oder "Auftauen" (gedämpft, wenn die Spur sich nicht einfrieren lässt, ein Klick nennt den Grund). Das Rendern läuft in einem Hintergrund Task, der Fortschritt steht in Prozent in der Statuszeile. Eine eingefrorene Spur trägt eine Schneeflocke im Kopf, eine eisblaue Tönung der Zeile und ihrer Clips (Akzentfarbe, nach Thema) und gedämpfte Insert Chips. Eine Befehlspalette und eine Taste gibt es noch nicht.
 * **Dateien.** `$XDG_DATA_HOME/rustdaw/frozen/spur-<TrackId>-<Hash>.wav`, sonst `~/.local/share/rustdaw/frozen/`. Der Name trägt den Hash, dasselbe Einfrieren schreibt dieselbe Datei neu. Die Datei wird beim Laden des Songs wie jede Audio Datei vom Clip Lader gelesen (lange Dateien gestreamt) und von der Wellenform Pipeline nicht gebraucht, weil die Zeitleiste nur das Modell zeichnet.
 
+Nachtrag: `Track::frozen` gibt es jetzt im Modell (ADR 0056), die Oberfläche hält den Stand aber noch in `FrozenTracks`.
+
 ## Folgen
 
 * Kein Eingriff in `model`, `protocol`, Engine, Plan Bauer und Audio Thread. Die Plan Substitution ist ein reiner Tausch im Song Stand und deshalb mit `build_plan` testbar.

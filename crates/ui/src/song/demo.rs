@@ -118,6 +118,7 @@ pub fn demo_project() -> Project {
                 _ => {
                     asset += 1;
                     ClipContent::Audio {
+                        warp: None,
                         asset: AssetId(asset),
                         gain_db: 0.0,
                         fades: rustdaw_model::Fades::NONE,
@@ -125,6 +126,7 @@ pub fn demo_project() -> Project {
                 }
             };
             track.clips.push(Clip {
+                comp_of: None,
                 id: clip_id,
                 start: Tick(start * PPQ),
                 length,

@@ -54,6 +54,18 @@ Mein Song/
 
 Stand Schritt 1: umgesetzt in `crates/app/src/project_dirs.rs`. `ProjectDirs` mit den drei Unterordnern, Sitzungs Ordner `unsaved/<Zeitstempel>/` beim Start der GUI, Aufnahme, Mitschnitte der Erfassung, Dehnen und Einfrieren schreiben nach `Audio Files/` (die globalen Ordner bleiben nur als Rückfall ohne Sitzung und für alte Dateien, nichts wird verschoben oder gelöscht). Der Start löscht Sitzungen ohne Dateien in `Audio Files/`, die älter als ein Tag sind, nie die laufende und nie solche mit Audio. Die Namen bleiben vorerst `rec-<Sekunden>.wav` mit laufender Nummer, lesbare Namen folgen mit der Spurzuordnung in Schritt 2. Die Wiederherstellung angebotener Sitzungen gehört zu Schritt 2.
 
+Stand Schritt 2: Die Projektdatei selbst (Format, Prüfen, relative Verweise, atomares Speichern) ist umgesetzt, siehe ADR 0056. Neu, Öffnen, Speichern und Speichern unter sind umgesetzt (`crates/app/src/project_store.rs`, `crates/ui/src/shell/project.rs`), mit der Marke "ungespeichert" im Titel, der Frage vor Neu, Öffnen, Demo und Schließen und den zuletzt benutzten Projekten im Menü "File".
+
+* Beim ersten Speichern ziehen die Dateien der Sitzung in den Projekt Ordner: erst verlinken (bei anderem Dateisystem kopieren und vergleichen), dann die Projektdatei schreiben, die alten Orte erst später entfernen, wenn die Wiedergabe den neuen Stand hat. Scheitert etwas, wird das Angelegte wieder entfernt und die alte Datei bleibt.
+* "Speichern unter" aus einem Projekt kopiert, das alte Projekt bleibt vollständig.
+* Nichts wird überschrieben: gleiche Namen bekommen eine Nummer, über einem fremden oder vorhandenen Projekt wird nachgefragt.
+* Fehlt beim Öffnen eine Audiodatei, bleibt ihr Clip stumm im Projekt und die Oberfläche nennt die Datei.
+* Während einer Aufnahme lässt sich das Projekt nicht wechseln und nicht erstmals speichern.
+
+Offen: Kopieren beim Import, lesbare Dateinamen, "Projekt sammeln", das Aufräumen verworfener Sitzungen mit Sicherungen, der Zustand eingefrorener Spuren (nach dem Laden laufen sie live; mit `Track::frozen` aus dem erweiterten Modell ist er beim Laden und Speichern noch mit `FrozenTracks` zu verbinden, auch nach verschobenen Pfaden), die Regler fremder Plugins und das Muster der Beat Seite, das nicht im Modell liegt. Der Export nach `Bounced Files/` folgt getrennt.
+
+Stand Sicherungen: umgesetzt in `crates/app/src/backup.rs` und `running.rs`. Vor jedem Speichern geht der bisherige Stand nach `Backup/`, scheitert das, bleibt die alte Datei und das Speichern meldet es. Alle fünf Minuten sichert die Oberfläche einen geänderten Stand, nie über die Projektdatei, ein nie gespeichertes Projekt in seine Sitzung. Je Projektname bleiben 20, aufgeräumt wird nur, was genau `<Name> YYYY-MM-DD HH-MM-SS[-n].rustdaw` heißt (Zeit in UTC). Jeder Lauf führt einen Merker unter `$XDG_DATA_HOME/arpeo/running/`. Bleibt er nach einem Absturz liegen, bietet der nächste Start die neueste Sicherung an, wenn sie jünger als die Projektdatei ist. Die Wiederherstellung gilt als ungespeichert, "Verwerfen" lässt die Sicherung liegen. Sitzungen mit Sicherungen räumt der Start nicht mehr weg.
+
 ## Folgen
 
 * Ein Projekt ist ein Ordner, den man kopieren, sichern und weitergeben kann.

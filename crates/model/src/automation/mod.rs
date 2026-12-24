@@ -7,15 +7,18 @@
 //! Die Engine begrenzt später die Zahl der ausgewerteten Lanes mit `PLAN_MAX_LANES` (256,
 //! Überzählige entfallen mit Zähler). Das Modell selbst kennt keine Grenze.
 
+use serde::{Deserialize, Serialize};
+
 use crate::id::{ParamId, TrackId};
 use crate::time::Tick;
 
 /// Kennung einer Automation Lane, im Projekt eindeutig (`Project::next_lane_id`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LaneId(pub u32);
 
 /// Was eine Lane automatisiert.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutoTarget {
     /// Spurpegel.
     TrackVolume(TrackId),
@@ -51,11 +54,13 @@ pub enum AutoTarget {
 }
 
 /// Verlauf vom Punkt zum nächsten Punkt.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PointCurve {
     /// Stufe: der Wert des Punkts bleibt bis zum nächsten Punkt.
     Hold,
     /// Gerade.
+    #[default]
     Linear,
     /// Langsam hinein, quadratisch.
     EaseIn,
@@ -108,7 +113,8 @@ impl PointCurve {
 }
 
 /// Ein Punkt einer Lane.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AutoPoint {
     /// Position.
     pub tick: Tick,
@@ -119,7 +125,8 @@ pub struct AutoPoint {
 }
 
 /// Aufnahme Modus einer Lane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AutoMode {
     /// Die Lane wirkt nicht.
     Off,
@@ -147,16 +154,18 @@ impl AutoMode {
 }
 
 /// Eine Automation Lane: ein Ziel und seine Punkte.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoLane {
     /// Kennung, im Projekt eindeutig.
     pub id: LaneId,
     /// Was automatisiert wird.
     pub target: AutoTarget,
     /// Modus dieser Lane.
+    #[serde(default)]
     pub mode: AutoMode,
     /// Punkte nach `tick` sortiert, Ticks eindeutig. Änderungen über die Methoden, die das
     /// halten.
+    #[serde(default)]
     pub points: Vec<AutoPoint>,
 }
 

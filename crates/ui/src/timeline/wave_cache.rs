@@ -163,6 +163,7 @@ mod tests {
 
     fn clip(id: u32) -> Clip {
         Clip {
+            comp_of: None,
             id: ClipId(id),
             start: Tick::ZERO,
             length: Tick(38_400),
@@ -170,6 +171,7 @@ mod tests {
             name: String::new(),
             color: None,
             content: ClipContent::Audio {
+                warp: None,
                 asset: AssetId(1),
                 gain_db: 0.0,
                 fades: Default::default(),
@@ -218,6 +220,7 @@ mod tests {
         assert_ne!(base, key(&other), "Länge");
         other = c.clone();
         other.content = ClipContent::Audio {
+            warp: None,
             asset: AssetId(2),
             gain_db: 0.0,
             fades: Default::default(),

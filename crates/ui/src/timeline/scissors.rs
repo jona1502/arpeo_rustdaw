@@ -77,6 +77,7 @@ mod tests {
         let mut p = Project::new("T");
         let mut a = Track::new(TrackId(1), "A", Rgb(1, 2, 3), TrackKind::Midi);
         a.clips = vec![Clip {
+            comp_of: None,
             id: ClipId(1),
             start: Tick(3840),
             length: Tick(3840),
