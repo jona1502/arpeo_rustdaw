@@ -16,6 +16,7 @@ use crate::document::{InsertValues, ProjectDocument};
 use crate::id::{
     AssetId, ChordId, ClipId, MarkerId, PadId, SectionId, TakeGroupId, TakeId, TrackId,
 };
+use crate::instrument::{Instrument, InstrumentKind};
 use crate::project::Project;
 use crate::time::{DEFAULT_BPM, MAX_BPM, MIN_BPM, Tick};
 use crate::track::{INSERT_SLOTS, SEND_SLOTS, Send, TrackKind};
@@ -125,6 +126,8 @@ pub enum Repair {
     Marker(MarkerId),
     /// Der eingefrorene Stand der Spur war unbrauchbar, sie läuft wieder live.
     Frozen(TrackId),
+    /// Das eingebaute Instrument der Spur kennt diese Fassung nicht, sie spielt die Vorgabe.
+    Instrument(TrackId),
     /// Die Schleife war leer oder verkehrt herum und wurde entfernt.
     LoopRange,
     /// Reglerwerte ohne Platz (oder doppelt) wurden verworfen.
@@ -156,6 +159,11 @@ impl fmt::Display for Repair {
             Self::CompOf(id) => write!(f, "Clip {} gehört zu keiner Take Gruppe mehr", id.0),
             Self::Marker(id) => write!(f, "doppelten Marker {} entfernt", id.0),
             Self::Frozen(t) => write!(f, "Spur {} ist nicht mehr eingefroren", t.0),
+            Self::Instrument(t) => write!(
+                f,
+                "unbekanntes Instrument von Spur {} durch die Vorgabe ersetzt",
+                t.0
+            ),
             Self::LoopRange => f.write_str("ungültige Schleife entfernt"),
             Self::InsertValues { .. } => f.write_str("Reglerwerte ohne Insert verworfen"),
         }
@@ -190,6 +198,7 @@ impl ProjectDocument {
         repair_pads(&mut self.project, &mut repairs);
         repairs.extend(self.project.markers.tidy().into_iter().map(Repair::Marker));
         repair_frozen(&mut self.project, &mut repairs);
+        repair_instruments(&mut self.project, &mut repairs);
         if self
             .project
             .loop_range
@@ -288,6 +297,9 @@ fn visit_numbers(doc: &mut ProjectDocument, mut f: impl FnMut(&mut f32, Number, 
                 Number::Plain,
                 "Tempo der eingefrorenen Spur",
             );
+        }
+        for value in track.instrument.iter_mut().flat_map(|i| &mut i.values) {
+            f(value, Number::Plain, "Reglerwert");
         }
         for take in track.take_groups.iter_mut().flat_map(|g| &mut g.takes) {
             f(&mut take.gain_db, Number::Db, "Take Verstärkung");
@@ -455,6 +467,16 @@ fn repair_frozen(project: &mut Project, repairs: &mut Vec<Repair>) {
         if unusable {
             track.frozen = None;
             repairs.push(Repair::Frozen(track.id));
+        }
+    }
+}
+
+/// Entfernt Instrumente, deren Art diese Fassung nicht kennt.
+fn repair_instruments(project: &mut Project, repairs: &mut Vec<Repair>) {
+    for track in &mut project.tracks {
+        let unknown = |i: &mut Instrument| i.kind == InstrumentKind::Unknown;
+        if track.instrument.take_if(unknown).is_some() {
+            repairs.push(Repair::Instrument(track.id));
         }
     }
 }

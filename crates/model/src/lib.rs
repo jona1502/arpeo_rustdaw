@@ -24,6 +24,7 @@ mod document;
 mod frozen;
 mod id;
 mod input;
+mod instrument;
 mod marker;
 mod pad;
 mod param;
@@ -46,6 +47,7 @@ pub use id::{
     AssetId, ChordId, ClipId, MarkerId, PadId, ParamId, SectionId, TakeGroupId, TakeId, TrackId,
 };
 pub use input::InputChannels;
+pub use instrument::{Instrument, InstrumentKind};
 pub use marker::{Marker, Markers, next_marker_name};
 pub use pad::{PadItem, ScratchPad};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
