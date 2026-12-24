@@ -98,6 +98,7 @@ const LV2_TTL: &str = r#"
 
 <urn:arpeo:test:synth> a lv2:Plugin , lv2:InstrumentPlugin ;
   lv2:binary <test.so> ; doap:name "Test Synth" ;
+  ui:ui <urn:arpeo:test:synth#ui> ;
   lv2:requiredFeature urid:map ;
   lv2:port
   [ a atom:AtomPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol "midi" ; lv2:name "MIDI" ;
@@ -105,6 +106,9 @@ const LV2_TTL: &str = r#"
     lv2:designation lv2:control ] ,
   [ a lv2:AudioPort , lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ; lv2:name "Out" ] ,
   [ a lv2:AudioPort , lv2:InputPort ; lv2:index 2 ; lv2:symbol "in" ; lv2:name "In" ] .
+
+<urn:arpeo:test:synth#ui> a ui:Gtk3UI ; lv2:binary <test.so> ;
+  lv2:requiredFeature ui:idleInterface ; lv2:optionalFeature ui:noUserResize .
 
 <urn:arpeo:test:broken> a lv2:Plugin ; lv2:binary <test.so> ; doap:name "Test Broken" ;
   lv2:requiredFeature urid:map ;

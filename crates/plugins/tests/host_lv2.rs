@@ -204,6 +204,39 @@ fn the_window_talks_to_the_plugin() {
     control.close_gui().unwrap();
 }
 
+/// Braucht einen X Server und GTK 3, sonst hat das Plugin kein Fenster.
+#[test]
+fn a_gtk_window_shows_its_content_and_opens_again() {
+    use libloading::os::unix::Library;
+    let (mut control, mut audio) = start_lv2(LV2_SYNTH, 64);
+    // SAFETY: Eine Bibliothek des Systems, ihr Laden hat keine Bedingungen.
+    let gtk = unsafe { Library::new("libgtk-3.so.0") };
+    if std::env::var_os("DISPLAY").is_none() || gtk.is_err() {
+        assert!(!control.caps().gui);
+        assert!(control.open_gui("x").is_err());
+        return;
+    }
+    assert!(control.caps().gui);
+    assert_eq!(block(&mut audio, 0.0, 0.0).0, vec![0.0; 64]);
+    control.open_gui("Test Synth").unwrap();
+    wait_for("Note aus dem sichtbaren Fenster", || {
+        block(&mut audio, 0.0, 0.0).0[63] == 1.0
+    });
+    // Jetzt steht ein Dialog offen. Der Host Prozess antwortet trotzdem.
+    let start = Instant::now();
+    assert!(control.status().unwrap().gui_open);
+    assert!(start.elapsed() < Duration::from_millis(500));
+    control.close_gui().unwrap();
+    assert!(!control.status().unwrap().gui_open);
+    assert!(control.open_gui("zu früh").is_err());
+    assert!(!control.status().unwrap().gui_open);
+    wait_for("Ende des Dialogs", || {
+        control.open_gui("noch einmal").is_ok()
+    });
+    assert!(control.status().unwrap().gui_open);
+    control.close_gui().unwrap();
+}
+
 #[test]
 fn the_wheels_reach_the_instrument() {
     let (_control, mut audio) = start_lv2(LV2_SYNTH, 64);
