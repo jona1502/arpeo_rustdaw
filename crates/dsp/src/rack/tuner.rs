@@ -1160,10 +1160,16 @@ mod tests {
         assert!(flex(57.08, 1.0).abs() < 1.5);
         assert!(flex(57.42, 0.0).abs() < 1.5);
         assert!((flex(57.42, 1.0) - 42.0).abs() < 1.5);
-        // Der Uebergang ist weich und geht immer in eine Richtung.
-        let steps: Vec<f64> = (0..=5).map(|i| flex(57.42, i as f32 * 0.2)).collect();
+        // Der Regler wirkt ueber den ganzen Weg, ohne Sprung und immer in eine Richtung.
+        let steps: Vec<f64> = (0..=10).map(|i| flex(57.42, i as f32 * 0.1)).collect();
         println!("Flex 0 bis 100 % bei 42 Cent: {steps:.1?}");
-        assert!(steps.windows(2).all(|w| w[1] >= w[0] - 1.0), "{steps:?}");
+        assert!(
+            steps
+                .windows(2)
+                .all(|w| (-1.0..10.0).contains(&(w[1] - w[0]))),
+            "{steps:?}"
+        );
+        assert!((14.0..30.0).contains(&steps[6]), "{steps:?}");
         assert!((held(57.42, &[HARD, (FLEX, 1.0)])).abs() < 1.5);
     }
 
