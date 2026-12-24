@@ -1,44 +1,44 @@
 //! Tonhoehe und Formanten getrennt verschieben.
 //!
-//! Verfahren: STFT (64 ms Sinus Fenster, 75 % Ueberlappung), jede Spitze des Spektrums wandert
-//! mit ihrer Umgebung an die neue Stelle (Laroche und Dolson 1999). Das kommt ohne Annahme ueber die Quelle
-//! aus und geht deshalb auch mit Akkorden, wo periodensynchrone Verfahren (PSOLA) versagen, und
-//! die Zeitachse bleibt stehen, Einsaetze verrutschen also nicht. Zwei Zusaetze machen es fuer
-//! Stimmen brauchbar:
+//! Zwei Verfahren im Zeitbereich, zwischen denen in 20 ms uebergeblendet wird:
 //!
-//! * Bei einer sicher erkannten Stimme drehen alle Teiltoene als ganze Vielfache einer
-//!   gemeinsamen Phase. Die Pulse der Stimme bleiben Pulse, der typische hallige Klang entfaellt.
-//! * Die Huellkurve des Spektrums wird dann aus den Spitzen der Teiltoene gelesen und bleibt
-//!   stehen oder wandert nur mit dem Regler "Formant". Der Gesamtpegel wird dabei gehalten.
+//! * Eine sicher erkannte einzelne Stimme entsteht aus Koernern von zwei Perioden, die im neuen
+//!   Abstand wieder aneinandergesetzt werden (PSOLA). Das Korn wird mit dem Tempo des Reglers
+//!   "Formant" gelesen, die Huellkurve des Spektrums bleibt also stehen oder wandert nur mit ihm.
+//!   Ein Korn beginnt zu klingen, bevor sein Ende angekommen ist, das haelt die Latenz klein.
+//! * Alles andere (Akkorde, Sinus, Schlagzeug, Rauschen) liest ein Lesekopf mit dem neuen Tempo aus
+//!   einer Leitung. Kommt er dem Rand zu nahe, springt er. Gesprungen wird dorthin, wo das Signal
+//!   dem alten am aehnlichsten ist, bei Toenen also um ganze Perioden, bei Akkorden um eine Zeit,
+//!   nach der alle Toene fast wieder gleich stehen. Die Klangfarbe wandert dabei mit, "Formant"
+//!   wirkt dort nicht.
 //!
-//! Als Stimme gilt nur ein Grundton, zu dem jeder der ersten sechs Teiltoene da ist. Akkorde,
-//! Intervalle, Sinus und obertonarme Klaenge, Rauschen und Zischlaute werden ohne
-//! Formantkorrektur verschoben: ihre Klangfarbe wandert mit, "Formant" wirkt dort nicht, dafuer
-//! behaelt jeder Ton seinen Pegel. Zwischen beiden Faellen wird in etwa 50 ms ueberblendet.
+//! Als Stimme gilt nur ein Grundton, zu dem jeder der ersten sechs Teiltoene da ist.
 //!
-//! Grenze: Toene, die weniger als etwa 30 Hz auseinander liegen, verschmelzen zu einer Spitze.
-//! Dreiklaenge sind ab H2 (123 Hz) sauber, tiefer verlieren einzelne Toene Pegel und schweben.
+//! Latenz: 3,5 ms, so weit liegt das unverschobene Signal zurueck. Das verschobene Signal kann nicht
+//! fest an einer Stelle liegen, denn es laeuft schneller oder langsamer als das Original. Bei einer
+//! Stimme pendelt es um eine halbe Periode um seinen Platz, unter 130 Hz im Mittel eine halbe
+//! Periode hinter dem Eingang. Bei Akkorden liegt der Lesekopf zwischen 1 und rund 40 ms zurueck.
+//! Ein deutlicher Anschlag holt ihn sofort auf die gemeldete Latenz zurueck und klingt die ersten
+//! 10 ms unverschoben, damit er nicht doppelt kommt.
+//!
+//! Grenze: Bei dichten Akkorden passt kein Sprung fuer alle Toene genau. Drei Toene einer Orgel
+//! bleiben sauber, ein obertonreicher Vierklang (Saegezahn) klingt rauer als mit einem Verfahren,
+//! das 80 ms warten darf. Einzelne Akkordtoene liegen bis 7 Cent neben der gleichstufigen Stimmung,
+//! denn die Spruenge ziehen sie zur reinen Stimmung.
 //!
 //! Stehen Halbtoene, Cent und Formant auf 0, kommt das verzoegerte Original bitgenau heraus. Beim
-//! Verlassen und Erreichen dieser Stellung wird 20 ms ueberblendet, beide Signale liegen dann
-//! aufeinander.
+//! Erreichen dieser Stellung wandert der Lesekopf zuerst auf das Original zu, hoechstens 17 Cent
+//! daneben und unter einer halben Sekunde lang, dann wird ueberblendet.
 //!
-//! Springt die Energie an, starten die Phasen neu, damit Anschlaege scharf bleiben. Beide Kanaele
-//! drehen gleich, das Stereobild bleibt.
-//!
-//! Ein Rahmen wird in sieben Schritten ueber seinen Sprung verteilt gerechnet. Die Latenz ist
-//! deshalb Fenster plus sieben Achtel Sprung. Alle Puffer und Plaene entstehen im Konstruktor,
-//! `process` allokiert, sperrt und paniert nicht.
+//! Beide Kanaele lesen an denselben Stellen, das Stereobild bleibt. Alle Puffer entstehen im
+//! Konstruktor, `process` allokiert, sperrt und paniert nicht.
 
-use super::tuner::track::{Line, Tracker, vertex};
+use super::tuner::track::{Decimator, Line, Tracker, vertex};
 use super::{Param, RackEffect, Unit};
 use crate::effect::{Effect, prefaulted_line};
 use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
-use realfft::num_complex::Complex32;
-use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
-use std::f32::consts::{PI, TAU};
-use std::sync::Arc;
+use std::f64::consts::{PI, TAU};
 
 /// Regler des Effekts.
 pub const PARAMS: [Param; 4] = [
@@ -50,49 +50,137 @@ pub const PARAMS: [Param; 4] = [
 
 const MIN_SR: f32 = 8_000.0;
 const MAX_SR: f32 = 768_000.0;
-/// FFT Groessen fuer 6 bis 192 kHz, jede doppelt so gross wie die vorige.
-const MIN_FFT: usize = 384;
-const MAX_FFT: usize = 12_288;
-/// Ring der Ausgabe, fasst ein Fenster und die Wartezeit.
-const OUTPUT: usize = (2 * MAX_FFT).next_power_of_two();
-const MAX_BINS: usize = MAX_FFT / 2 + 1;
-/// Schritte je Sprung, gerechnet wird in den ersten sieben.
-const STAGES: usize = 8;
-/// Schritte bis zur Ausgabe, so viel kommt zur Fensterlaenge als Latenz dazu.
-const WAIT: usize = 7;
-/// Darunter duerfen Spitzen zwei Bins auseinander liegen, sonst drei. Tiefe Akkorde brauchen das,
-/// weiter oben zerfiele ein Klick in zu viele Stuecke.
-const CLOSE_HZ: f32 = 700.0;
+/// Groesster Betrag eines Eingangswerts.
+const MAX_INPUT: f32 = 1.0e4;
+/// Gemeldete Latenz in Sekunden.
+const LATENCY_SECS: f64 = 0.003_5;
+/// Laengster Sprung des Lesekopfs und Fenster, in dem die Aehnlichkeit gemessen wird.
+const JUMP_SECS: f64 = 0.032;
+const MATCH_SECS: f64 = 0.024;
+/// Ueberblendung bei einem Sprung und bei einem Anschlag.
+const SPLICE_SECS: f64 = 0.010;
+const SNAP_SECS: f64 = 0.001;
+/// So lange klingt ein Anschlag unverschoben.
+const HOLD_SECS: f64 = 0.010;
+/// Blende zwischen den Verfahren und zum Original.
+const FADE_SECS: f32 = 0.02;
+/// Groesste Abweichung des Tempos, mit der der Lesekopf auf das Original zuwandert.
+const DRIFT: f64 = 0.01;
+/// Anstieg der Leistung, ab dem ein Anschlag gilt.
+const ONSET: f32 = 6.0;
 /// So viele Teiltoene ab dem Grundton muessen da sein, damit ein Klang als Stimme gilt.
 const DENSE: usize = 6;
 /// Ab diesem Anteil am staerkeren Nachbarn (-40 dB) gilt ein Teilton als vorhanden.
-const GAP: f32 = 1.0e-4;
-/// Groesste Anhebung oder Absenkung durch die Huellkurve (24 dB als ln der Leistung).
-const MAX_SHAPE: f32 = 5.5;
-/// Anstieg der Leistung zwischen zwei Rahmen, ab dem die Phasen neu starten.
-const ONSET: f32 = 6.0;
-/// Blende zwischen Original und gerechnetem Signal.
-const FADE_SECS: f32 = 0.02;
-/// Unverschobene Rahmen, bis das gerechnete Signal wieder auf dem Original liegt: ein Fenster samt
-/// Wartezeit und dazu die Zeit, in der die Phasen auf 0 zurueckgehen.
-const SETTLED: u32 = 24;
-/// Groesster Betrag eines Eingangswerts.
-const MAX_INPUT: f32 = 1.0e4;
+const GAP: f64 = 1.0e-4;
+/// Gleichzeitig klingende Koerner, eine Oktave hoch mit tiefsten Formanten braucht neun.
+const GRAINS: usize = 12;
+/// Platz fuer das herabgesetzte Signal (rund 12 kHz) von Suche und Erkennung.
+const SLOW_LEN: usize = 4_096;
 
-struct Plan {
-    size: usize,
-    forward: Arc<dyn RealToComplex<f32>>,
-    inverse: Arc<dyn ComplexToReal<f32>>,
+/// Gebrochenes Lesen mit gefenstertem Sinc. Schnelleres Lesen braucht eine tiefere Grenze, sonst
+/// spiegeln sich die Hoehen.
+struct Reader {
+    /// Je Tempo `STEPS` eine Tabelle aus `PHASES + 1` Filtern.
+    tables: Vec<[f32; Reader::TAPS]>,
 }
 
-/// Eine Spitze mit ihrer Umgebung `from..to`.
+impl Reader {
+    const TAPS: usize = 32;
+    const PHASES: usize = 128;
+    const STEPS: usize = 14;
+    /// Bis zu diesem Tempo in Halbtoenen reichen die Tabellen.
+    const TOP: f32 = 13.0;
+
+    fn new() -> Self {
+        let half = Self::TAPS as f64 / 2.0;
+        let mut tables = Vec::with_capacity(Self::STEPS * (Self::PHASES + 1));
+        for step in 0..Self::STEPS {
+            let cut = (-(step as f64) / 12.0).exp2();
+            for p in 0..=Self::PHASES {
+                let frac = p as f64 / Self::PHASES as f64;
+                let mut taps: [f64; Self::TAPS] = std::array::from_fn(|i| {
+                    let x = i as f64 - (half - 1.0) - frac;
+                    let sinc = if x.abs() < 1e-9 {
+                        cut
+                    } else {
+                        (PI * cut * x).sin() / (PI * x)
+                    };
+                    let w = 0.42 + 0.5 * (PI * x / half).cos() + 0.08 * (TAU * x / half).cos();
+                    sinc * w.max(0.0)
+                });
+                let sum: f64 = taps.iter().sum();
+                taps.iter_mut().for_each(|t| *t /= sum);
+                tables.push(taps.map(|t| t as f32));
+            }
+        }
+        Self { tables }
+    }
+
+    /// Gewichte fuer die Stelle `frac` von 0 bis 1 nach einem Sample beim Tempo `rate`.
+    fn kernel(&self, frac: f32, rate: f32) -> [f32; Self::TAPS] {
+        let step = (12.0 * rate.max(1.0).log2()).clamp(0.0, Self::TOP);
+        let at = frac.clamp(0.0, 1.0) * Self::PHASES as f32;
+        let i = (at as usize).min(Self::PHASES - 1);
+        let t = at - i as f32;
+        let row = |s: usize| {
+            let first = s.min(Self::STEPS - 1) * (Self::PHASES + 1) + i;
+            (&self.tables[first], &self.tables[first + 1])
+        };
+        let (a, b) = row(step as usize);
+        let low: [f32; Self::TAPS] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+        let u = step.fract();
+        if u == 0.0 {
+            return low;
+        }
+        let (a, b) = row(step as usize + 1);
+        std::array::from_fn(|k| low[k] + (a[k] + (b[k] - a[k]) * t - low[k]) * u)
+    }
+}
+
+fn read(line: &Line, whole: u64, kernel: &[f32; Reader::TAPS]) -> f32 {
+    let first = whole.wrapping_sub(Reader::TAPS as u64 / 2 - 1);
+    let window = line.window(first, Reader::TAPS).as_chunks::<8>().0;
+    let mut acc = [0.0f32; 8];
+    for (x, k) in window.iter().zip(kernel.as_chunks::<8>().0) {
+        for ((a, x), k) in acc.iter_mut().zip(x).zip(k) {
+            *a += x * k;
+        }
+    }
+    acc.iter().sum()
+}
+
+/// Stelle im Eingang als ganze Zahl und Anteil. Vor dem Anfang liegt Stille.
+fn split(at: f64) -> (u64, f32) {
+    let whole = at.floor();
+    (whole as i64 as u64, (at - whole) as f32)
+}
+
+/// Ein Korn: zwei Perioden um die Marke `from`, die bei `to` am Ausgang klingt.
 #[derive(Clone, Copy, Default)]
-struct Peak {
-    bin: usize,
-    from: usize,
-    to: usize,
-    /// Genaue Lage in Bins.
-    at: f32,
+struct Grain {
+    from: f64,
+    to: f64,
+    /// Lesetempo und Periode des Eingangs, beim Start festgehalten.
+    rate: f64,
+    period: f64,
+    gain: f32,
+    on: bool,
+}
+
+/// Ein Lesekopf, `at` ist die Stelle im Eingang.
+#[derive(Clone, Copy, Default)]
+struct Head {
+    at: f64,
+}
+
+/// Laufende Ueberblendung vom alten zum neuen Kopf.
+#[derive(Clone, Copy)]
+struct Splice {
+    old: Head,
+    done: f64,
+    len: f64,
+    /// Aehnlichkeit beider Stellen von 0 bis 1, haelt den Pegel in der Mitte.
+    alike: f32,
 }
 
 /// Tonhoehe und Formanten getrennt verschieben.
@@ -103,47 +191,49 @@ pub struct PitchShifter {
     mix_coef: f32,
     pitch: Smoothed,
     formant: Smoothed,
+    /// Tempo der Tonhoehe und der Formanten, alle `control` Samples neu.
+    ratio: f64,
+    colour: f64,
+    control: u64,
+    glide: f32,
     primed: bool,
-    plans: Vec<Plan>,
-    plan: usize,
-    size: usize,
-    hop: usize,
     now: u64,
-    tracker: Tracker,
+    latency: usize,
     input: [Line; 2],
-    output: [Vec<f32>; 2],
-    window: Vec<f32>,
-    frame: Vec<f32>,
-    scratch: Vec<Complex32>,
-    spec: [Vec<Complex32>; 2],
-    last: [Vec<Complex32>; 2],
-    shifted: [Vec<Complex32>; 2],
-    power: Vec<f32>,
-    peaks: Vec<Peak>,
-    peak_count: usize,
-    /// Drehung je Bin des letzten Rahmens.
-    turn: Vec<f32>,
-    /// Gemeinsame Phase der Teiltoene.
-    pulse: f32,
-    /// Huellkurve als ln der Leistung an Stuetzstellen im Abstand `knot`.
-    shape: Vec<f32>,
-    shape_len: usize,
-    knot: f32,
-    last_total: f32,
-    /// Grundton in Bins, gemessen zu Beginn des Rahmens, nur bei dichter Obertonreihe.
-    tone: Option<f32>,
-    /// Letzter Grundton, haelt die Huellkurve beim Ausblenden der Formanttreue.
-    held: f32,
+    reader: Reader,
+    tracker: Tracker,
+    /// Herabgesetztes Signal fuer Suche und Erkennung.
+    dec: Decimator,
+    slow: Line,
+    slow_count: u64,
+    /// Unaehnlichkeit je Sprungweite der letzten Suche.
+    scores: Vec<f32>,
+    head: Head,
+    splice: Option<Splice>,
+    /// Naechste Suche beim Lesen mit kleinerem Tempo: Lage der Schwelle.
+    patience: usize,
+    /// Stelle des letzten Anschlags und Samples, die er noch unverschoben klingt.
+    onset: f64,
+    hold: u64,
+    /// Leistung im laufenden Stueck und in den Stuecken davor.
+    burst: f32,
+    burst_fill: u64,
+    burst_len: u64,
+    bursts: [f32; 24],
+    grains: [Grain; GRAINS],
+    /// Naechste Marke am Ausgang.
+    next_mark: f64,
+    period: Option<f64>,
+    held: f64,
+    checks: u32,
+    /// Pruefungen in Folge, die fuer und gegen eine Stimme sprechen.
+    votes: (u32, u32),
+    voiced: bool,
+    /// Anteil der Koerner, 0 ist nur der Lesekopf.
+    trust: f32,
     /// Anteil des gerechneten Signals, 0 ist das verzoegerte Original.
     active: f32,
-    /// Rahmen ohne Verschiebung in Folge.
-    still: u32,
-    /// Sicherheit von 0 bis 1, dass eine einzelne Stimme klingt.
-    trust: f32,
-}
-
-fn wrap(phase: f32) -> f32 {
-    phase - TAU * (phase / TAU).round()
+    fade: f32,
 }
 
 impl PitchShifter {
@@ -155,21 +245,7 @@ impl PitchShifter {
         } else {
             48_000.0
         };
-        let mut planner = RealFftPlanner::<f32>::new();
-        let plans: Vec<Plan> = std::iter::successors(Some(MIN_FFT), |n| Some(n * 2))
-            .take_while(|&n| n <= MAX_FFT)
-            .map(|size| Plan {
-                size,
-                forward: planner.plan_fft_forward(size),
-                inverse: planner.plan_fft_inverse(size),
-            })
-            .collect();
-        let scratch = plans
-            .iter()
-            .map(|p| p.forward.get_scratch_len().max(p.inverse.get_scratch_len()))
-            .max()
-            .unwrap_or(0);
-        let spectrum = || prefaulted_line::<Complex32>(MAX_BINS);
+        let room = (0.080 * f64::from(MAX_SR)) as usize;
         let mut fx = Self {
             sr,
             values: PARAMS.map(|p| p.default),
@@ -177,35 +253,39 @@ impl PitchShifter {
             mix_coef: 1.0,
             pitch: Smoothed::new(0.0),
             formant: Smoothed::new(0.0),
+            ratio: 1.0,
+            colour: 1.0,
+            control: 32,
+            glide: 1.0,
             primed: false,
-            plans,
-            plan: 0,
-            size: MIN_FFT,
-            hop: MIN_FFT / 4,
             now: 0,
+            latency: 0,
+            input: [Line::new(room), Line::new(room)],
+            reader: Reader::new(),
             tracker: Tracker::new(sr, MAX_SR),
-            input: [Line::new(2 * MAX_FFT), Line::new(2 * MAX_FFT)],
-            output: [prefaulted_line(OUTPUT), prefaulted_line(OUTPUT)],
-            window: prefaulted_line(MAX_FFT),
-            frame: prefaulted_line(MAX_FFT),
-            scratch: prefaulted_line(scratch),
-            spec: [spectrum(), spectrum()],
-            last: [spectrum(), spectrum()],
-            shifted: [spectrum(), spectrum()],
-            power: prefaulted_line(MAX_BINS),
-            peaks: prefaulted_line(MAX_BINS),
-            peak_count: 0,
-            turn: prefaulted_line(MAX_BINS),
-            pulse: 0.0,
-            shape: prefaulted_line(MAX_BINS),
-            shape_len: 0,
-            knot: 1.0,
-            last_total: 0.0,
-            tone: None,
+            dec: Decimator::new(sr, MAX_SR),
+            slow: Line::new(SLOW_LEN),
+            slow_count: 0,
+            scores: prefaulted_line(SLOW_LEN / 4),
+            head: Head::default(),
+            splice: None,
+            patience: 0,
+            onset: f64::MIN,
+            hold: 0,
+            burst: 0.0,
+            burst_fill: 0,
+            burst_len: 1,
+            bursts: [0.0; 24],
+            grains: [Grain::default(); GRAINS],
+            next_mark: 0.0,
+            period: None,
             held: 1.0,
-            active: 0.0,
-            still: 0,
+            checks: 0,
+            votes: (0, 0),
+            voiced: false,
             trust: 0.0,
+            active: 0.0,
+            fade: 1.0,
         };
         fx.set_sample_rate(sr);
         fx
@@ -216,307 +296,477 @@ impl PitchShifter {
         self.values[0] * 100.0 + self.values[1] == 0.0 && self.values[2] == 0.0
     }
 
-    fn bins(&self) -> usize {
-        self.size / 2 + 1
+    /// Samples zu einer Dauer.
+    fn samples(&self, secs: f64) -> f64 {
+        secs * f64::from(self.sr)
     }
 
-    fn step(&mut self, stage: usize) {
-        match stage {
-            0 | 1 => {
-                if stage == 0 {
-                    let to_bins = self.size as f32;
-                    self.tone = self.tracker.period().map(|p| to_bins / p);
-                }
-                self.analyse(stage);
-            }
-            2 => self.find_peaks(),
-            3 => self.measure_shape(),
-            4 => self.shift(),
-            5 | 6 => self.synthesise(stage - 5),
-            _ => {}
-        }
+    /// So nah am neuesten Sample darf gelesen werden.
+    fn margin(&self) -> f64 {
+        Reader::TAPS as f64 / 2.0 + 1.0
     }
 
-    /// Spektrum eines Kanals. Der Rahmen endet am Beginn des laufenden Sprungs.
-    fn analyse(&mut self, side: usize) {
-        let end = self.now - self.now % self.hop as u64;
-        let x = self.input[side].window(end.wrapping_sub(self.size as u64), self.size);
-        for ((f, x), w) in self.frame.iter_mut().zip(x).zip(&self.window) {
-            *f = x * w;
-        }
-        let bins = self.bins();
-        let (spec, last) = (&mut self.spec[side], &mut self.last[side]);
-        std::mem::swap(spec, last);
-        let plan = &self.plans[self.plan];
-        let done = plan.forward.process_with_scratch(
-            &mut self.frame[..self.size],
-            &mut spec[..bins],
-            &mut self.scratch,
+    /// Dauer der Ueberblendung bei einem Sprung.
+    fn splice_len(&self, ratio: f64) -> f64 {
+        // Eine Oktave hoeher verbraucht die Blende ihre ganze Laenge an Vorrat.
+        self.samples(SPLICE_SECS) / (1.0 + 0.5 * (ratio - 1.0).abs())
+    }
+
+    // --- Lesekopf ---
+
+    /// Sucht den Sprung von `low` bis `high` Samples, nach dem das Signal dem an `at` am meisten
+    /// gleicht. Vorwaerts springt der Kopf zum Neueren. Liefert Weite und Unaehnlichkeit.
+    fn best_jump(&mut self, at: f64, low: f64, high: f64, forward: bool) -> (f64, f32) {
+        let factor = self.dec.factor() as f64;
+        let newest = self.slow_count.saturating_sub(1) as f64;
+        let here = self.dec.index_of(at);
+        let reach = high / factor;
+        // Verglichen wird, was beide Stellen schon kennen.
+        let end = if forward {
+            (here + (newest - here - reach).max(0.0)).min(newest)
+        } else {
+            newest.min(here + 0.5 * MATCH_SECS * f64::from(self.sr) / factor)
+        };
+        let len = ((MATCH_SECS * f64::from(self.sr) / factor) as usize).clamp(16, SLOW_LEN / 4);
+        let end = end.floor().max(0.0) as u64 + 1;
+        let first = end.wrapping_sub(len as u64);
+        let (from, to) = (
+            (low / factor).ceil() as usize,
+            (reach.floor() as usize).max(1),
         );
-        if done.is_err() {
-            spec.fill(Complex32::default());
+        let to = to.min(self.scores.len()).max(from + 1);
+        let place = |jump: usize| {
+            if forward {
+                first.wrapping_add(jump as u64)
+            } else {
+                first.wrapping_sub(jump as u64)
+            }
+        };
+        let own = self.slow.window(first, len);
+        let energy: f32 = own.iter().map(|v| v * v).sum::<f32>() + 1e-12;
+        let mut best = (from, f32::MAX);
+        let mut best_cost = f32::MAX;
+        for jump in from..to {
+            let score = difference(own, self.slow.window(place(jump), len), energy);
+            self.scores[jump] = score;
+            // Kurze Spruenge halten den Kopf nahe am Eingang.
+            let cost = score + 0.06 * (jump as f64 * factor / self.samples(JUMP_SECS)) as f32;
+            if cost < best_cost {
+                (best, best_cost) = ((jump, score), cost);
+            }
+        }
+        let (jump, score) = best;
+        let part = if jump > from && jump + 1 < to {
+            vertex(
+                self.scores[jump - 1],
+                self.scores[jump],
+                self.scores[jump + 1],
+            )
+        } else {
+            0.0
+        };
+        let rough = (jump as f64 + f64::from(part)) * factor;
+        (self.refine_jump(at, rough, forward).clamp(low, high), score)
+    }
+
+    /// Genaue Weite mit der vollen Abtastrate.
+    fn refine_jump(&self, at: f64, rough: f64, forward: bool) -> f64 {
+        const WIDTH: usize = 3;
+        let len = self.samples(0.5 * MATCH_SECS) as usize;
+        let base = rough.round();
+        let newest = self.now as f64;
+        let ahead = if forward {
+            base + WIDTH as f64 + 1.0
+        } else {
+            0.0
+        };
+        let end = (newest - ahead).min(at + 0.5 * len as f64);
+        let first = split(end - len as f64).0;
+        let line = &self.input[0];
+        let own = line.window(first, len);
+        let energy: f32 = own.iter().map(|v| v * v).sum::<f32>() + 1e-12;
+        let scores: [f32; 2 * WIDTH + 1] = std::array::from_fn(|i| {
+            let jump = base as i64 + i as i64 - WIDTH as i64;
+            let place = first.wrapping_add_signed(if forward { jump } else { -jump });
+            difference(own, line.window(place, len), energy)
+        });
+        let best = (1..2 * WIDTH)
+            .min_by(|&a, &b| scores[a].total_cmp(&scores[b]))
+            .unwrap_or(WIDTH);
+        base + best as f64 - WIDTH as f64
+            + f64::from(vertex(scores[best - 1], scores[best], scores[best + 1]))
+    }
+
+    fn jump_to(&mut self, at: f64, len: f64, alike: f32) {
+        self.splice = Some(Splice {
+            old: self.head,
+            done: 0.0,
+            len: len.max(1.0),
+            alike,
+        });
+        self.head.at = at;
+    }
+
+    /// Prueft, ob der Kopf springen muss.
+    fn steer(&mut self, ratio: f64) {
+        if self.splice.is_some() {
+            return;
+        }
+        let now = self.now as f64;
+        let lag = now - self.head.at;
+        let len = self.splice_len(ratio);
+        let margin = self.margin();
+        let longest = self.samples(JUMP_SECS);
+        if ratio > 1.0 {
+            if lag > margin + (ratio - 1.0) * len + 1.0 {
+                return;
+            }
+            // Waehrend der Blende verbraucht auch der neue Kopf Vorrat.
+            let low = (ratio - 1.0) * len + self.samples(0.001);
+            // Nicht vor den letzten Anschlag, sonst klingt er zweimal.
+            let since = self.head.at - self.onset;
+            let high = if since > low {
+                since.min(longest)
+            } else {
+                longest
+            };
+            let (jump, score) = self.best_jump(self.head.at, low, high.max(low + 8.0), false);
+            self.jump_to(self.head.at - jump, len, 1.0 - score);
+        } else if ratio < 1.0 {
+            let base = self.latency as f64;
+            let level = [0.006, 0.012, 0.020, JUMP_SECS][self.patience.min(3)];
+            if lag < base + self.samples(level) {
+                return;
+            }
+            let low = (1.0 - ratio) * len + self.samples(0.001);
+            let high = lag - base.min(lag - low - 8.0);
+            let (jump, score) = self.best_jump(self.head.at, low, high, true);
+            if score > [0.01, 0.03, 0.08, 9.0][self.patience.min(3)] {
+                self.patience += 1;
+                return;
+            }
+            self.patience = 0;
+            self.jump_to(self.head.at + jump, len, 1.0 - score);
         }
     }
 
-    fn find_peaks(&mut self) {
-        let bins = self.bins();
-        let mut total = 0.0;
-        for (b, p) in self.power.iter_mut().enumerate().take(bins) {
-            *p = self.spec[0][b].norm_sqr() + self.spec[1][b].norm_sqr();
-            total += *p;
+    /// Naechster Wert des Lesekopfs.
+    fn head_tick(&mut self, ratio: f64) -> [f32; 2] {
+        let rate = ratio as f32;
+        let get = |fx: &Self, at: f64| {
+            let (whole, frac) = split(at);
+            let kernel = fx.reader.kernel(frac, rate);
+            [0, 1].map(|side| read(&fx.input[side], whole, &kernel))
+        };
+        let new = get(self, self.head.at);
+        self.head.at += ratio;
+        let Some(mut splice) = self.splice else {
+            return new;
+        };
+        let old = get(self, splice.old.at.min(self.now as f64 - self.margin()));
+        splice.old.at += ratio;
+        splice.done += 1.0;
+        let t = (splice.done / splice.len).min(1.0) as f32;
+        let b = t * t * (3.0 - 2.0 * t);
+        let a = 1.0 - b;
+        let level = (a * a + b * b + 2.0 * a * b * splice.alike.clamp(0.0, 1.0)).sqrt();
+        self.splice = (t < 1.0).then_some(splice);
+        [0, 1].map(|i| (old[i] * a + new[i] * b) / level)
+    }
+
+    /// Misst die Leistung in kurzen Stuecken und holt den Kopf bei einem Anschlag zurueck.
+    fn listen(&mut self, x: [f32; 2]) {
+        self.burst += x[0] * x[0] + x[1] * x[1];
+        self.burst_fill += 1;
+        if self.burst_fill < self.burst_len {
+            return;
         }
-        if total > ONSET * self.last_total {
-            self.turn[..bins].fill(0.0);
-            self.pulse = 0.0;
+        let power = std::mem::take(&mut self.burst) / self.burst_len as f32;
+        self.burst_fill = 0;
+        let before = self.bursts.iter().fold(0.0f32, |a, &b| a.max(b));
+        self.bursts.rotate_left(1);
+        self.bursts[23] = power;
+        let since = self.now as f64 - self.onset;
+        if power > ONSET * before + 1e-7 && since > self.samples(0.03) {
+            let start = (self.now + 1 - self.burst_len) as f64;
+            self.onset = start;
+            self.hold = self.samples(HOLD_SECS) as u64;
+            self.patience = 0;
+            let at = self.now as f64 - self.latency as f64;
+            if (self.head.at - at).abs() > 1.0 {
+                self.jump_to(at, self.samples(SNAP_SECS), 0.0);
+            }
         }
-        self.last_total = total;
-        let p = &self.power[..bins];
-        let floor = total * 1e-11;
-        let close = (CLOSE_HZ * self.size as f32 / self.sr) as usize;
-        self.peak_count = 0;
-        let mut from = 0;
-        for b in 0..bins - 2 {
-            let v = p[b];
-            let below = |n: usize| b.checked_sub(n).map_or(-1.0, |i| p[i]);
-            let top = v > below(1) && v >= p[b + 1] && (b < close || v > below(2) && v >= p[b + 2]);
-            if !top || v <= floor {
+    }
+
+    // --- Koerner ---
+
+    /// Kleinster Abstand zwischen einer Marke am Eingang und am Ausgang, bei dem das Korn nie
+    /// ueber das neueste Sample hinaus liest.
+    fn grain_lag(&self, period: f64) -> f64 {
+        let edge = if self.colour > 1.0 {
+            period * (1.0 - 1.0 / self.colour)
+        } else {
+            period * (1.0 / self.colour - 1.0)
+        };
+        edge + self.margin()
+    }
+
+    /// Startet alle Koerner, deren Anfang erreicht ist.
+    fn launch(&mut self) {
+        let period = self.held;
+        let half = period / self.colour;
+        while self.next_mark - half <= self.now as f64 {
+            let least = self.grain_lag(period);
+            let lag = (self.latency as f64).max(least + 0.5 * period);
+            let mut from = self.tracker.mark_near(self.next_mark - lag);
+            while from > self.next_mark - least {
+                from -= period;
+            }
+            if let Some(slot) = self.grains.iter_mut().find(|g| !g.on) {
+                *slot = Grain {
+                    from,
+                    to: self.next_mark,
+                    rate: self.colour,
+                    period,
+                    // Dichtere Pulse derselben Huellkurve haben mehr Leistung. Nach oben liegen sie
+                    // aber uebereinander, dort reicht der halbe Ausgleich.
+                    gain: (self.colour.sqrt()
+                        / self.ratio.powf(if self.ratio > 1.0 { 0.25 } else { 0.5 }))
+                        as f32,
+                    on: true,
+                };
+            }
+            self.next_mark += (period / self.ratio).max(8.0);
+        }
+    }
+
+    fn grains_tick(&mut self) -> [f32; 2] {
+        let now = self.now as f64;
+        let mut sum = [0.0; 2];
+        for grain in self.grains.iter_mut().filter(|g| g.on) {
+            let away = (now - grain.to) * grain.rate;
+            if away >= grain.period {
+                grain.on = false;
                 continue;
             }
-            let side = usize::from(self.spec[1][b].norm_sqr() > self.spec[0][b].norm_sqr());
-            let moved = (self.spec[side][b] * self.last[side][b].conj()).arg();
-            // Je Sprung laeuft Bin b um b Viertel Umdrehungen weiter.
-            let off = wrap(moved - 0.5 * PI * (b % 4) as f32) * 4.0 / TAU;
-            let off = if off.abs() < 0.8 {
-                off
-            } else {
-                let depth = |i: usize| -(p[i] + 1e-30).ln();
-                // Unter Bin 0 geht das Spektrum gespiegelt weiter.
-                vertex(depth(b.abs_diff(1)), depth(b), depth(b + 1))
-            };
-            let at = b as f32 + off;
-            if let Some(before) = self.peaks[..self.peak_count].last_mut() {
-                // Grenze zur vorigen Spitze: der tiefste Punkt dazwischen, bei Nachbarn die Mitte.
-                from = if b - before.bin <= 3 {
-                    let middle = 0.5 * (before.at + at);
-                    (middle.ceil() as usize).clamp(before.bin + 1, b)
-                } else {
-                    (before.bin + 1..=b)
-                        .min_by(|&i, &j| p[i].total_cmp(&p[j]))
-                        .unwrap_or(b)
-                };
-                before.to = from;
+            if away <= -grain.period {
+                continue;
             }
-            self.peaks[self.peak_count] = Peak {
-                bin: b,
-                from,
-                to: bins,
-                at,
-            };
-            self.peak_count += 1;
+            let t = (away / grain.period) as f32;
+            let w = grain.gain * (0.5 + 0.5 * (std::f32::consts::PI * t).cos());
+            let (whole, frac) = split(grain.from + away);
+            let kernel = self.reader.kernel(frac, grain.rate as f32);
+            for (sum, line) in sum.iter_mut().zip(&self.input) {
+                *sum += w * read(line, whole, &kernel);
+            }
         }
-        if self.peak_count == 0 && total > 0.0 {
-            // Ein einzelner Klick hat ein flaches Spektrum ohne Spitze. Er bleibt, wie er ist.
-            self.peaks[0] = Peak {
-                to: bins,
-                ..Peak::default()
-            };
-            self.peak_count = 1;
-        }
-        self.refine_tone();
+        sum
     }
 
-    /// Grundton aus der Lage der ersten Teiltoene, nach Staerke gewichtet.
+    /// Ob zum Grundton jeder der ersten Teiltoene da ist.
     ///
-    /// Eine Stimme hat jeden der ersten Teiltoene. Akkorde liegen oft auch auf dem Raster eines
-    /// tiefen gemeinsamen Grundtons, lassen dort aber Plaetze frei, und ein Sinus hat nur einen.
-    /// Beide gelten nicht als Stimme.
-    fn refine_tone(&mut self) {
-        let found = self.tone.take().and_then(|tone| {
-            let (mut sum, mut weight) = (0.0, 0.0);
-            let (mut on, mut all) = (0.0, 0.0);
-            let mut series = [0.0f32; DENSE + 2];
-            for peak in &self.peaks[..self.peak_count] {
-                let k = (peak.at / tone).round();
-                if k > 10.0 {
-                    break;
-                }
-                let power = self.power[peak.bin];
-                all += power;
-                if k >= 1.0 && (peak.at / tone - k).abs() < 0.15 {
-                    on += power;
-                    let w = power.sqrt() * k;
-                    sum += w * peak.at;
-                    weight += w * k;
-                    if let Some(slot) = series.get_mut(k as usize) {
-                        *slot = slot.max(power);
-                    }
-                }
+    /// Eine Stimme hat jeden. Akkorde liegen oft auch auf dem Raster eines tiefen gemeinsamen
+    /// Grundtons, lassen dort aber Plaetze frei, und ein Sinus hat nur einen.
+    fn sounds_like_voice(&self, period: f64) -> bool {
+        let period = period / self.dec.factor() as f64;
+        // Drei Perioden mit Hann Fenster: jeder Teilton faellt in die Nullstellen der anderen.
+        let len = (3.0 * period).round() as usize;
+        if len < 6 || len > SLOW_LEN / 2 {
+            return false;
+        }
+        let x = self
+            .slow
+            .window(self.slow_count.wrapping_sub(len as u64), len);
+        let turn = |k: f64| (TAU * k).sin_cos();
+        let (step, mut now) = (turn(1.0 / len as f64), (0.0, 1.0));
+        // Eins mehr, damit auch der letzte einen Nachbarn hat.
+        let mut sums = [(0.0f64, 0.0f64); DENSE + 2];
+        let (base, mut phase) = (turn(1.0 / period), (0.0f64, 1.0f64));
+        for x in x {
+            let v = f64::from(*x) * (0.5 - 0.5 * now.1);
+            now = (
+                now.0 * step.1 + now.1 * step.0,
+                now.1 * step.1 - now.0 * step.0,
+            );
+            let mut p = (0.0f64, 1.0f64);
+            for s in &mut sums {
+                s.0 += v * p.1;
+                s.1 += v * p.0;
+                p = (p.0 * phase.1 + p.1 * phase.0, p.1 * phase.1 - p.0 * phase.0);
             }
-            let dense = (1..=DENSE).all(|k| series[k] > GAP * series[k - 1].max(series[k + 1]));
-            (weight > 0.0 && on > 0.9 * all && dense).then(|| sum / weight)
-        });
-        self.tone = found;
-        self.held = found.unwrap_or(self.held);
-        let (goal, secs) = if found.is_some() {
-            (1.0, 0.03)
+            phase = (
+                phase.0 * base.1 + phase.1 * base.0,
+                phase.1 * base.1 - phase.0 * base.0,
+            );
+        }
+        let power = sums.map(|(re, im)| re * re + im * im);
+        // Darueber sperrt das Filter vor dem Herabsetzen.
+        let top = ((0.35 * period) as usize).min(DENSE + 1);
+        top >= 4
+            && (1..=DENSE.min(top)).all(|k| {
+                let next = if k < top { power[k + 1] } else { 0.0 };
+                power[k] > GAP * power[k - 1].max(next)
+            })
+    }
+
+    /// Entscheidet alle paar ms, ob eine Stimme klingt.
+    fn judge(&mut self) {
+        self.period = self.tracker.period().map(f64::from);
+        if let Some(period) = self.period {
+            self.held = period;
+        }
+        self.checks += 1;
+        if !self.checks.is_multiple_of(2) {
+            return;
+        }
+        let yes = self.period.is_some_and(|p| self.sounds_like_voice(p));
+        self.votes = if yes {
+            (self.votes.0 + 1, 0)
         } else {
-            (0.0, 0.05)
+            (0, self.votes.1 + 1)
         };
-        self.trust += (goal - self.trust) * coef(secs, self.sr / self.hop as f32);
-    }
-
-    /// Huellkurve: der groesste Wert je Abschnitt, ein Teilton breit.
-    fn measure_shape(&mut self) {
-        let bins = self.bins();
-        self.knot = self.held.max(2.0);
-        let floor = self.last_total * 1e-10 + 1e-30;
-        self.shape_len = ((bins as f32 / self.knot) as usize).clamp(2, MAX_BINS);
-        for k in 0..self.shape_len {
-            let middle = k as f32 * self.knot;
-            let from = (middle - 0.5 * self.knot).max(0.0) as usize;
-            let to = (middle + 0.5 * self.knot).ceil() as usize;
-            let part = self.power.get(from.min(bins)..to.min(bins)).unwrap_or(&[]);
-            self.shape[k] = part.iter().fold(floor, |a, &b| a.max(b)).ln();
-        }
-        // Unter dem Grundton ist nichts, die Huellkurve laeuft dort flach weiter.
-        self.shape[0] = self.shape[0].max(self.shape[1]);
-    }
-
-    fn shape_at(&self, bin: f32) -> f32 {
-        let at = (bin / self.knot).clamp(0.0, (self.shape_len - 1) as f32);
-        let i = (at as usize).min(self.shape_len - 2);
-        self.shape[i] + (self.shape[i + 1] - self.shape[i]) * (at - i as f32)
-    }
-
-    /// Verstaerkung einer Spitze, damit die Huellkurve stehen bleibt. Ohne Stimme 1.
-    fn shape_gain(&self, from: f32, to: f32) -> f32 {
-        let shape = self.shape_at(to) - self.shape_at(from);
-        (0.5 * self.trust * shape.clamp(-MAX_SHAPE, MAX_SHAPE)).exp()
-    }
-
-    /// Ausgleich, damit die Huellkurve den Klang formt, aber nicht lauter oder leiser macht.
-    fn level_match(&self, ratio: f32, formant: f32) -> f32 {
-        let (mut before, mut after) = (0.0, 0.0);
-        for peak in &self.peaks[..self.peak_count] {
-            let target = peak.at * ratio;
-            if target < self.bins() as f32 {
-                let power = self.power[peak.bin];
-                before += power;
-                after += power * self.shape_gain(peak.at, target / formant).powi(2);
-            }
-        }
-        if after > 0.0 {
-            (before / after).sqrt().clamp(0.25, 4.0)
+        let voiced = if self.voiced {
+            self.votes.1 < 3
         } else {
-            1.0
+            self.votes.0 >= 3
+        };
+        self.switch(voiced && !self.is_neutral());
+    }
+
+    /// Wechselt das Verfahren so, dass die Pulse beider beim Ueberblenden aufeinander liegen.
+    fn switch(&mut self, voiced: bool) {
+        if voiced == self.voiced {
+            return;
+        }
+        self.voiced = voiced;
+        let now = self.now as f64;
+        if voiced && self.trust == 0.0 {
+            // Der Kopf erreicht seine naechste Marke nach dieser Zeit, dort beginnt das erste Korn.
+            let mark = self.tracker.mark_near(self.head.at);
+            let after = (mark - self.head.at).rem_euclid(self.held) / self.ratio;
+            self.next_mark = now + after;
+            while self.next_mark < now + self.held / self.colour {
+                self.next_mark += (self.held / self.ratio).max(8.0);
+            }
+            self.grains = [Grain::default(); GRAINS];
+        } else if !voiced && self.trust == 1.0 {
+            // Der Kopf liest zur Zeit der letzten Marke am Ausgang eine Marke des Eingangs.
+            let step = (self.held / self.ratio).max(8.0);
+            let away = (self.next_mark - now) - step * ((self.next_mark - now) / step).floor();
+            let wanted = now - self.latency as f64;
+            let mark = self.tracker.mark_near(wanted + away * self.ratio);
+            let mut at = mark - away * self.ratio;
+            let least = self.margin() + (self.ratio - 1.0).max(0.0) * self.splice_len(self.ratio);
+            while at > now - least {
+                at -= self.held;
+            }
+            self.head.at = at;
+            self.splice = None;
+            self.patience = 0;
         }
     }
 
-    /// Setzt jede Spitze samt Umgebung an ihre neue Stelle.
-    fn shift(&mut self) {
-        let bins = self.bins();
-        let k = coef(0.05, self.sr / self.hop as f32);
-        let (pitch, formant) = (self.pitch.next(k), self.formant.next(k));
+    // --- Ablauf ---
+
+    /// Regler, alle `control` Samples.
+    fn advance_knobs(&mut self) {
+        let (pitch, formant) = (self.pitch.next(self.glide), self.formant.next(self.glide));
         if self.is_neutral() && pitch.abs().max(formant.abs()) < 1e-3 {
             self.pitch.snap();
             self.formant.snap();
-            self.still = self.still.saturating_add(1);
-        } else {
-            self.still = 0;
         }
-        let ratio = (self.pitch.get() / 12.0).exp2();
-        let formant = (self.formant.get() / 12.0).exp2();
-        let plain = (ratio - 1.0).abs() < 1e-6;
-        for side in &mut self.shifted {
-            side[..bins].fill(Complex32::default());
-        }
-        // Ohne Verschiebung gehen die Phasen immer auf 0 zurueck.
-        let pull = 0.5 * if plain { 1.0 } else { self.trust };
-        // Drehung je Sprung und Bin.
-        let per_bin = TAU / 4.0;
-        self.pulse = match self.tone {
-            Some(tone) if !plain => wrap(self.pulse + (ratio - 1.0) * tone * per_bin),
-            _ => 0.0,
-        };
-        let level = self.level_match(ratio, formant);
-        for i in 0..self.peak_count {
-            let peak = self.peaks[i];
-            let delta = peak.at * (ratio - 1.0);
-            let free = wrap(self.turn[peak.bin] + delta * per_bin);
-            let goal = match self.tone {
-                _ if plain => Some(0.0),
-                Some(tone) => Some(self.pulse * (peak.at / tone).round().max(1.0)),
-                None => None,
-            };
-            let turn = goal.map_or(free, |g| wrap(free + pull * wrap(g - free)));
-            self.turn[peak.from..peak.to].fill(turn);
-            let moved = delta.round() as isize;
-            let target = peak.at * ratio;
-            let gain = level * self.shape_gain(peak.at, target / formant);
-            // Der Bezug der Phase ist die Fenstermitte, ein ungerader Versatz dreht das Vorzeichen.
-            let sign = if moved % 2 == 0 { gain } else { -gain };
-            let turned = Complex32::from_polar(sign.abs(), turn) * sign.signum();
-            let first = peak.from.max(moved.min(0).unsigned_abs());
-            let end = peak.to.min(bins.saturating_add_signed(-moved.max(0)));
-            for (out, spec) in self.shifted.iter_mut().zip(&self.spec) {
-                if first < end {
-                    let to = first.saturating_add_signed(moved);
-                    let source = &spec[first..end];
-                    for (y, x) in out[to..].iter_mut().zip(source) {
-                        *y += x * turned;
-                    }
-                }
-            }
+        self.ratio = (f64::from(self.pitch.get()) / 12.0).exp2();
+        self.colour = (f64::from(self.formant.get()) / 12.0).exp2();
+        if self.is_neutral() {
+            self.switch(false);
         }
     }
 
-    fn synthesise(&mut self, side: usize) {
-        let bins = self.bins();
-        let spec = &mut self.shifted[side][..bins];
-        spec[0].im = 0.0;
-        spec[bins - 1].im = 0.0;
-        let done = self.plans[self.plan].inverse.process_with_scratch(
-            spec,
-            &mut self.frame[..self.size],
-            &mut self.scratch,
-        );
-        if done.is_err() {
-            return;
+    /// Tempo des Kopfs. Ohne Verschiebung wandert er auf das Original zu.
+    fn tempo(&mut self) -> f64 {
+        if self.hold > 0 {
+            self.hold -= 1;
+            if self.ratio > 1.0 {
+                return 1.0;
+            }
         }
-        // Sinus mal Sinus ergibt bei 75 % Ueberlappung 2.
-        let scale = 1.0 / (2.0 * self.size as f32);
-        let end = self.now - self.now % self.hop as u64;
-        let first = end + (self.latency_samples() - self.size) as u64;
-        let mask = self.output[side].len() - 1;
-        for (i, (f, w)) in self.frame[..self.size].iter().zip(&self.window).enumerate() {
-            self.output[side][(first as usize + i) & mask] += f * w * scale;
+        if self.ratio != 1.0 {
+            return self.ratio;
+        }
+        let off = self.now as f64 - self.latency as f64 - self.head.at;
+        if off.abs() < 1e-6 {
+            self.head.at += off;
+            return 1.0;
+        }
+        1.0 + (off / self.samples(0.01)).clamp(-DRIFT, DRIFT)
+    }
+
+    /// Der Kopf liegt auf dem Original, nichts anderes klingt.
+    fn is_home(&self) -> bool {
+        self.ratio == 1.0
+            && self.colour == 1.0
+            && self.trust == 0.0
+            && self.splice.is_none()
+            && (self.now as f64 - self.latency as f64 - self.head.at).abs() < 0.05
+    }
+
+    fn wet(&mut self) -> [f32; 2] {
+        let goal = if self.voiced { self.fade } else { -self.fade };
+        self.trust = (self.trust + goal).clamp(0.0, 1.0);
+        let t = self.trust * self.trust * (3.0 - 2.0 * self.trust);
+        let mut out = [0.0; 2];
+        if t < 1.0 {
+            let tempo = self.tempo();
+            self.steer(tempo);
+            let y = self.head_tick(tempo);
+            out = y.map(|v| v * (1.0 - t));
+        }
+        if t > 0.0 {
+            if self.voiced || self.trust > 0.0 {
+                self.launch();
+            }
+            let y = self.grains_tick();
+            out = [0, 1].map(|i| out[i] + y[i] * t);
+        }
+        out
+    }
+}
+
+/// Summe der quadrierten Unterschiede, bezogen auf die Energie beider Stuecke: 0 ist gleich, 1 ist
+/// fremd.
+fn difference(a: &[f32], b: &[f32], energy: f32) -> f32 {
+    let mut diff = [0.0f32; 8];
+    let mut other = [0.0f32; 8];
+    for (a, b) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for i in 0..8 {
+            let d = a[i] - b[i];
+            diff[i] += d * d;
+            other[i] += b[i] * b[i];
         }
     }
+    diff.iter().sum::<f32>() / (energy + other.iter().sum::<f32>())
 }
 
 impl Effect for PitchShifter {
     fn reset(&mut self) {
         self.now = 0;
         self.tracker.reset();
+        self.dec.reset();
+        self.slow.clear();
+        self.slow_count = 0;
         for line in &mut self.input {
             line.clear();
         }
-        for out in &mut self.output {
-            out.fill(0.0);
-        }
-        for spec in self
-            .spec
-            .iter_mut()
-            .chain(&mut self.last)
-            .chain(&mut self.shifted)
-        {
-            spec.fill(Complex32::default());
-        }
-        self.power.fill(0.0);
-        self.turn.fill(0.0);
-        (self.pulse, self.last_total, self.peak_count) = (0.0, 0.0, 0);
-        (self.tone, self.trust) = (None, 0.0);
-        (self.active, self.still) = (0.0, 0);
+        self.head.at = -(self.latency as f64);
+        self.splice = None;
+        (self.patience, self.hold, self.onset) = (0, 0, f64::MIN);
+        (self.burst, self.burst_fill, self.bursts) = (0.0, 0, [0.0; 24]);
+        self.grains = [Grain::default(); GRAINS];
+        self.next_mark = 0.0;
+        (self.period, self.held) = (None, 1.0);
+        (self.checks, self.votes) = (0, (0, 0));
+        (self.voiced, self.trust, self.active) = (false, 0.0, 0.0);
         self.mix.snap();
         self.pitch.snap();
         self.formant.snap();
@@ -529,17 +779,14 @@ impl Effect for PitchShifter {
             return;
         }
         self.sr = sr.clamp(MIN_SR, MAX_SR);
+        self.latency = self.samples(LATENCY_SECS) as usize;
         self.mix_coef = coef(0.01, self.sr);
-        let octaves = (self.sr / 48_000.0).log2().round() as i32;
-        let steps = (octaves + 3).max(0) as usize;
-        self.plan = steps.min(self.plans.len() - 1);
-        self.size = self.plans[self.plan].size;
-        self.hop = self.size / 4;
-        for (i, w) in self.window.iter_mut().take(self.size).enumerate() {
-            // Schmaler im Spektrum als Hann, das trennt enge Toene bei gleicher Latenz.
-            *w = (PI * i as f32 / self.size as f32).sin();
-        }
+        self.control = ((self.sr / 1_500.0) as u64).max(1);
+        self.glide = coef(0.05, self.sr / self.control as f32);
+        self.burst_len = (self.samples(0.001_25) as u64).max(1);
+        self.fade = 1.0 / (FADE_SECS * self.sr);
         self.tracker.set_sample_rate(self.sr);
+        self.dec.set_sample_rate(self.sr);
         self.reset();
     }
 
@@ -548,35 +795,41 @@ impl Effect for PitchShifter {
             self.active = if self.is_neutral() { 0.0 } else { 1.0 };
             self.primed = true;
         }
-        let fade = 1.0 / (FADE_SECS * self.sr);
-        let part = (self.hop / STAGES) as u64;
-        let latency = self.latency_samples() as u64;
-        let mask = self.output[0].len() - 1;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let x = [*l, *r].map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
             for (line, v) in self.input.iter_mut().zip(x) {
                 line.put(self.now, v);
             }
-            self.tracker.push(0.55 * x[0] + 0.45 * x[1]);
+            if self.now.is_multiple_of(self.control) {
+                self.advance_knobs();
+            }
+            let mono = 0.55 * x[0] + 0.45 * x[1];
+            if let Some(v) = self.dec.push(mono) {
+                self.slow.put(self.slow_count, v);
+                self.slow_count += 1;
+            }
+            if self.tracker.push(mono) {
+                self.judge();
+            }
+            self.listen(x);
             let mix = self.mix.next(self.mix_coef);
-            // Erst wenn alle Rahmen im Ausgang unverschoben sind, liegt das Original deckungsgleich.
             if !self.is_neutral() {
-                self.active = (self.active + fade).min(1.0);
-            } else if self.still > SETTLED {
-                self.active = (self.active - fade).max(0.0);
+                self.active = (self.active + self.fade).min(1.0);
+            } else if self.is_home() {
+                self.active = (self.active - self.fade).max(0.0);
             }
-            let mix = mix * self.active * self.active * (3.0 - 2.0 * self.active);
-            let copy = self.now.wrapping_sub(latency);
-            for ((v, out), line) in [l, r].into_iter().zip(&mut self.output).zip(&self.input) {
-                let slot = &mut out[self.now as usize & mask];
-                let dry = line.get(copy);
-                *v = sanitize(dry + (*slot - dry) * mix);
-                *slot = 0.0;
-            }
+            let copy = self.now.wrapping_sub(self.latency as u64);
+            let dry = [0, 1].map(|side| self.input[side].get(copy));
+            let out = if self.active > 0.0 {
+                let mix = mix * self.active * self.active * (3.0 - 2.0 * self.active);
+                let wet = self.wet();
+                [0, 1].map(|i| dry[i] + (wet[i] - dry[i]) * mix)
+            } else {
+                self.head.at = copy as i64 as f64 + 1.0;
+                dry
+            };
+            [*l, *r] = out.map(sanitize);
             self.now += 1;
-            if self.now.is_multiple_of(part) {
-                self.step((self.now / part) as usize % STAGES);
-            }
         }
     }
 }
@@ -603,12 +856,12 @@ impl RackEffect for PitchShifter {
     }
 
     fn latency_samples(&self) -> usize {
-        self.size + self.hop / STAGES * WAIT
+        self.latency
     }
 
     fn silent_gap_ms(&self) -> f32 {
-        // Latenz und ein ganzes Fenster danach.
-        1_000.0 * (self.latency_samples() + self.size) as f32 / self.sr
+        // Weiter zurueck liest kein Kopf und kein Korn.
+        60.0
     }
 }
 
@@ -629,15 +882,12 @@ mod tests {
     fn without_a_shift_the_signal_comes_back_after_the_latency() {
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
             let mut fx = PitchShifter::new(sr);
-            let x: Vec<f32> = noise(12_000 + 5 * fx.size, 9)
-                .iter()
-                .map(|v| v * 0.3)
-                .collect();
+            let x: Vec<f32> = noise(24_000, 9).iter().map(|v| v * 0.3).collect();
             let (mut l, mut r) = (x.clone(), x.clone());
             fx.process(&mut l, &mut r);
             let d = fx.latency_samples();
             let error: Vec<f32> = l[d..].iter().zip(&x).map(|(a, b)| a - b).collect();
-            let error = rms(&error[fx.size..]) / rms(&x);
+            let error = rms(&error) / rms(&x);
             assert!(error < 0.01, "{sr}: {error}");
         }
     }
@@ -805,10 +1055,17 @@ mod tests {
             fx.set_param(2, formant);
             let (l, _) = run(&mut fx, &x);
             let gain = db(rms(&l[19_200..]) / rms(&x[19_200..]));
+            // Ein Ton darf um einige Cent daneben liegen (eigener Test), gemessen wird sein Pegel.
+            let near = |f: f64| {
+                (-20..=20)
+                    .map(|c| f * (f64::from(c) / 2_400.0).exp2())
+                    .map(|f| level_at(&l[19_200..], SR, f))
+                    .fold(0.0, f64::max)
+            };
             let each: Vec<f64> = notes
                 .iter()
                 .map(|&n| {
-                    let after = level_at(&l[19_200..], SR, note_hz(n + f64::from(shift)));
+                    let after = near(note_hz(n + f64::from(shift)));
                     db(after / level_at(&x[19_200..], SR, note_hz(n)))
                 })
                 .collect();
@@ -925,6 +1182,8 @@ mod tests {
     fn only_a_single_voice_gets_the_formant_treatment() {
         let trust = |x: &[f32]| {
             let mut fx = PitchShifter::new(SR);
+            // In Ruhe rechnet der Effekt nicht und erkennt auch nichts.
+            fx.set_param(0, 2.0);
             run(&mut fx, x);
             fx.trust
         };
