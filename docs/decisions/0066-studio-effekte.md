@@ -17,6 +17,8 @@ Zu den 13 eingebauten Effekten kommen 28 weitere, damit ein Song ohne gekaufte P
 * Ein Projekt mit einem dieser Effekte zeigt in einem älteren Arpeo den Platz mit Namen, er klingt dort aber nicht.
 * Die Latenz gleicht die Engine aus (ADR 0055). Tonhöhe und Formanten (`Pitch`) braucht 78 ms. Bei 192 kHz ist das mehr als `MAX_COMPENSATION_FRAMES`, die Spur liegt dort um den Rest zu spät.
 * Zum Mitsingen über den Monitor taugen `Pitch` (78 ms) und `Tune` (20 ms) nicht oder nur bedingt.
+* `Pitch` hält die Formanten nur bei einer erkannten Einzelstimme, alles andere wandert ohne diese Korrektur. Akkorde unterhalb von etwa H2 verlieren einzelne Töne, Anschläge werden weicher.
+* `Tune` korrigiert nur eine einzelne Stimme und lässt Abweichungen bis 3 Cent stehen, damit `Mix` kein Kammfilter wird.
 * `Amp` braucht rund 2,3 % eines Kerns je Instanz, die anderen höchstens etwa 2 %.
 * `X Klick` rechnet eine Reparatur auf einmal. Bei 192 kHz braucht der teuerste Block von 64 Samples rund 215 von 333 µs, mehrere Instanzen können dort zu knapp werden. Bei 48 kHz sind es 81 von 1333 µs.
 * `Maxi` hält jedes Sample unter der Obergrenze. Spitzen zwischen den Samples liegen bei weißem Rauschen bis 0,2 dB darüber.
