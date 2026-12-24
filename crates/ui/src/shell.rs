@@ -3585,6 +3585,8 @@ impl Shell {
     /// Springt zum Zustand `index` der Verlaufsliste, indem es über das gewöhnliche Undo und
     /// Redo schrittweise dorthin läuft. Die Engine bekommt so dieselben Befehle wie sonst.
     pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Eine laufende Bewegung ist ein Schritt und verschiebt das Ende des Verlaufs.
+        self.finish_midi_gestures(cx);
         match self.state.history().jump_steps(index) {
             Some(HistoryJump::Undo(n)) => (0..n).for_each(|_| self.undo(cx)),
             Some(HistoryJump::Redo(n)) => (0..n).for_each(|_| self.redo(cx)),
