@@ -4,7 +4,8 @@
 //! 128 Frames verzoegert aus) und der Limiter unter seiner Obergrenze (verzoegert um 0,5 ms). So
 //! laesst sich die Lage jedes Signals sample genau vergleichen.
 
-use rustdaw_dsp::rack::RackKind;
+mod switched;
+
 use rustdaw_engine::{
     AudioRegion, ClipAudio, Command, CommandSender, Engine, InsertKind, InsertTarget,
     MAX_COMPENSATION_FRAMES, Plan, PlanLane, PlanPoint, PlanSend, PlanTarget, PlanTrack,
@@ -13,11 +14,12 @@ use rustdaw_engine::{
 use rustdaw_model::PointCurve;
 use std::sync::Arc;
 
+use switched::delay;
+
 const SR: u32 = 48_000;
 const TOL: f32 = 1e-4;
-/// Die Art mit der groessten Latenz.
-const SLOWEST: InsertKind = InsertKind::Rack(RackKind::Tuner);
-const SLOWEST_FRAMES: usize = 960;
+/// Latenz eines Effekts, der laenger wartet als die Blende dauert.
+const WAIT: usize = 1024;
 const DENOISE: usize = 128;
 const LONG: usize = 200_000;
 /// Position des Impulses im Song, hinter der Einblendung.
@@ -381,7 +383,8 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     let (mut e, mut tx) = demo_engine(SR as f32);
     tx.send(Command::SetMaster(1.0)).unwrap();
     for slot in 0..9 {
-        insert(&mut tx, InsertTarget::Plan(1), slot, SLOWEST);
+        tx.install(InsertTarget::Plan(1), slot, delay(WAIT))
+            .unwrap();
     }
     tx.set_plan(p).unwrap();
     tx.send(Command::Play).unwrap();
@@ -389,7 +392,7 @@ fn a_longer_path_than_the_lines_saturates_and_is_reported() {
     assert!(!reader.saturated());
     e.prepare();
     assert!(reader.saturated());
-    let total = 9 * SLOWEST_FRAMES;
+    let total = 9 * WAIT;
     assert_eq!(e.latency_samples(), base_latency() + total);
     let out = render(&mut e, AT as usize + total + 3_000, 256);
     // Die schlichte Spur wartet so lange wie moeglich, die latente kommt spaeter.
@@ -570,7 +573,8 @@ fn a_latent_insert_on_a_shorter_path_does_not_move_its_track() {
     // im Effekt und im Ausgleich, und 10 ms lang klingen zwei Zeitpunkte zugleich.
     let long = |tx: &mut CommandSender, chain: usize, count: usize| {
         for slot in 0..count {
-            insert(tx, InsertTarget::Plan(chain), slot, SLOWEST);
+            tx.install(InsertTarget::Plan(chain), slot, delay(WAIT))
+                .unwrap();
         }
     };
     for block in BLOCKS {

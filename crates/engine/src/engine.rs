@@ -246,14 +246,22 @@ impl CommandSender {
         slot: usize,
         fx: Box<dyn ExternalFx>,
     ) -> Result<(), CommandQueueFull> {
+        self.install(target, slot, InsertFx::external(fx))
+    }
+
+    /// Wie [`CommandSender::install_external`], fuer jede schon gebaute Instanz.
+    pub fn install(
+        &mut self,
+        target: InsertTarget,
+        slot: usize,
+        fx: InsertFx,
+    ) -> Result<(), CommandQueueFull> {
         self.reclaim();
         if self.cmds.slots() == 0 || self.fx.slots() == 0 {
             return Err(CommandQueueFull);
         }
-        let kind = Some(InsertKind::External(fx.token()));
-        self.fx
-            .push(Box::new(InsertFx::external(fx)))
-            .map_err(|_| CommandQueueFull)?;
+        let kind = Some(fx.kind());
+        self.fx.push(Box::new(fx)).map_err(|_| CommandQueueFull)?;
         self.cmds
             .push(Command::SetInsertKind { target, slot, kind })
             .map_err(|_| CommandQueueFull)
@@ -701,6 +709,18 @@ impl Engine {
         self.latency_out.publish(self.latency, saturated);
     }
 
+    /// Schaltet wartende Latenzen um, wo gerade nichts davon zu hoeren ist, und rechnet dann den
+    /// Ausgleich neu.
+    fn commit_switches(&mut self) {
+        let mut done = self.playback.commit_switches() | self.master_inserts.commit_switch();
+        for chain in &mut self.inserts {
+            done |= chain.commit_switch();
+        }
+        if done {
+            self.update_latency();
+        }
+    }
+
     /// Aktueller Swing, 0.0 bis 1.0.
     pub fn swing(&self) -> f32 {
         self.swing
@@ -991,6 +1011,7 @@ impl Engine {
         let mut scratch_l = std::mem::take(&mut self.scratch_l);
         let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
+            self.commit_switches();
             let n = chunk.len();
             let (Some(bl), Some(br)) = (buf_l.get_mut(..n), buf_r.get_mut(..n)) else {
                 break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK

@@ -97,7 +97,7 @@ Das sind rund 3 µs bei 128 Spuren, 0,1 % des Budgets. Mit EQ und Kompressor auf
 ## Offen
 
 * Automation wirkt an ihrer Stelle im Weg und wird nicht mit verschoben: auf einer ausgeglichenen Spur greifen Pegel, Pan und Mute Lanes bis zu `M` Frames früher im Material.
-* Monitoring und Live Noten laufen über denselben Ausgleich, wer mit Denoise im Projekt einspielt, hört sich um die Latenz verspätet. Ein Modus mit niedriger Latenz fehlt.
+* Monitoring und Live Noten laufen über denselben Ausgleich, wer mit Denoise im Projekt einspielt, hört sich um die Latenz verspätet. Seit [0074](0074-latenz-im-betrieb.md) wartet eine überwachte Spur mit umgeschaltetem Effekt nicht mehr auf die anderen.
 * Die Spuren des Testmusters werden nicht ausgeglichen.
 * Die Meter messen vor dem Ausgleich.
 * Die 2x Überabtastung der Sättigung meldet keine Latenz.

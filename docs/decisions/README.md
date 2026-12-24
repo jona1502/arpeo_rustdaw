@@ -73,6 +73,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0070 | Tune Fenster und gemeinsames Schema der Effektfenster | [0070-tune-fenster.md](0070-tune-fenster.md) |
 | 0071 | MIDI Learn | [0071-midi-learn.md](0071-midi-learn.md) |
 | 0073 | Effektketten | [0073-effektketten.md](0073-effektketten.md) |
+| 0074 | Latenz im Betrieb umschalten | [0074-latenz-im-betrieb.md](0074-latenz-im-betrieb.md) |
 
 ## Vorlage
 

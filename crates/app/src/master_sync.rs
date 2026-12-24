@@ -16,7 +16,7 @@
 
 use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
-use crate::insert_sync::{SlotState, install, resolve};
+use crate::insert_sync::{Hold, SlotState, forget, install, resolve, waits};
 use crate::plugin_rack::PluginRack;
 
 /// Soll aller Master Plätze (A bis J), je Platz Art und Bypass wie bei den Spuren.
@@ -59,6 +59,8 @@ pub struct MasterMirror {
     params: [Option<Knobs>; INSERT_SLOTS],
     /// Ist Stand der Engine je Platz.
     engine: [Sent; INSERT_SLOTS],
+    /// Werte, die gerade nicht an die Engine dürfen.
+    hold: Option<Hold>,
 }
 
 /// Reglerwerte eines Platzes mit der Art, zu der sie gehören, `None` für einen nie gesetzten
@@ -69,6 +71,8 @@ type Knobs = (InsertKind, Vec<Option<f32>>);
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Sent {
     kind: Option<InsertKind>,
+    /// Wie beim Abgleich der Spuren: die Art geht noch einmal an die laufende Instanz.
+    again: bool,
     /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
     params: Vec<Option<f32>>,
     /// Der Bypass bleibt in der Engine über einen Wechsel der Art und das Leeren hinweg stehen.
@@ -102,8 +106,11 @@ impl MasterChange {
     fn apply_to(self, sent: &mut Sent) {
         match self {
             MasterChange::Kind { kind, .. } => {
+                if sent.kind != kind {
+                    sent.params.clear();
+                }
                 sent.kind = kind;
-                sent.params.clear();
+                sent.again = false;
             }
             MasterChange::Param { param, value, .. } => {
                 let i = usize::from(param);
@@ -129,6 +136,23 @@ impl MasterMirror {
     /// Leerer Abgleich: alle Plätze leer, in Modell und Engine.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Wie `InsertMirror::is_waiting`.
+    pub fn is_waiting(&self, slot: usize, param: u8) -> bool {
+        let i = usize::from(param);
+        let knobs = self.params.get(slot).and_then(Option::as_ref);
+        let (Some(sent), Some((kind, values))) = (self.engine.get(slot), knobs) else {
+            return false;
+        };
+        let value = |v: &[Option<f32>]| v.get(i).copied().flatten();
+        sent.kind == Some(*kind)
+            && waits(self.hold, *kind, param, value(values), value(&sent.params))
+    }
+
+    /// Wie `InsertMirror::set_hold`.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.hold = hold;
     }
 
     /// Übernimmt Art und Bypass aller Master Plätze aus dem Modell.
@@ -187,8 +211,9 @@ impl MasterMirror {
             if let Some(v) = sent.params.get_mut(usize::from(param)) {
                 *v = None;
             }
-        } else if rebuild && sent.kind.is_some() {
-            sent.kind = None;
+        } else if rebuild && let Some(kind) = sent.kind {
+            sent.again = true;
+            forget(&mut sent.params, kind, self.hold);
         }
     }
 
@@ -199,7 +224,7 @@ impl MasterMirror {
         let mut out = Vec::new();
         for (slot, (want, sent)) in self.model.iter().zip(&self.engine).enumerate() {
             let kind = want.and_then(|(k, _)| resolve(rack, k));
-            if sent.kind != kind {
+            if sent.kind != kind || sent.again {
                 out.push(MasterChange::Kind { slot, kind });
             }
             if let Some((_, bypass)) = *want
@@ -217,13 +242,16 @@ impl MasterMirror {
             }
             // Gegen den Ist Stand nach einem Wechsel der Art in diesem Abgleich.
             let sent_params: &[Option<f32>] = if sent.kind == kind { &sent.params } else { &[] };
+            let hold = self.hold.filter(|_| sent.kind == kind);
             for (i, value) in values.iter().enumerate() {
                 let Some(value) =
                     value.filter(|v| sent_params.get(i).copied().flatten() != Some(*v))
                 else {
                     continue;
                 };
-                if let Ok(param) = u8::try_from(i) {
+                if let Ok(param) = u8::try_from(i)
+                    && !hold.is_some_and(|held| held(*k, param))
+                {
                     out.push(MasterChange::Param { slot, param, value });
                 }
             }
