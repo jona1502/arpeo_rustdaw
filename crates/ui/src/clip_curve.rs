@@ -18,9 +18,13 @@ pub fn linear(threshold_db: f32) -> f32 {
 
 /// Ausgang für den Eingang `x` ab 0.
 fn shape(x: f32, threshold: f32) -> f32 {
-    // Noch ohne Bogen.
-    let _ = threshold;
-    x
+    let over = x - threshold;
+    if over > 0.0 {
+        let room = 1.0 - threshold;
+        threshold + room * over / (room + over)
+    } else {
+        x
+    }
 }
 
 /// `count` Punkte (Eingang, Ausgang) von 0 bis [`CLIP_MAX_IN`], mindestens 2.
