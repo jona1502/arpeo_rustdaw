@@ -284,7 +284,11 @@ pub fn apply(
         };
         next_clip = next_clip.saturating_add(1);
         if let Some(t) = project.tracks.iter_mut().find(|t| t.id == *id) {
-            t.clips = vec![clip];
+            // Einer MIDI Spur bleiben ihre Noten, andere können ihnen folgen (ADR 0075). Der Plan
+            // Bauer spielt sie neben der Datei nicht.
+            t.clips
+                .retain(|c| matches!(c.content, ClipContent::Midi { .. }));
+            t.clips.push(clip);
             t.inserts = std::array::from_fn(|_| Slot::Empty);
             debug_assert_eq!(t.inserts.len(), INSERT_SLOTS);
         }
@@ -551,6 +555,25 @@ mod tests {
         // Andere Spuren bleiben unberührt.
         assert_eq!(q.tracks[1], p.tracks[1]);
         assert_eq!(q.tracks[2], p.tracks[2]);
+    }
+
+    /// Die Noten einer eingefrorenen MIDI Spur bleiben für Effekte, die ihnen folgen.
+    #[test]
+    fn apply_keeps_the_notes_of_a_midi_track() {
+        let mut p = project();
+        let track = &mut p.tracks[0];
+        track.kind = TrackKind::Midi;
+        track.clips.truncate(1);
+        track.clips[0].content = ClipContent::Midi { notes: Vec::new() };
+        let notes = track.clips[0].clone();
+        let frozen = frozen_for(&p, 1);
+        let mut q = p.clone();
+        let valid = frozen.frozen_ids(&p, 120.0);
+        apply(&mut q, &mut Vec::new(), &frozen, &valid);
+        let clips = &q.tracks[0].clips;
+        assert_eq!((clips.len(), &clips[0]), (2, &notes));
+        assert!(matches!(clips[1].content, ClipContent::Audio { .. }));
+        assert_ne!(clips[1].id, notes.id);
     }
 
     #[test]

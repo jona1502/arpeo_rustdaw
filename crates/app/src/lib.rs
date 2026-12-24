@@ -38,6 +38,8 @@ pub mod loudness_port;
 #[cfg(feature = "gui")]
 pub mod master_model;
 pub mod master_sync;
+#[cfg(test)]
+mod melody_tests;
 pub mod metronome;
 pub mod midi_input;
 pub mod migrate;

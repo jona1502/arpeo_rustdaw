@@ -20,7 +20,7 @@ use rustdaw_io::AudioBuffer;
 use rustdaw_model::{AssetId, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
-use crate::plan_build::{AssetTiming, build_plan};
+use crate::plan_build::{AssetTiming, build_plan, guides};
 use crate::plugin_rack::{NamedPlugin, OfflinePlugins, PluginRack};
 
 /// Pegel der beiden Render Spuren: 2 hoch minus 4, damit das Zurückrechnen exakt ist.
@@ -111,6 +111,8 @@ pub fn render_track(
     // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
     sub.active_pad = None;
     let mut plan = build_plan(1, sample_rate, &sub, assets, audio);
+    // Ein Effekt der Spur kann den Noten einer anderen folgen.
+    plan.guides = guides(project, sample_rate, &plan.tempo);
     if !plan.has_content() {
         return Err("Die Spur hat nichts zu rendern".to_owned());
     }

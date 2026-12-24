@@ -112,7 +112,7 @@ fn rack_spec(param: &Param) -> Spec {
     };
     Spec {
         map,
-        automatable: !param.latency,
+        automatable: !param.latency && !param.track,
         ..lin(param.min, param.max)
     }
 }
@@ -330,7 +330,10 @@ mod tests {
             vec![
                 (InsertKind::Phaser, 6),
                 (InsertKind::Saturation, 5),
-                (InsertKind::DeEsser, 8)
+                (InsertKind::DeEsser, 8),
+                // Live schaltet die Latenz, die Quelle nennt eine Spur.
+                (InsertKind::Rack(RackKind::Tuner), 30),
+                (InsertKind::Rack(RackKind::Tuner), 33),
             ]
         );
     }
@@ -340,6 +343,8 @@ mod tests {
         let live = Param::choice("Live", &["Aus", "An"], 0);
         assert!(rack_spec(&live).automatable);
         assert!(!rack_spec(&live.with_latency()).automatable);
+        // Auch die Wahl einer Spur ist nichts für eine Lane.
+        assert!(!rack_spec(&Param::track("Quelle")).automatable);
     }
 
     #[test]
@@ -432,7 +437,11 @@ mod tests {
                     let at = format!("{} {}", kind.name(), want.name);
                     assert_eq!(got.name, want.name, "{at}");
                     assert_eq!(got.default_value(), want.default, "{at}");
-                    assert_eq!(ui.automatable(i), !want.latency, "{at}: Automation");
+                    assert_eq!(
+                        ui.automatable(i),
+                        !want.latency && !want.track,
+                        "{at}: Automation"
+                    );
                     match (want.map, got.control) {
                         (rack::Map::Toggle, Control::Toggle { .. }) => {}
                         (rack::Map::Choice(want), Control::Choice { labels, .. }) => {
