@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_param_is_sent_again_and_an_unknown_one_rebuilds_the_slot() {
+    fn a_restored_param_is_sent_again_and_an_unknown_one_goes_to_its_start() {
         let (_engine, mut tx) = demo_engine(48_000.0);
         let mut m = MasterMirror::new();
         m.set_model(slots(&[(3, InsertKind::Limiter, false)]));
@@ -354,24 +354,17 @@ mod tests {
             }]
         );
         m.reconcile(&mut tx, None);
-        // Unbekannter Wert: nur ohne `rebuild` bleibt alles stehen, sonst kommt eine frische
-        // Instanz mit dem bekannten Wert.
+        // Nie bewegt: ohne `start` bleibt alles stehen, sonst kommt der Startwert.
         m.restore_param(3, 1, false);
         assert_eq!(m.pending(None), Vec::new());
         m.restore_param(3, 1, true);
         assert_eq!(
             m.pending(None),
-            vec![
-                MasterChange::Kind {
-                    slot: 3,
-                    kind: Some(InsertKind::Limiter)
-                },
-                MasterChange::Param {
-                    slot: 3,
-                    param: 0,
-                    value: -12.0
-                }
-            ]
+            vec![MasterChange::Param {
+                slot: 3,
+                param: 1,
+                value: 100.0
+            }]
         );
         // Ein leerer Platz oder einer außerhalb tut nichts.
         m.restore_param(5, 0, true);

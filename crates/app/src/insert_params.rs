@@ -230,6 +230,13 @@ fn spec(kind: InsertKind, param: u8) -> Option<Spec> {
     table.get(i).copied()
 }
 
+/// Startwert des Parameters `param` der Art, wie ihn eine frische Instanz hat. `None` jenseits der
+/// Tabelle und bei Plugins.
+pub fn param_start(kind: InsertKind, param: u8) -> Option<f32> {
+    let _ = (kind, param);
+    None
+}
+
 /// Die Abbildung des Parameters `param` der Art für die Engine, `None` für einen Parameter
 /// jenseits der Tabelle und für einen, der nicht automatisierbar ist.
 pub fn param_scale(kind: InsertKind, param: u8) -> Option<ParamScale> {
@@ -333,6 +340,34 @@ mod tests {
                 (InsertKind::DeEsser, 8)
             ]
         );
+    }
+
+    /// Die Startwerte sind die der Engine: gesetzt ändern sie an einer frischen Instanz nichts.
+    #[test]
+    fn start_values_are_those_of_a_fresh_instance() {
+        let tone = |i: usize| 0.5 * (0.03 * i as f32).sin() + 0.2 * (0.9 * i as f32).sin();
+        let play = |kind, set: Option<(u8, f32)>| {
+            let mut chain = rustdaw_engine::InsertChain::new(48_000.0);
+            chain.set_kind(0, Some(kind));
+            if let Some((param, value)) = set {
+                assert!(chain.set_param(0, param, value));
+            }
+            let mut left: Vec<f32> = (0..4_800).map(tone).collect();
+            let mut right = left.clone();
+            chain.process(&mut left, &mut right);
+            left
+        };
+        for kind in kinds() {
+            let want = play(kind, None);
+            for param in 0..kind.param_count() {
+                let start = param_start(kind, param).unwrap();
+                let got = play(kind, Some((param, start)));
+                let off = got.iter().zip(&want).map(|(a, b)| (a - b).abs());
+                let off = off.fold(0.0, f32::max);
+                assert!(off < 1e-4, "{kind:?} {param} auf {start}: {off}");
+            }
+            assert_eq!(param_start(kind, kind.param_count()), None);
+        }
     }
 
     #[test]
@@ -466,6 +501,8 @@ mod tests {
                     let Some(param) = ui.param(usize::from(p)) else {
                         panic!("{} {p}", effect.short);
                     };
+                    let start = param_start(kind, p);
+                    assert_eq!(start, Some(param.default_value()), "{kind:?} {p}");
                     let Some(scale) = param_scale(kind, p) else {
                         continue;
                     };
