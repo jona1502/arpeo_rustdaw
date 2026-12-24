@@ -4,7 +4,7 @@
 //! ab und die Oberflaeche ihre Regler. Ein neuer Effekt braucht nur seine Datei und einen
 //! Eintrag in der Liste der Arten.
 //!
-//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit [`Param::latency`]:
+//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit `Param::latency`:
 //!
 //! * `latency_samples` meldet den neuen Wert direkt nach `set_param`, nie mehr als
 //!   `max_latency_samples`. `process` und `reset` aendern ihn nicht.

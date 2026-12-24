@@ -134,7 +134,7 @@
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
 //!
 //! **Latenz im Betrieb (ADR 0074).** Ein Regler eines Studio Effekts darf die Latenz aendern
-//! (`rustdaw_dsp::rack`). Umgeschaltet wird nur, was gerade nicht zu hoeren ist ([`Switch`]): der
+//! (`rustdaw_dsp::rack`). Umgeschaltet wird nur, was gerade nicht zu hoeren ist (`Switch`): der
 //! Platz blendet auf das Trockensignal an der alten Stelle, dann bekommt der Effekt seinen Wert
 //! (`commit_switch`, der Ausgleich rechnet neu), und sobald der neue Weg gefuellt ist, blendet der
 //! Platz dorthin. Kommt dabei ein weiterer Wert, gilt der letzte nach dieser Blende.
@@ -146,7 +146,7 @@
 //! unbearbeitet kommt dazwischen nichts durch. Erst dann holt ihn die Engine mit
 //! [`InsertChain::take_left`] ab. Fremde Instanzen gehen sofort zurueck, ihr Rack braucht sie,
 //! dort gleicht `Declick` den Pegelsprung aus. Laeuft beim Ersetzen noch eine andere Blende, etwa
-//! beim Umschalten der Latenz, nimmt der alte Effekt sie mit ([`Mix`]).
+//! beim Umschalten der Latenz, nimmt der alte Effekt sie mit (`Mix`).
 
 use crate::analysis::Probe;
 use crate::delay_line::ease;
