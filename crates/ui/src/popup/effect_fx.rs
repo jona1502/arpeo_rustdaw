@@ -20,7 +20,7 @@ use crate::comp_curve::{self, CURVE_MAX_DB, CURVE_MIN_DB, CompShape};
 use crate::design::POPUP_RADIUS;
 use crate::fx_look::{
     CARD_PAD, CURVE_H, Display, Field, GAP, ITEM_GAP, Item, Plan, REDUCTION_H, SIMPLE_W, Shape,
-    SimplePlan, TITLE_H, Width, shown_spec, span_w,
+    SimplePlan, TITLE_H, Width, shown_order, shown_spec, span_w,
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
@@ -169,8 +169,10 @@ impl KnobSet {
                 {
                     return None;
                 }
-                let items = labels.iter().map(|l| (*l).to_owned()).collect();
-                let at = chosen(kind, index, values.get(index).copied());
+                let order = shown_order(kind.param(index)?.name, labels.len());
+                let items = order.iter().filter_map(|i| labels.get(*i));
+                let items = items.map(|l| (*l).to_owned()).collect();
+                let at = listed(kind, index, values.get(index).copied());
                 let list = cx.new(|_| {
                     Dropdown::new(items, at, *theme)
                         .on_layer(layer::EFFECT_WINDOW)
@@ -180,7 +182,7 @@ impl KnobSet {
                     &list,
                     move |shell: &mut Shell, _, event: &DropdownEvent, cx| {
                         let DropdownEvent::Selected(at) = *event;
-                        if let Some(value) = options.get(at) {
+                        if let Some(value) = order.get(at).and_then(|i| options.get(*i)) {
                             shell.set_effect_param(key, kind, index, *value, cx);
                         }
                     },
@@ -309,7 +311,7 @@ impl KnobSet {
     /// Kurve des EQ, in der Ansicht von Tune und in einer Liste.
     pub fn sync_plot(&self, index: usize, value: f32, cx: &mut Context<Shell>) {
         if let Some(Some(list)) = self.lists.get(index) {
-            let at = chosen(self.kind, index, Some(value));
+            let at = listed(self.kind, index, Some(value));
             list.update(cx, |l, cx| l.set_selected(at, cx));
         }
         if let Some(tune) = &self.tune {
@@ -352,6 +354,17 @@ fn chosen(kind: FxKind, index: usize, value: Option<f32>) -> Option<usize> {
     let param = kind.param(index)?;
     let value = value.unwrap_or_else(|| param.default_value());
     Some(param.control.choice_index(value))
+}
+
+/// Wie [`chosen`], aber die Zeile in der Liste.
+fn listed(kind: FxKind, index: usize, value: Option<f32>) -> Option<usize> {
+    let at = chosen(kind, index, value)?;
+    let param = kind.param(index)?;
+    let Control::Choice { labels, .. } = param.control else {
+        return None;
+    };
+    let order = shown_order(param.name, labels.len());
+    order.iter().position(|i| *i == at)
 }
 
 /// Der Rumpf eines Effektfensters mit Reglern: beim EQ Kurve und fünf Bandspalten, sonst

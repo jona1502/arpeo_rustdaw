@@ -321,21 +321,27 @@ mod tests {
 
     #[test]
     fn the_few_parameters_that_stay_off_are_the_documented_ones() {
-        let off: Vec<(InsertKind, u8)> = kinds()
-            .flat_map(|k| (0..k.param_count()).map(move |p| (k, p)))
-            .filter(|&(k, p)| param_scale(k, p).is_none())
-            .collect();
+        let off = |tune: bool| {
+            let kinds = kinds().filter(move |k| (*k == InsertKind::Rack(RackKind::Tuner)) == tune);
+            kinds
+                .flat_map(|k| (0..k.param_count()).map(move |p| (k, p)))
+                .filter(|&(k, p)| param_scale(k, p).is_none())
+        };
+        let others: Vec<_> = off(false).collect();
         assert_eq!(
-            off,
-            vec![
+            others,
+            [
                 (InsertKind::Phaser, 6),
                 (InsertKind::Saturation, 5),
-                (InsertKind::DeEsser, 8),
-                // Live schaltet die Latenz, die Quelle nennt eine Spur.
-                (InsertKind::Rack(RackKind::Tuner), 30),
-                (InsertKind::Rack(RackKind::Tuner), 33),
+                (InsertKind::DeEsser, 8)
             ]
         );
+        // Live schaltet die Latenz, die Quelle nennt eine Spur.
+        let params = RackKind::Tuner.params();
+        let tune: Vec<_> = off(true)
+            .map(|(_, p)| params[usize::from(p)].name)
+            .collect();
+        assert_eq!(tune, ["Live", "Quelle"]);
     }
 
     #[test]

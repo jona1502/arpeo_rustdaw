@@ -292,12 +292,14 @@ fn the_hard_vocal_chain_switches_tune_to_hard() {
         let edit = plan(&project(&[]), &FxValues::default(), &chain);
         let states = edit.states();
         let state = states.iter().find(|s| s.kind == tune).unwrap();
-        let param = tune.param(0).unwrap();
-        assert_eq!(param.name, "Modus");
+        let params = (0..tune.param_count()).filter_map(|i| tune.param(i));
+        let (index, param) = (params.enumerate())
+            .find(|(_, p)| p.name == "Modus")
+            .unwrap();
         let crate::fx_params::Control::Choice { labels, .. } = param.control else {
             panic!("keine Wahl");
         };
-        labels[param.control.choice_index(state.values[0])]
+        labels[param.control.choice_index(state.values[index])]
     };
     assert_eq!(mode("Gesang hart"), "Hart");
     assert_eq!(mode("Gesang Pop"), "Natürlich");

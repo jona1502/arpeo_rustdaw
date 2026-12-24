@@ -46,6 +46,15 @@ pub fn is_tune(kind: FxKind) -> bool {
     FxKind::from_name("Tune") == Some(kind)
 }
 
+/// Regler von Tune, die keine Lane bekommen: "Live" schaltet die Latenz (ADR 0074), "Quelle" nennt
+/// eine Spur.
+pub fn stays_put(kind: FxKind, index: usize) -> bool {
+    is_tune(kind)
+        && kind
+            .param(index)
+            .is_some_and(|p| [LIVE, SOURCE].contains(&p.name))
+}
+
 /// Name einer Tonart, etwa "A Moll".
 pub fn key_name(tonic: u8, mode: KeyMode) -> String {
     let mode = match mode {

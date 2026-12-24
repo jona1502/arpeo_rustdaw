@@ -551,8 +551,6 @@ const RACK: [(&str, &[FxParam]); 35] = [
     (
         "Tune",
         &[
-            choice("Modus", &["Natürlich", "Hart"], &[0.0, 1.0], 0),
-            choice("Tonart", &["Auto", "Fest"], &[0.0, 1.0], 1),
             choice(
                 "Grundton",
                 &[
@@ -567,8 +565,8 @@ const RACK: [(&str, &[FxParam]); 35] = [
                     "Chromatisch",
                     "Dur",
                     "Moll",
-                    "Harmonisch Moll",
                     "Dur Pentatonik",
+                    "Harmonisch Moll",
                     "Moll Pentatonik",
                     "Blues",
                     "Dorisch",
@@ -583,16 +581,32 @@ const RACK: [(&str, &[FxParam]); 35] = [
                 KnobSpec::new(0.0, 400.0, 25.0, Mapping::Linear, Unit::Ms),
             ),
             knob(
+                "Natürlich",
+                KnobSpec::new(0.0, 1.0, 0.3, Mapping::Linear, Unit::Percent),
+            ),
+            knob(
+                "Feinstimmung",
+                KnobSpec::new(-100.0, 100.0, 0.0, Mapping::Linear, Unit::None),
+            ),
+            choice(
+                "Stimmlage",
+                &["Bass", "Auto", "Sopran", "Tenor", "Alt"],
+                &[0.0, 1.0, 2.0, 3.0, 4.0],
+                1,
+            ),
+            knob(
+                "Mix",
+                KnobSpec::new(0.0, 1.0, 1.0, Mapping::Linear, Unit::Percent),
+            ),
+            choice("Modus", &["Natürlich", "Hart"], &[0.0, 1.0], 0),
+            choice("Tonart", &["Auto", "Fest"], &[0.0, 1.0], 1),
+            knob(
                 "Übergang",
                 KnobSpec::new(0.0, 400.0, 60.0, Mapping::Linear, Unit::Ms),
             ),
             knob(
                 "Toleranz",
                 KnobSpec::new(0.0, 50.0, 0.0, Mapping::Linear, Unit::None),
-            ),
-            knob(
-                "Natürlich",
-                KnobSpec::new(0.0, 1.0, 0.3, Mapping::Linear, Unit::Percent),
             ),
             knob(
                 "Vib. Tiefe",
@@ -613,20 +627,6 @@ const RACK: [(&str, &[FxParam]); 35] = [
             knob(
                 "Transponieren",
                 KnobSpec::new(-12.0, 12.0, 0.0, Mapping::Linear, Unit::None),
-            ),
-            knob(
-                "Stimmung",
-                KnobSpec::new(415.0, 466.0, 440.0, Mapping::Linear, Unit::Hz),
-            ),
-            choice(
-                "Stimmlage",
-                &["Auto", "Bass", "Tenor", "Alt", "Sopran"],
-                &[0.0, 1.0, 2.0, 3.0, 4.0],
-                0,
-            ),
-            knob(
-                "Mix",
-                KnobSpec::new(0.0, 1.0, 1.0, Mapping::Linear, Unit::Percent),
             ),
             toggle("C", true),
             toggle("C#", true),
