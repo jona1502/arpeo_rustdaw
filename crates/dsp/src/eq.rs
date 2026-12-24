@@ -55,7 +55,7 @@ struct Band {
 /// klingt dann neutral.
 pub struct ParametricEq {
     bands: [Band; NUM_BANDS],
-    /// Vor dem ersten Block schalten die Baender ohne Blende.
+    /// Ob schon ein Frame lief. Bis dahin gelten neue Werte sofort.
     primed: bool,
 }
 
@@ -90,6 +90,9 @@ impl ParametricEq {
         if let Some(b) = self.bands.get_mut(index) {
             b.params = params;
             b.filter.set_params(params.freq, params.q, params.gain_db);
+            if !self.primed {
+                b.filter.snap();
+            }
         }
     }
 
@@ -144,7 +147,7 @@ impl Effect for ParametricEq {
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.primed = true;
+        self.primed |= !left.is_empty();
         for b in &mut self.bands {
             let mut done = 0;
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {

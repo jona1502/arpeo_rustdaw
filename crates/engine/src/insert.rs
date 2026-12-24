@@ -2388,4 +2388,64 @@ mod tests {
             }
         }
     }
+
+    /// Werte vor dem ersten Block gelten sofort: eine frische Instanz klingt wie eine, deren Regler
+    /// laengst angekommen sind. Sonst rutscht beim Einsetzen der Pegel.
+    #[test]
+    fn values_set_before_the_first_block_apply_at_once_in_every_kind() {
+        const SR: f32 = 48_000.0;
+        let tone = |i: usize| 0.25 * (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin();
+        let input: Vec<f32> = (0..2_400).map(tone).collect();
+        let play = |fx: &mut InsertFx| {
+            let (mut l, mut r) = (input.clone(), input.clone());
+            fx.process(&mut l, &mut r);
+            l
+        };
+        let built_in = [
+            InsertKind::Eq,
+            InsertKind::Delay,
+            InsertKind::Reverb,
+            InsertKind::Limiter,
+            InsertKind::Compressor,
+            InsertKind::Chorus,
+            InsertKind::Flanger,
+            InsertKind::Phaser,
+            InsertKind::Saturation,
+            InsertKind::Bitcrusher,
+            InsertKind::Gate,
+            InsertKind::DeEsser,
+            InsertKind::Denoise,
+        ];
+        let rack = RackKind::ALL.iter().map(|&k| InsertKind::Rack(k));
+        let mut found = Vec::new();
+        for kind in built_in.into_iter().chain(rack) {
+            for param in 0..kind.param_count() {
+                let ends = match kind {
+                    InsertKind::Rack(k) => {
+                        let p = k.params()[usize::from(param)];
+                        [p.min, p.max]
+                    }
+                    // Die Effekte begrenzen selbst.
+                    _ => [-1e6, 1e6],
+                };
+                for value in ends {
+                    let mut fresh = InsertFx::new(kind, SR);
+                    fresh.set_param(param, value);
+                    let mut settled = InsertFx::new(kind, SR);
+                    settled.set_param(param, value);
+                    for _ in 0..4 {
+                        settled.process(&mut [0.0; 2_400], &mut [0.0; 2_400]);
+                    }
+                    settled.reset();
+                    let (a, b) = (play(&mut fresh), play(&mut settled));
+                    let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
+                    let off = off.fold(0.0, f32::max);
+                    if off > 1e-3 {
+                        found.push(format!("{kind:?} {param} auf {value}: {off}"));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{found:#?}");
+    }
 }

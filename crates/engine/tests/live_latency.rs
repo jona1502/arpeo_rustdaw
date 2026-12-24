@@ -607,15 +607,11 @@ fn the_old_effect_works_until_the_latent_one_is_ready() {
             }
             out.extend(render(&mut e, 9_600, block));
             let got = loudest(&out);
-            // Der frische Kompressor gleitet selbst von 0 auf -20 dB. Mit Trockensignal in der
-            // Blende waere es das Vierfache.
-            let most = if back.is_some() { 2.5 } else { 1.1 };
             assert!(
-                got < most * want,
+                got < 1.1 * want,
                 "Block {block}, {back:?}: {got} statt {want}"
             );
-            // Die Kruemmung darf nur mit dem Pegel wachsen.
-            let limit = 1.1 * most * bend(&calm)[1];
+            let limit = 1.2 * bend(&calm)[1];
             let heard = bend(&out)[1];
             assert!(
                 heard < limit,
