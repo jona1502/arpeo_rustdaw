@@ -1,0 +1,198 @@
+//! Presets der eingebauten Effekte in der Shell (ADR 0068): Liste öffnen, laden als Undo Schritt,
+//! speichern und löschen. Dateien fasst nur der Hintergrund an (siehe [`EffectPresets`]).
+
+use gpui::WeakEntity;
+
+use super::*;
+use crate::fx_presets::{
+    EffectPresets, LoadPresetEdit, MemoryPresets, Preset, SaveError, factory, named_values,
+    values_of,
+};
+use crate::fx_values::defaults;
+use crate::history::InsertState;
+use crate::popup::preset_panel::{Choice, DEFAULT_NAME, PresetPanel, PresetPanelEvent, Question};
+
+/// Was die Shell zu den Presets hält.
+pub(super) struct PresetHost {
+    port: Arc<dyn EffectPresets>,
+}
+
+impl Default for PresetHost {
+    fn default() -> Self {
+        Self {
+            port: Arc::new(MemoryPresets::default()),
+        }
+    }
+}
+
+/// Eine Änderung an der Ablage.
+enum Job {
+    Save { preset: Preset, overwrite: bool },
+    Delete(String),
+}
+
+impl Shell {
+    /// Setzt die Ablage der eigenen Presets.
+    pub fn set_effect_presets(&mut self, port: Arc<dyn EffectPresets>) {
+        self.presets.port = port;
+    }
+
+    /// Schaltfläche "Presets": öffnet die Liste des Fensters `key` oder schließt sie.
+    pub(crate) fn toggle_effect_presets(
+        &mut self,
+        key: Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.effects.preset_panel(key).is_some() {
+            self.effects.close_presets(window, cx);
+            return;
+        }
+        let Some((effect, kind)) = self.effect_at(key, cx) else {
+            return;
+        };
+        let short = effect.clone();
+        let theme = self.theme;
+        let panel = cx.new(|cx| PresetPanel::new(kind, theme, cx));
+        let sub = cx.subscribe_in(
+            &panel,
+            window,
+            move |shell, panel, event: &PresetPanelEvent, window, cx| match event {
+                PresetPanelEvent::Load(choice) => shell.load_preset(key, kind, choice, cx),
+                PresetPanelEvent::Save { name, overwrite } => {
+                    let values = shell.effects.values().values(key, kind);
+                    let preset = Preset {
+                        name: name.clone(),
+                        values: named_values(kind, &values),
+                    };
+                    let job = Job::Save {
+                        preset,
+                        overwrite: *overwrite,
+                    };
+                    shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
+                }
+                PresetPanelEvent::Delete(name) => {
+                    let job = Job::Delete(name.clone());
+                    shell.preset_job(&effect, panel.downgrade(), Some(job), cx);
+                }
+                PresetPanelEvent::Close => shell.effects.close_presets(window, cx),
+            },
+        );
+        self.preset_job(&short, panel.downgrade(), None, cx);
+        self.effects.open_presets(key, panel, sub, window, cx);
+    }
+
+    /// Kurzname und Art des eingebauten Effekts im Platz.
+    pub(super) fn effect_at(&self, key: Key, cx: &App) -> Option<(String, FxKind)> {
+        let info = effect_logic::info(self.song_page.read(cx).project(), key)?;
+        let kind = FxKind::from_name(&info.effect)?;
+        Some((info.effect, kind))
+    }
+
+    /// Führt `job` im Hintergrund aus und liest danach die Liste neu.
+    fn preset_job(
+        &mut self,
+        effect: &str,
+        panel: WeakEntity<PresetPanel>,
+        job: Option<Job>,
+        cx: &mut Context<Self>,
+    ) {
+        let port = self.presets.port.clone();
+        let effect = effect.to_owned();
+        let work = cx.background_spawn(async move {
+            let done = job.map(|job| match job {
+                Job::Save { preset, overwrite } => match port.save(&effect, &preset, overwrite) {
+                    Ok(()) => Ok(format!("\u{201e}{}\u{201c} gespeichert", preset.name)),
+                    Err(SaveError::Exists) => Err(Err(Question::Overwrite(preset.name))),
+                    Err(SaveError::Failed(e)) => Err(Ok(format!("Nicht gespeichert: {e}"))),
+                },
+                Job::Delete(name) => match port.delete(&effect, &name) {
+                    Ok(()) => Ok(format!("\u{201e}{name}\u{201c} gelöscht")),
+                    Err(e) => Err(Ok(format!("Nicht gelöscht: {e}"))),
+                },
+            });
+            (done, port.list(&effect))
+        });
+        cx.spawn(async move |_, cx| {
+            let (done, list) = work.await;
+            // Ist die Liste schon zu, braucht das Ergebnis niemand mehr.
+            panel
+                .update(cx, |panel, cx| {
+                    match done {
+                        Some(Ok(text)) => panel.set_message(text, false, cx),
+                        Some(Err(Ok(text))) => panel.set_message(text, true, cx),
+                        Some(Err(Err(question))) => panel.ask(question, cx),
+                        None => {}
+                    }
+                    panel.set_list(list, cx);
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Lädt ein Preset in den Platz, ein Undo Schritt. Ohne Änderung entsteht keiner.
+    fn load_preset(&mut self, key: Key, kind: FxKind, choice: &Choice, cx: &mut Context<Self>) {
+        if self.effect_at(key, cx).map(|(_, k)| k) != Some(kind) {
+            return;
+        }
+        let from = self.effects.values().values(key, kind);
+        let (name, to) = match choice {
+            Choice::Default => (DEFAULT_NAME, defaults(kind)),
+            Choice::Factory(i) => {
+                let Some(preset) = factory(kind).get(*i) else {
+                    return;
+                };
+                (preset.name, preset.resolve(kind, &from))
+            }
+            Choice::Own(preset) => (preset.name.as_str(), values_of(kind, &preset.values)),
+        };
+        if from == to {
+            return;
+        }
+        let edit = LoadPresetEdit {
+            key,
+            kind,
+            name: name.to_owned(),
+            from,
+            to: to.clone(),
+        };
+        self.apply_insert_state(
+            Some(InsertState {
+                key,
+                kind,
+                values: to,
+            }),
+            cx,
+        );
+        self.state.record(edit);
+        cx.notify();
+    }
+
+    /// Setzt alle Regler eines Platzes, auch in der Engine und im offenen Fenster. Liegt dort
+    /// inzwischen ein anderer Effekt, passiert nichts.
+    pub(super) fn apply_insert_state(
+        &mut self,
+        state: Option<InsertState>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(InsertState { key, kind, values }) = state else {
+            return;
+        };
+        if self.effect_at(key, cx).map(|(_, k)| k) != Some(kind) {
+            return;
+        }
+        for (index, value) in values.into_iter().enumerate() {
+            let changed = self
+                .effects
+                .set_param_from_inspector(key, kind, index, value, cx);
+            if let Some(value) = changed {
+                self.state.set_insert_param(key, kind, index, value);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "presets_tests.rs"]
+mod tests;

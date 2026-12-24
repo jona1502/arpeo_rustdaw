@@ -8,7 +8,8 @@
 //! Die eingebauten Effekte zeigen echte Drehregler ([`crate::popup::effect_fx`]) nach der
 //! Parametertabelle der Engine, der EQ dazu die Kurve mit Live Spektrum
 //! ([`crate::popup::eq_plot`], ADR 0050). Die Werte sind Zustand der Oberfläche je Platz
-//! ([`crate::fx_values`], nicht im Modell, nicht rückgängig zu machen). Jede Änderung geht über
+//! ([`crate::fx_values`], nicht im Modell). Einzelne Regler lassen sich nicht rückgängig machen,
+//! ein geladenes Preset schon ([`crate::popup::preset_panel`], ADR 0068). Jede Änderung geht über
 //! [`crate::link::EngineLink::set_insert_param`] an die Engine, bei Spuren wie beim Master (ADR
 //! 0019, Nachträge Inserts der Plan Spuren und Master Inserts), Art und Bypass kommen mit dem
 //! Song Stand. Ein Plugin des Systems zeigt [`crate::popup::effect_plugin`]. Nur Fenster mit einem
@@ -17,9 +18,10 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    Anchor, AnyElement, App, Context, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Styled, TextOverflow, Window, anchored, deferred, div, point, px,
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Styled, Subscription, TextOverflow, Window, anchored, deferred,
+    div, point, px,
 };
 use rustdaw_model::Project;
 
@@ -34,6 +36,7 @@ use crate::popup::effect_logic::{
     EFFECT_TITLE_H, EffectInfo, EffectWindows, Key, param_labels, window_size,
 };
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
+use crate::popup::preset_panel::PresetPanel;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::widgets::checkbox::checkbox;
@@ -67,6 +70,8 @@ pub struct EffectLayer {
     values: FxValues,
     /// Die Regler der Fenster mit eingebautem Effekt.
     knobs: HashMap<Key, KnobSet>,
+    /// Die offene Liste "Presets", höchstens eine (ADR 0068).
+    preset_panel: Option<(Key, Entity<PresetPanel>, Subscription)>,
 }
 
 impl EffectLayer {
@@ -84,6 +89,9 @@ impl EffectLayer {
     /// einer anderen Art gehören, und gleicht die Farben an. Fenster mit anderen Effekten
     /// haben keine Regler.
     pub fn prepare(&mut self, infos: &[(Key, EffectInfo)], theme: &Theme, cx: &mut Context<Shell>) {
+        if let Some((_, panel, _)) = &self.preset_panel {
+            panel.update(cx, |p, cx| p.set_theme(theme, cx));
+        }
         for (key, info) in infos {
             self.windows.set_size(*key, window_size(&info.effect));
             let Some(kind) = FxKind::from_name(&info.effect) else {
@@ -188,6 +196,7 @@ impl EffectLayer {
     pub fn set_values(&mut self, values: FxValues) {
         self.values.replace(values);
         self.knobs.clear();
+        self.preset_panel = None;
     }
 
     /// Setzt alle Regler des Fensters auf ihren Standard. Liefert die Art, wenn das Fenster
@@ -212,6 +221,44 @@ impl EffectLayer {
     pub fn toggle_presets(&mut self, instance: u64) {
         if !self.presets.remove(&instance) {
             self.presets.insert(instance);
+        }
+    }
+
+    /// Die offene Liste "Presets" des Fensters `key`.
+    pub fn preset_panel(&self, key: Key) -> Option<&Entity<PresetPanel>> {
+        self.preset_panel
+            .as_ref()
+            .filter(|(k, _, _)| *k == key)
+            .map(|(_, panel, _)| panel)
+    }
+
+    /// Platz und Art, für die die offene Liste "Presets" gilt.
+    pub fn preset_target(&self, cx: &App) -> Option<(Key, FxKind)> {
+        let (key, panel, _) = self.preset_panel.as_ref()?;
+        Some((*key, panel.read(cx).kind()))
+    }
+
+    /// Zeigt `panel` im Fenster `key` und gibt ihm den Fokus. Eine andere offene Liste schließt.
+    pub fn open_presets(
+        &mut self,
+        key: Key,
+        panel: Entity<PresetPanel>,
+        subscription: Subscription,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        window.focus(&panel.focus_handle(cx), cx);
+        self.preset_panel = Some((key, panel, subscription));
+        cx.notify();
+    }
+
+    /// Schließt die Liste "Presets", der Fokus geht an ihr Fenster.
+    pub fn close_presets(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
+        if let Some((key, _, _)) = self.preset_panel.take() {
+            if let Some(focus) = self.focus.get(&key) {
+                window.focus(focus, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -270,6 +317,7 @@ impl EffectLayer {
     ) {
         for key in closed {
             self.focus.remove(key);
+            self.preset_panel.take_if(|(k, _, _)| k == key);
         }
         if self.drag.is_some_and(|d| closed.contains(&d.key)) {
             self.drag = None;
@@ -313,7 +361,7 @@ impl EffectLayer {
                 *key,
                 info,
                 (pos, width),
-                focus,
+                (focus, self.preset_panel(*key)),
                 (fx, view.as_ref(), open),
                 theme,
                 cx,
@@ -402,7 +450,7 @@ fn effect_window(
     key: Key,
     info: &EffectInfo,
     (pos, width): ((f32, f32), f32),
-    focus: &FocusHandle,
+    (focus, panel): (&FocusHandle, Option<&Entity<PresetPanel>>),
     (fx, plugin, presets_open): (Option<(&KnobSet, &FxValues)>, Option<&PluginView>, bool),
     theme: &Theme,
     cx: &mut Context<Shell>,
@@ -434,28 +482,38 @@ fn effect_window(
             on_bypass,
         ));
     if fx.is_some() {
-        header_actions = header_actions.child(
+        let button = |id: &'static str, label: &'static str, on: bool| {
             div()
-                .id(format!("effect-reset-{}-{}", key.0, key.1))
+                .id(format!("{id}-{}-{}", key.0, key.1))
+                .debug_selector(move || id.into())
                 .flex()
                 .items_center()
                 .h(px(22.0))
                 .px(px(8.0))
                 .rounded(px(4.0))
                 .border_1()
-                .border_color(Hsla::from(t.border))
+                .border_color(Hsla::from(if on { t.accent } else { t.border }))
                 .bg(Hsla::from(t.control))
                 .text_size(px(FONT_CHIP))
                 .cursor_pointer()
                 .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-                .on_mouse_down(
+                .child(label)
+        };
+        header_actions = header_actions
+            .child(
+                button("effect-presets", "Presets", panel.is_some()).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
-                        shell.reset_effect_params(key, cx);
+                    cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
+                        shell.toggle_effect_presets(key, window, cx);
                     }),
-                )
-                .child("Zurücksetzen"),
-        );
+                ),
+            )
+            .child(button("effect-reset", "Zurücksetzen", false).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |shell, _: &MouseDownEvent, _, cx| {
+                    shell.reset_effect_params(key, cx);
+                }),
+            ));
     }
     let title_bar = div()
         .id(format!("effect-title-{}-{}", key.0, key.1))
@@ -590,6 +648,14 @@ fn effect_window(
                 )
                 .child(remove),
         );
+    // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
+    let presets = panel.map(|panel| {
+        div()
+            .absolute()
+            .top(px(EFFECT_TITLE_H))
+            .right(px(BODY_PAD))
+            .child(panel.clone())
+    });
     let panel = div()
         .id(format!("effect-window-{}-{}", key.0, key.1))
         .key_context("EffectWindow")
@@ -616,7 +682,8 @@ fn effect_window(
             }),
         )
         .child(title_bar)
-        .child(body);
+        .child(body)
+        .children(presets);
     deferred(
         anchored()
             .position(point(px(pos.0), px(pos.1)))

@@ -2,9 +2,10 @@
 //!
 //! Das Modell kennt keine Parameter (`Slot::Plugin` hat nur Name und Bypass, ADR 0017). Die
 //! Werte leben deshalb als Zustand der Oberfläche, je Spur und Platz. Sie sind nicht Teil von
-//! `Project` und nicht im Verlauf (kein Undo), die Projektdatei speichert sie neben dem Projekt
-//! (ADR 0056). Ein Wert gehört zu einer Effektart: wechselt die Art im Platz, beginnt der Platz
-//! bei den Standardwerten.
+//! `Project`, die Projektdatei speichert sie daneben (ADR 0056). Einzelne Regler stehen nicht im
+//! Verlauf, nur das Laden eines Presets ist ein Schritt ([`crate::fx_presets::LoadPresetEdit`]).
+//! Ein Wert gehört zu einer Effektart: wechselt die Art im Platz, beginnt der Platz bei den
+//! Standardwerten.
 
 use std::collections::HashMap;
 
@@ -42,7 +43,7 @@ pub fn eq_settings(values: &[f32]) -> Vec<BandSetting> {
 }
 
 /// Bringt `value` in den Bereich des Parameters, Schalter auf 0 oder 1.
-fn normalize(param: &FxParam, value: f32) -> f32 {
+pub(crate) fn normalize(param: &FxParam, value: f32) -> f32 {
     match param.control {
         Control::Knob(spec) => spec.clamp(value),
         Control::Toggle { .. } => f32::from(u8::from(value >= 0.5)),
