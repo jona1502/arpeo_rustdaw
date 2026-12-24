@@ -120,6 +120,11 @@ pub fn folder_message(folders: usize, dropped: usize, ignored: usize) -> String 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusMessage(pub String);
 
+/// Ein Effekt soll in die gewählte Spur (Doppelklick oder Eingabe), Index in
+/// [`crate::song::plugin_choice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickEffect(pub usize);
+
 /// Kleines Vorschau Element, das beim Ziehen am Mauszeiger hängt.
 struct DragPreview {
     label: SharedString,
@@ -499,6 +504,7 @@ impl Default for Browser {
 }
 
 impl gpui::EventEmitter<StatusMessage> for Browser {}
+impl gpui::EventEmitter<PickEffect> for Browser {}
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
