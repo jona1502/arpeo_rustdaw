@@ -1054,6 +1054,14 @@ mod tests {
     }
 
     #[test]
+    fn a_breathy_low_voice_is_followed_without_gaps() {
+        for s in judged(style("hauchig"), &[HARD], &[38.0]) {
+            println!("Tief und hauchig: {s:.2?}");
+            assert!(s.missed < 3.2 && s.octave < 0.1 && s.flips == 0, "{s:?}");
+        }
+    }
+
+    #[test]
     fn wide_vibrato_does_not_flutter_between_notes() {
         for s in judged(style("Vibrato weit"), &[], &[41.0, 55.0]) {
             assert!(s.wrong_note < 1.0 && s.flutter <= 1, "{s:?}");
