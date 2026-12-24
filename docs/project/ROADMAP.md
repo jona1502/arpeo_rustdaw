@@ -242,7 +242,7 @@ Zuständig für alles, was man sieht und bedient.
 **Ziel** Ein vollwertiger Mix mit fremden Plugins. Aufwand je Spur L, der schwierigste Abschnitt.
 
 ### Spur A
-* [x] CLAP Hosting (VST3 und LV2 noch zu prüfen)
+* [x] CLAP und LV2 Hosting (VST3 noch zu prüfen)
 * [x] Plugin Scan in einem eigenen Prozess, Absturz Isolation
 * [x] Plugin Zustand speichern und laden
 * [ ] Automatischer Latenzausgleich im ganzen Graph

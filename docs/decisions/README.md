@@ -59,6 +59,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0055 | Latenzausgleich der Inserts (braucht Spur A) | [0055-latenzausgleich.md](0055-latenzausgleich.md) |
 | 0056 | Projektdatei Format (Vorschlag, braucht beide) | [0056-projektdatei.md](0056-projektdatei.md) |
 | 0057 | Plugins im Song (CLAP, `model` braucht beide) | [0057-plugins-im-song.md](0057-plugins-im-song.md) |
+| 0058 | LV2 Plugins | [0058-lv2.md](0058-lv2.md) |
 
 ## Vorlage
 
