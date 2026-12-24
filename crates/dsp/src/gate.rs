@@ -375,6 +375,7 @@ impl Effect for Gate {
 mod tests {
     use super::*;
     use crate::testutil::{SR, rms, sine, to_db, turn_click};
+    use std::f32::consts::TAU;
 
     fn db_to_lin(db: f32) -> f32 {
         10f32.powf(db / 20.0)
@@ -671,5 +672,41 @@ mod tests {
         };
         assert_eq!(hit(true), hit(false));
         assert!(hit(true)[60] > 0.49);
+    }
+
+    /// Schlaege im Takt oeffnen so schnell wie eingestellt, auch waehrend sich die Schwelle
+    /// staendig bewegt, hart und als Expander.
+    #[test]
+    fn hits_stay_fast_while_the_threshold_moves() {
+        // Alle 125 ms ein Schlag, der in 20 ms auf ein Zehntel faellt.
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| {
+                let t = (i % 6_000) as f32 / SR;
+                0.5 * 10f32.powf(-t / 0.02) * (TAU * 200.0 * t).cos()
+            })
+            .collect();
+        for ratio in [4.0, 100.0] {
+            let play = |moving: bool| {
+                let mut g = Gate::new(SR);
+                g.set_attack_ms(0.5);
+                g.set_hold_ms(5.0);
+                g.set_release_ms(20.0);
+                g.set_ratio(ratio);
+                let (mut l, mut r) = (input.clone(), input.clone());
+                for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                    let sway = if moving { (n as f32 * 0.3).sin() } else { 0.0 };
+                    g.set_threshold_db(-30.0 + sway);
+                    g.process(l, r);
+                }
+                l
+            };
+            let (still, moving) = (play(false), play(true));
+            for hit in 1..8 {
+                // 0,5 bis 1,5 ms nach dem Schlag.
+                let part = hit * 6_000 + 24..hit * 6_000 + 72;
+                let (a, b) = (rms(&moving[part.clone()]), rms(&still[part]));
+                assert!(a > 0.9 * b, "Ratio {ratio}, Schlag {hit}: {a} statt {b}");
+            }
+        }
     }
 }
