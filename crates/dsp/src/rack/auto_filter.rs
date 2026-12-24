@@ -299,7 +299,9 @@ impl RackEffect for AutoFilter {
 mod tests {
     use super::*;
     use crate::rack::checks;
-    use crate::testutil::{SR, gain_db_at, max_step, noise, rms, run_with_change, sine, to_db};
+    use crate::testutil::{
+        SR, gain_db_at, max_step, noise, rms, run_with_change, sine, to_db, turn_click,
+    };
 
     fn build(values: [f32; PARAMS.len()]) -> AutoFilter {
         let mut fx = AutoFilter::new(SR);
@@ -444,5 +446,22 @@ mod tests {
     #[test]
     fn every_knob_turns_both_ways_without_a_click() {
         crate::rack::checks::turn_every_knob(|| Box::new(AutoFilter::new(SR)));
+    }
+
+    #[test]
+    fn jumping_the_resonance_does_not_click() {
+        for hz in [41.3, 223.7] {
+            for kind in 0..3 {
+                let make = || {
+                    let mut fx = AutoFilter::new(SR);
+                    fx.set_param(0, kind as f32);
+                    fx.set_param(1, 2_500.0);
+                    fx.set_param(8, 1.0);
+                    fx
+                };
+                let click = turn_click(make, |fx, t| fx.set_param(2, t), hz);
+                assert!(click < 1.0, "Art {kind}, {hz} Hz: {click}");
+            }
+        }
     }
 }
