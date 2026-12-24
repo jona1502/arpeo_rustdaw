@@ -98,6 +98,7 @@ pub(crate) fn check_row(id: &'static str, label: &str, on: bool, t: &Theme) -> S
         .gap(px(10.0))
         .child(
             div()
+                .debug_selector(|| format!("{id}-box"))
                 .flex_none()
                 .size(px(14.0))
                 .rounded(px(3.0))
@@ -105,7 +106,11 @@ pub(crate) fn check_row(id: &'static str, label: &str, on: bool, t: &Theme) -> S
                 .border_color(Hsla::from(if on { t.accent } else { t.border_strong }))
                 .bg(Hsla::from(if on { t.accent } else { t.control })),
         )
-        .child(label.to_owned())
+        .child(
+            div()
+                .debug_selector(|| format!("{id}-label"))
+                .child(label.to_owned()),
+        )
 }
 
 fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> Stateful<Div> {

@@ -15,6 +15,7 @@ use crate::fx_values::FxValues;
 use crate::persist::Moved;
 use crate::persist::document::{Parts, build};
 use crate::song::freeze::FrozenTracks;
+use crate::tune_melody::Leads;
 
 impl SongPage {
     /// Zählt die Projektwechsel. Ein Auftrag im Hintergrund merkt sich den Wert beim Start,
@@ -143,6 +144,8 @@ impl SongPage {
         *self.assets.borrow_mut() = assets;
         self.project = loaded(document.project.clone());
         self.frozen = FrozenTracks::take_from(&mut self.project);
+        let values = crate::persist::document::fx_values(&self.project, &document.inserts);
+        self.frozen.set_leads(Leads::read(&self.project, &values));
         // Eingefroren gilt nur beim Tempo der Datei, das alte Projekt hatte ein anderes.
         self.tempo_bpm = self.project.tempo_map.tempo_at(Tick::ZERO) as f32;
         let range = self.project.loop_range;
@@ -208,7 +211,10 @@ mod tests {
             let ids: Vec<TrackId> = page.project().tracks.iter().map(|t| t.id).collect();
             let (kept, stale) = (ids[0], ids[1]);
             for (id, hash) in [
-                (kept, track_hash(page.project(), kept).unwrap()),
+                (
+                    kept,
+                    track_hash(page.project(), kept, &Leads::default()).unwrap(),
+                ),
                 (stale, 7),
             ] {
                 page.frozen.insert(

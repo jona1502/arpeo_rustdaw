@@ -815,10 +815,11 @@ fn the_hash_of_a_frozen_track_survives_the_round_trip() {
         let first = decode(text.as_bytes(), &root()).expect("decode").document;
         let again = encode(&first, &root()).expect("encode");
         let second = decode(again.as_bytes(), &root()).expect("decode").document;
+        let leads = rustdaw_ui::tune_melody::Leads::default();
         for t in &first.project.tracks {
             assert_eq!(
-                rustdaw_ui::song::freeze::track_hash(&first.project, t.id),
-                rustdaw_ui::song::freeze::track_hash(&second.project, t.id),
+                rustdaw_ui::song::freeze::track_hash(&first.project, t.id, &leads),
+                rustdaw_ui::song::freeze::track_hash(&second.project, t.id, &leads),
                 "Lauf {seed}"
             );
         }
