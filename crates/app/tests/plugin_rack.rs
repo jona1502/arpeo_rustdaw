@@ -295,7 +295,7 @@ fn a_rejected_state_is_kept_until_the_user_changes_something() {
     rack.refresh(Duration::from_secs(5));
     assert_eq!(
         rack.states(),
-        [broken.clone()],
+        std::slice::from_ref(&broken),
         "Speichern lässt ihn stehen"
     );
     rack.set_param(1, LEVEL, 0.25);
