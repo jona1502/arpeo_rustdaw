@@ -242,6 +242,7 @@ pub fn run_with_detector(
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
+            midi: Arc::new(song::midi_files::NoMidiFiles),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
         },
@@ -283,6 +284,8 @@ pub struct Ports {
     pub freezer: Arc<dyn song::freeze::TrackFreezer>,
     /// Exportiert den Song (ADR 0054).
     pub exporter: Arc<dyn song::export::Exporter>,
+    /// Liest und schreibt MIDI Dateien (ADR 0069).
+    pub midi: Arc<dyn song::midi_files::MidiFiles>,
     /// Suche nach fremden Plugins für den Bereich "Plugins" der Einstellungen (siehe
     /// [`plugin_settings::PluginPort`]).
     pub plugins: Rc<dyn plugin_settings::PluginPort>,
@@ -310,6 +313,7 @@ impl Default for Ports {
             stretcher: Arc::new(song::stretch::NoStretcher),
             freezer: Arc::new(song::freeze::NoFreezer),
             exporter: Arc::new(song::export::NoExporter),
+            midi: Arc::new(song::midi_files::NoMidiFiles),
             plugins: Rc::new(plugin_settings::NoPlugins),
             plugin_instances: Rc::new(plugin_instances::NoInstances),
         }
@@ -339,6 +343,7 @@ pub fn run_with_ports(
         stretcher,
         freezer,
         exporter,
+        midi,
         plugins,
         plugin_instances,
         store,
@@ -382,6 +387,7 @@ pub fn run_with_ports(
                         shell.set_clip_stretcher(stretcher, cx);
                         shell.set_track_freezer(freezer, cx);
                         shell.set_exporter(exporter);
+                        shell.set_midi_files(midi, cx);
                         shell.set_plugin_instances(plugin_instances);
                         shell.set_plugin_port(plugins);
                         shell.set_project_store(store);

@@ -67,6 +67,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0063 | Sidechain und weitere Ausgänge der Plugins | [0063-sidechain-und-ausgaenge.md](0063-sidechain-und-ausgaenge.md) |
 | 0065 | Presets von CLAP und aus Dateien | [0065-presets-aus-dateien-und-clap.md](0065-presets-aus-dateien-und-clap.md) |
 | 0066 | Studio Effekte mit gemeinsamer Reglertabelle | [0066-studio-effekte.md](0066-studio-effekte.md) |
+| 0069 | MIDI Dateien lesen und schreiben | [0069-midi-dateien.md](0069-midi-dateien.md) |
 
 ## Vorlage
 

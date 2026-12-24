@@ -37,6 +37,8 @@ pub mod loudness_port;
 pub mod master_model;
 pub mod master_sync;
 pub mod metronome;
+#[cfg(feature = "gui")]
+pub mod midi_files;
 pub mod midi_input;
 pub mod migrate;
 pub mod offline;
