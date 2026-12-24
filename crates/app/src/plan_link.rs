@@ -880,6 +880,42 @@ mod tests {
         assert_eq!(params(&drain(&mut rx)), vec![(0, -9.0), (0, -10.0)]);
     }
 
+    /// Eine gelöschte Lane schickt die Art noch einmal. Die Engine behält dabei die laufende
+    /// Instanz, ein zurückgehaltener Wert käme mitten in der Aufnahme an.
+    #[test]
+    fn a_removed_lane_does_not_let_a_held_value_through() {
+        let limiter = InsertKind::Limiter;
+        // Die Lane führt Parameter 1, den die Oberfläche nie gesetzt hat.
+        let (out, mut inbox, mut tx, mut rx) = with_insert_lane(1);
+        out.send_master(limiter_slot()[0].slots);
+        let mut both = insert_plan(2, Some(1));
+        both.lanes.push(PlanLane {
+            id: 6,
+            target: PlanTarget::MasterInsert {
+                slot: 0,
+                param: 1,
+                kind: limiter,
+            },
+            ..both.lanes[0].clone()
+        });
+        out.send_plan(both, vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -13.0);
+        drain(&mut rx);
+        inbox.set_hold(Some(|_, param| param == 0));
+        inbox.set_insert_param(&mut tx, TrackId(4), 0, limiter, 0, -3.0);
+        inbox.set_master_insert_param(&mut tx, 0, limiter, 0, -4.0);
+        out.send_plan(insert_plan(3, None), vec![TrackId(4)]);
+        inbox.deliver(&mut tx);
+        let sent = drain(&mut rx);
+        assert_eq!(kinds(&sent), vec![Some(limiter); 2], "Spur und Master");
+        let held: Vec<_> = params(&sent).into_iter().filter(|p| p.0 == 0).collect();
+        assert!(held.is_empty(), "{held:?} kam durch");
+        inbox.set_hold(None);
+        inbox.deliver(&mut tx);
+        assert_eq!(params(&drain(&mut rx)), vec![(0, -3.0), (0, -4.0)]);
+    }
+
     #[test]
     fn a_gone_bridge_is_reported_to_the_sender() {
         let (out, inbox) = plan_channel();

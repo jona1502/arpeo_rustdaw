@@ -30,6 +30,7 @@ use crate::audio_conf::AudioConf;
 use crate::capture::{CaptureWorker, Saved};
 use crate::input_channels::InputChannels;
 use crate::insert_params::switches_latency;
+use crate::insert_sync::Hold;
 use crate::latency::frames_to_micros;
 use crate::loudness::{LoudnessReader, LoudnessWorker};
 use crate::midi_input::{MidiBackend, MidiHub, NoMidi};
@@ -839,6 +840,8 @@ pub struct BridgeCore {
     master_take_active: bool,
     /// Ob eine Aufnahme vom Eingang läuft.
     input_take_active: bool,
+    /// Welche Regler die Latenz ihres Effekts ändern.
+    latency_params: Hold,
     /// Hinweis, dass eine Latenz erst nach der Aufnahme umschaltet: `None` noch nicht gegeben,
     /// `Some(true)` wartet auf die Oberfläche.
     latency_hint: Option<bool>,
@@ -931,6 +934,7 @@ impl BridgeCore {
             master_take_active: false,
             input_take_active: false,
             latency_hint: None,
+            latency_params: switches_latency,
             master_take_starts: VecDeque::new(),
             master_take_failed: Vec::new(),
             audio_log_pending: VecDeque::new(),
@@ -1163,14 +1167,14 @@ impl BridgeCore {
             self.latency_hint = None;
         }
         if let Some(plans) = &mut self.plans {
-            plans.set_hold(recording.then_some(switches_latency));
+            plans.set_hold(recording.then_some(self.latency_params));
         }
     }
 
     /// Merkt den Hinweis vor, wenn dieser Wert warten muss.
     fn hint_latency(&mut self, kind: InsertKind, param: u8) {
         let recording = self.input_take_active || self.master_take_active;
-        if recording && switches_latency(kind, param) {
+        if recording && (self.latency_params)(kind, param) {
             self.latency_hint.get_or_insert(true);
         }
     }
@@ -3942,45 +3946,83 @@ mod tests {
         assert!((limited - 0.8 * ceiling).abs() < 0.01, "{limited}");
     }
 
-    /// Jeder Regler der Studio Effekte, der die Latenz ändert, wartet auf das Ende der Aufnahme.
+    /// Die Verdrahtung der Sperre, geprüft an der Obergrenze des Limiters: sie steht hier für einen
+    /// Regler, der die Latenz ändert, und ist am Pegel zu hören.
     #[test]
-    fn no_latency_switches_during_a_take() {
-        use rustdaw_engine::InsertTarget;
-        for &rack in rustdaw_dsp::rack::RackKind::ALL {
-            let kind = InsertKind::Rack(rack);
-            let switch = (0..kind.param_count()).find(|&p| switches_latency(kind, p));
-            let Some(param) = switch else {
-                continue;
-            };
+    fn a_latency_value_waits_for_the_end_of_every_take_and_says_so() {
+        let limiter = InsertKind::Limiter;
+        for (master_slot, master_take) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let what = format!("Master Platz {master_slot}, Master Aufnahme {master_take}");
             let (mut core, mut engine) = BridgeCore::demo(SR);
+            core.latency_params = |kind, param| (kind, param) == (InsertKind::Limiter, 0);
             let (out, inbox) = crate::plan_link::plan_channel();
             core.connect_plans(inbox);
-            let mut slots = limiter_on(4, 0);
-            slots.slots[0] = Some((kind, false));
-            out.send_inserts(vec![slots]);
+            if master_slot {
+                out.send_master(limiter_on(0, 0).slots);
+            } else {
+                out.send_inserts(vec![limiter_on(4, 0)]);
+            }
             out.send_plan(dc_plan(1), vec![TrackId(4)]);
             let _ = events(&mut core);
             core.send(Command::Play);
-            let _ = last_left(&mut engine, 9_600);
-            let chain = core.insert_target(Some(TrackId(4))).expect("Kette");
-            assert!(matches!(chain, InsertTarget::Plan(_)));
-            let before = engine.latency_samples();
-            core.set_input_take(true);
-            core.set_insert_param(TrackId(4), 0, kind, param, 1.0);
-            let _ = events(&mut core);
-            let _ = last_left(&mut engine, 9_600);
-            assert_eq!(
-                engine.latency_samples(),
-                before,
-                "{kind:?} waehrend der Aufnahme"
-            );
-            assert!(core.take_latency_hint().is_some());
-            assert_eq!(core.take_latency_hint(), None, "nur einmal je Aufnahme");
-            core.set_input_take(false);
-            let _ = events(&mut core);
-            let _ = last_left(&mut engine, 9_600);
-            assert_ne!(engine.latency_samples(), before, "{kind:?} danach");
+            let turn = |core: &mut BridgeCore, db: f32| {
+                if master_slot {
+                    core.set_master_insert_param(0, limiter, 0, db);
+                } else {
+                    core.set_insert_param(TrackId(4), 0, limiter, 0, db);
+                }
+            };
+            let hear = |core: &mut BridgeCore, engine: &mut Engine| {
+                let _ = events(core);
+                last_left(engine, 4_800)
+            };
+            turn(&mut core, -20.0);
+            let before = hear(&mut core, &mut engine);
+            assert_eq!(core.take_latency_hint(), None, "{what}: ohne Aufnahme");
+
+            let dir = std::env::temp_dir().join(format!(
+                "arpeo-latency-hold-{}-{master_slot}",
+                std::process::id()
+            ));
+            if master_take {
+                core.start_master_take_in(Some(dir.clone()));
+            } else {
+                core.set_input_take(true);
+            }
+            // Derselbe Wert noch einmal, etwa aus einem Preset: es wartet nichts.
+            turn(&mut core, -20.0);
+            assert_eq!(core.take_latency_hint(), None, "{what}: unverändert");
+            turn(&mut core, -40.0);
+            let during = hear(&mut core, &mut engine);
+            assert!((during - before).abs() < 1e-4, "{what}: {before} {during}");
+            assert!(core.take_latency_hint().is_some(), "{what}");
+            turn(&mut core, -39.0);
+            assert_eq!(core.take_latency_hint(), None, "{what}: nur einmal");
+
+            if master_take {
+                core.stop_master_take();
+            } else {
+                core.set_input_take(false);
+            }
+            let after = hear(&mut core, &mut engine);
+            assert!(after < 0.5 * before, "{what}: {before} {after}");
+            let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Die Brücke sperrt genau die Regler, die ihr Effekt als solche ausweist.
+    #[test]
+    fn the_bridge_holds_the_params_that_switch_the_latency() {
+        let (core, _engine) = BridgeCore::demo(SR);
+        for &rack in rustdaw_dsp::rack::RackKind::ALL {
+            for (param, p) in (0..).zip(rack.params()) {
+                let held = (core.latency_params)(InsertKind::Rack(rack), param);
+                assert_eq!(held, p.latency, "{rack:?} {param}");
+            }
+        }
+        assert!(!(core.latency_params)(InsertKind::Limiter, 0));
     }
 
     /// Positionen in den Ereignissen.
