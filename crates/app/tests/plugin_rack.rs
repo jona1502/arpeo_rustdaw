@@ -71,6 +71,7 @@ fn plugin(id: &str, instance: u64) -> PluginRef {
         path: built().join("examples/libtest_plugins.so"),
         instance,
         instrument: id == SYNTH,
+        cables: Default::default(),
     }
 }
 
@@ -223,6 +224,7 @@ fn vst3_gain(instance: u64) -> PluginRef {
         path: bundle,
         instance,
         instrument: false,
+        cables: Default::default(),
     }
 }
 

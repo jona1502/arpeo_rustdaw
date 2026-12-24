@@ -21,6 +21,8 @@ pub enum RouteError {
     SelfRoute,
     /// Das Ziel ist keine Bus Spur.
     NotBus,
+    /// Das Ziel spielt Noten und nimmt kein Audio.
+    NoAudio,
     /// Das Ziel führt über seine Ausgänge zurück zur Spur.
     Cycle,
 }
@@ -33,6 +35,7 @@ impl fmt::Display for RouteError {
             RouteError::UnknownTarget => "Ziel fehlt",
             RouteError::SelfRoute => "eigene Spur",
             RouteError::NotBus => "kein Bus",
+            RouteError::NoAudio => "nimmt kein Audio",
             RouteError::Cycle => "Kreis",
         })
     }

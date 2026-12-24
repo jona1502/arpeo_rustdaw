@@ -85,6 +85,7 @@ impl Choice {
                     path: p.entry.path.clone(),
                     instance: new_instance(),
                     instrument: p.instrument(),
+                    cables: Default::default(),
                 }),
             },
         }

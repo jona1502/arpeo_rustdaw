@@ -415,6 +415,7 @@ mod tests {
             path: "/p/x.clap".into(),
             instance: 7,
             instrument: false,
+            cables: Default::default(),
         };
         let slot = Slot::Plugin {
             name: "X".into(),

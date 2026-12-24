@@ -701,6 +701,7 @@ fn plugin_states_open_and_save_with_the_project(cx: &mut TestAppContext) {
             path: "/p/x.clap".into(),
             instance: 7,
             instrument: false,
+            cables: Default::default(),
         }),
     };
     document.plugins = vec![plugin_state(7, 1)];
@@ -842,6 +843,7 @@ fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
             path: "/x.clap".into(),
             instance: 5,
             instrument: false,
+            cables: Default::default(),
         }),
     };
     let target = AutoTarget::Insert {
@@ -909,6 +911,7 @@ fn a_preset_is_picked_in_the_effect_window(cx: &mut TestAppContext) {
             path: "/x.vst3".into(),
             instance: 5,
             instrument: false,
+            cables: Default::default(),
         }),
     };
     put(&store, "/p.rustdaw", document, &[]);
