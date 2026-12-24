@@ -3659,6 +3659,8 @@ impl Shell {
 
     /// Bewegt die Position im Verlauf per Taste (Pfeile, Pos1, Ende).
     pub(crate) fn navigate_history(&mut self, nav: HistoryNav, cx: &mut Context<Self>) {
+        // Vor dem Ziel, sonst zählt der Schritt der laufenden Bewegung nicht mit.
+        self.state.finish_gestures();
         let target = self.history_list.get(self.state.history()).target(nav);
         self.jump_to_history(target, cx);
     }
