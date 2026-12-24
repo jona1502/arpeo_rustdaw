@@ -297,7 +297,7 @@ impl Effect for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{max_step, run_with_change, sine};
+    use crate::testutil::{max_step, run_with_change, sine, turn_click};
 
     use crate::testutil::SR;
 
@@ -516,5 +516,22 @@ mod tests {
         let out = run_with_change(&mut d, &input, 4920, |d| d.set_damping_hz(20_000.0));
         let step = max_step(&out[4000..]);
         assert!(step < 0.02, "Sprung bei der Daempfung: {step}");
+    }
+
+    #[test]
+    fn turning_the_time_quickly_does_not_click() {
+        for hz in [41.3, 223.7, 501.9] {
+            for (low, high) in [(1.0f32, 2_000.0f32), (20.0, 45.0)] {
+                let make = || {
+                    let mut d = Delay::new(SR, SR, 2_000.0);
+                    d.set_mix(1.0);
+                    d.set_feedback(0.7);
+                    d
+                };
+                let set = |d: &mut Delay, t: f32| d.set_time_ms(low * (high / low).powf(t));
+                let click = turn_click(make, set, hz);
+                assert!(click < 1.0, "{hz} Hz, {low} bis {high} ms: {click}");
+            }
+        }
     }
 }
