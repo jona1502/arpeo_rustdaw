@@ -392,7 +392,7 @@ impl Declick {
 
     /// Prueft die Stelle `at` eines Kanals und repariert sie, wenn sie ein Knackser ist.
     fn inspect(ch: &mut Channel, work: &mut Work, sizes: &Sizes, at: usize, limits: Limits) {
-        ch.rejected *= limits.forget;
+        ch.rejected = flush_denormal(ch.rejected * limits.forget);
         if ch.skip > 0 {
             ch.skip -= 1;
             return;
