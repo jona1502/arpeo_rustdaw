@@ -996,4 +996,4 @@ async fn save(this: &WeakEntity<Shell>, save_as: bool, cx: &mut AsyncWindowConte
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

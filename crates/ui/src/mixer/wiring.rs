@@ -83,6 +83,7 @@ impl MixerEdit {
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
             MixerEvent::ToggleMonitor { .. }
+            | MixerEvent::MidiMenu { .. }
             | MixerEvent::OpenEffect { .. }
             | MixerEvent::FxDrop { .. }
             | MixerEvent::OpenMasterEffect { .. }

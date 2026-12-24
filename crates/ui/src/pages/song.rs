@@ -31,6 +31,7 @@ use rustdaw_protocol::Event;
 
 use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
 use crate::history::{AddTrackEdit, Edit, SetTrackColorEdit, TrackFlag, TrackFlagEdit};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::FADER_RESET_DB;
 use crate::mixer::strip::SetVolumeEdit;
 use crate::song::asset_peaks::AssetPeaks;
@@ -117,6 +118,13 @@ mod transients;
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
+    /// Rechtsklick auf einen Lautstärkeregler: das Menü "MIDI zuweisen" (ADR 0071).
+    MidiMenu {
+        /// Der Regler.
+        target: ControlTarget,
+        /// Die Stelle des Klicks im Fenster.
+        at: Point<Pixels>,
+    },
     /// "I" einer Spur im Spurkopf wurde geklickt. Die Shell schaltet den Zustand um.
     ToggleMonitor(TrackId),
     /// Die Seite hat ihr Projekt geändert. Der Edit ist schon angewendet, die Shell zeichnet

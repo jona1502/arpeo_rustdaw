@@ -770,8 +770,8 @@ fn the_beat_pattern_belongs_to_the_project(cx: &mut TestAppContext) {
 
 /// Ein laufendes Plugin mit der Instanz 5 und einem Regler von -10 bis 10.
 #[derive(Default)]
-struct OnePlugin(
-    std::cell::RefCell<Vec<(u32, f64)>>,
+pub(in crate::shell) struct OnePlugin(
+    pub std::cell::RefCell<Vec<(u32, f64)>>,
     std::cell::Cell<Option<usize>>,
 );
 

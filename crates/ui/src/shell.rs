@@ -43,6 +43,7 @@ use crate::commands::{
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::midi_learn::{ControlMove, MidiControl};
 use crate::song::freeze::{SlotValues, TrackFreezer};
 use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
 use crate::song::warp::{WarpItem, WarpPlan, plan_drop, warp_message, without_stretched};
@@ -597,6 +598,16 @@ impl ShellState {
         self.link.take_played_notes()
     }
 
+    /// Die bewegten Controller, siehe [`EngineLink::take_controls`].
+    pub fn take_controls(&mut self) -> Vec<ControlMove> {
+        self.link.take_controls()
+    }
+
+    /// Beansprucht Controller für die Oberfläche, siehe [`EngineLink::claim_controls`].
+    pub fn claim_controls(&mut self, controls: &[MidiControl], learning: bool) {
+        self.link.claim_controls(controls, learning);
+    }
+
     /// Spielt eine Live Note auf dem Instrument einer Spur (ADR 0045).
     pub fn live_note(&mut self, msg: crate::link::LiveMsg) {
         self.link.live_note(msg);
@@ -650,6 +661,7 @@ impl ShellState {
 mod export;
 #[cfg(test)]
 mod loop_record_tests;
+pub(crate) mod midi;
 mod pads;
 mod project;
 mod record;
@@ -815,6 +827,8 @@ pub struct Shell {
     lane_params_of: Option<(u64, u64)>,
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
+    /// MIDI Zuweisungen und Lernen, siehe [`midi`].
+    midi_learn: midi::MidiLearn,
     _poller: Task<()>,
 }
 
@@ -885,6 +899,7 @@ impl Shell {
                 }
                 SongEvent::AddSendTrack(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Volume(edit) => {
+                    shell.finish_midi_gestures(cx);
                     shell.rec_control(
                         AutoTarget::TrackVolume(edit.track),
                         record::level_frac(edit.to),
@@ -906,6 +921,7 @@ impl Shell {
                 SongEvent::MasterBypass { slot } => {
                     shell.apply_mixer(&MixerEvent::MasterBypass { slot: *slot }, cx)
                 }
+                SongEvent::MidiMenu { target, at } => shell.open_midi_menu(*target, *at, cx),
                 SongEvent::MasterVolume(db) => shell.set_master_db(*db, cx),
                 SongEvent::DetectTempo(Some(path)) => {
                     let targets = shell.song_page.read(cx).tempo_target_clips(path);
@@ -1097,6 +1113,7 @@ impl Shell {
             lane_params: Arc::default(),
             lane_params_of: None,
             files: ProjectFiles::new(),
+            midi_learn: midi::MidiLearn::default(),
             _poller: poller,
         };
         shell.reset_saved_state(cx);
@@ -1141,6 +1158,7 @@ impl Shell {
         self.sync_chords(cx);
         self.sync_typing(cx);
         self.sync_midi(cx);
+        self.midi_tick(now, cx);
         self.sync_live_take(cx);
         self.sync_spectrum(dt, cx);
         self.collect_recordings(cx);
@@ -2615,6 +2633,11 @@ impl Shell {
 
     /// Wendet eine Änderung aus dem Mixer über die Song Seite an und zeichnet sie auf.
     pub(crate) fn apply_mixer(&mut self, event: &MixerEvent, cx: &mut Context<Self>) {
+        if let MixerEvent::MidiMenu { target, at } = *event {
+            self.open_midi_menu(target, at, cx);
+            return;
+        }
+        self.finish_midi_gestures(cx);
         // Pegel, Pan, Send und Mute sind Regler für die Aufnahme von Automation, vor dem Wert.
         self.rec_mixer_event(event, cx);
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
@@ -3419,6 +3442,7 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        self.finish_midi_gestures(cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
@@ -3428,6 +3452,7 @@ impl Shell {
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        self.finish_midi_gestures(cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
@@ -3680,6 +3705,8 @@ impl Render for Shell {
             self.track_settings
                 .render(&settings_infos, &project, &t, window, cx)
         };
+        let midi_menu = self.midi_menu(cx);
+        let midi_banner = self.midi_banner(cx);
         let frame_overlay = frame::overlay(window, &t, cx);
         let page_view = match self.page {
             Page::Song => self.song_page.clone().into_any_element(),
@@ -3906,6 +3933,8 @@ impl Render for Shell {
             .children(bpm_dialog.map(|d| deferred(d).with_priority(5)))
             .children(stretch_dialog.map(|d| deferred(d).with_priority(5)))
             .children(export_dialog.map(|d| deferred(d).with_priority(5)))
+            .children(midi_menu)
+            .children(midi_banner)
             .children(frame_overlay)
     }
 }

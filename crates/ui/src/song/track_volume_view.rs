@@ -17,8 +17,10 @@ use gpui::{
 use rustdaw_model::{Track, TrackId};
 
 use crate::design::{FONT_SMALL, SLIDER_THUMB, SLIDER_THUMB_RING, SLIDER_TRACK_H};
+use crate::midi_learn::ControlTarget;
 use crate::mixer::format_db;
-use crate::pages::song::SongPage;
+use crate::pages::song::{SongEvent, SongPage};
+use crate::shell::midi::midi_click;
 use crate::theme::Theme;
 use crate::widgets::slider::Scale;
 
@@ -58,7 +60,7 @@ pub fn slider(
     };
     let bounds = bounds.clone();
     let page = cx.entity();
-    div()
+    let slider = div()
         .id(format!("track-volume-{}", id.0))
         .relative()
         .flex_none()
@@ -132,7 +134,15 @@ pub fn slider(
             )
             .absolute()
             .size_full(),
-        )
+        );
+    midi_click(
+        slider,
+        ControlTarget::TrackVolume(id),
+        cx,
+        |_, target, at, cx| {
+            cx.emit(SongEvent::MidiMenu { target, at });
+        },
+    )
 }
 
 /// Der Pegel neben dem Namen, etwa "-6.0 dB", solange der Regler überfahren oder gezogen wird.

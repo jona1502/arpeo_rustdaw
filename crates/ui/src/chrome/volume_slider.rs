@@ -17,7 +17,9 @@ use crate::design::{
     FONT_CHIP, VOLUME_HANDLE, VOLUME_HIT_H, VOLUME_TRACK_H, VOLUME_TRACK_W, VOLUME_TRACK_W_COMPACT,
     VOLUME_VALUE_W,
 };
+use crate::midi_learn::ControlTarget;
 use crate::shell::Shell;
+use crate::shell::midi::with_midi_menu;
 use crate::theme::Theme;
 
 /// Anzahl der Farbstreifen, aus denen die Bahn den Verlauf zusammensetzt.
@@ -153,7 +155,7 @@ pub fn view(props: VolumeProps<'_>, cx: &mut Context<Shell>) -> impl IntoElement
                 shell.nudge_master_db(dy > 0.0, cx);
             }
         }))
-        .child(area)
+        .child(with_midi_menu(area, ControlTarget::MasterVolume, cx))
         .child(
             div()
                 .flex_none()

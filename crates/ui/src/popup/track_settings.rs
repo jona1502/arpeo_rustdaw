@@ -24,6 +24,7 @@ use crate::assets::{Icon, icon};
 use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_RULER, FONT_SMALL, MENU_MAX_H, POPUP_RADIUS};
 use crate::history::TrackFlag;
 use crate::layer;
+use crate::midi_learn::ControlTarget;
 use crate::mixer::view::MixerEvent;
 use crate::mixer::{InsertChoice, clamp_db};
 use crate::palette::OpenCommandPalette;
@@ -32,6 +33,7 @@ use crate::popup::track_settings_logic::{
     add_send_event, color_event, flag_event, info, insert_event, output_event, pan_event, title,
     volume_event,
 };
+use crate::shell::midi::with_midi_menu;
 use crate::shell::{Redo, Shell, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::plugin_choice::{choice, choices};
@@ -1013,7 +1015,11 @@ fn settings_window(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(panel.volume.clone())
+                .child(with_midi_menu(
+                    div().child(panel.volume.clone()),
+                    ControlTarget::TrackVolume(track),
+                    cx,
+                ))
                 .child(value_text(format_db(info.volume_db), &t)),
             &t,
         ))
@@ -1023,7 +1029,11 @@ fn settings_window(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(panel.pan.clone())
+                .child(with_midi_menu(
+                    div().child(panel.pan.clone()),
+                    ControlTarget::TrackPan(track),
+                    cx,
+                ))
                 .child(value_text(format_pan(info.pan), &t)),
             &t,
         ));
