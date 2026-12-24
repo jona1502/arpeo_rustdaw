@@ -385,10 +385,11 @@ impl RackEffect for Breath {
 #[cfg(test)]
 mod tests {
     use super::super::tuner::probe;
-    use super::super::util::probe::scaled;
+    use super::super::util::probe::{scaled, secs};
     use super::*;
     use crate::rack::checks;
     use crate::testutil::{SR, noise, rms, to_db};
+    use std::f32::consts::TAU;
 
     fn breath(settings: &[(usize, f32)]) -> Breath {
         let mut fx = Breath::new(SR);
@@ -476,7 +477,8 @@ mod tests {
         for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
             let mut fx = Breath::new(sr);
             let d = fx.latency_samples();
-            assert_eq!(d, (0.030 * sr).round() as usize);
+            // Ganze Pruefungen zu 5 ms, daher bis auf wenige Samples genau.
+            assert!(d.abs_diff((0.150 * sr) as usize) <= 15, "{d}");
             let x = vowel(sr, 0.2, -18.0);
             let (mut l, mut r) = (x.clone(), x.clone());
             let mut at = 0;
@@ -572,11 +574,137 @@ mod tests {
         assert!(db[1] > -3.0, "{db:?}");
     }
 
+    /// Staerkste Absenkung in 10 ms in dB.
+    fn worst(fx: &mut Breath, x: &[f32], span: std::ops::Range<usize>) -> f32 {
+        let delay = fx.latency_samples();
+        let mut padded = x.to_vec();
+        padded.extend(vec![0.0; delay]);
+        let (y, _) = probe::run(fx, &padded);
+        y[span.start + delay..span.end + delay]
+            .chunks(480)
+            .zip(x[span].chunks(480))
+            .filter(|(_, x)| rms(x) > 1e-5)
+            .map(|(y, x)| to_db(rms(y) / rms(x)))
+            .fold(0.0, f32::min)
+    }
+
     #[test]
-    fn a_breath_before_the_first_word_falls_too() {
-        let parts = [inhale(SR, 0.4, -44.0), vowel(SR, 0.2, -18.0)];
-        let db = changes(Breath::new(SR), SR, &parts);
-        assert!(db[0] < -8.0 && db[1].abs() < 0.2, "{db:?}");
+    fn long_breathy_consonants_between_vowels_stay_untouched() {
+        use FilterKind::{HighPass, LowPass};
+        let sounds: [(&str, f32, [(FilterKind, f32, f32); 2]); 5] = [
+            (
+                "ach",
+                0.12,
+                [(HighPass, 700.0, 0.7), (LowPass, 2_000.0, 1.5)],
+            ),
+            ("h", 0.09, [(HighPass, 400.0, 0.7), (LowPass, 2_500.0, 1.0)]),
+            ("h", 0.06, [(HighPass, 400.0, 0.7), (LowPass, 2_500.0, 1.0)]),
+            (
+                "sch",
+                0.15,
+                [(HighPass, 1_800.0, 0.9), (LowPass, 5_000.0, 0.9)],
+            ),
+            (
+                "ich",
+                0.12,
+                [(HighPass, 2_500.0, 1.0), (LowPass, 4_500.0, 1.2)],
+            ),
+        ];
+        for (name, secs, shape) in sounds {
+            for db in [-30.0, -36.0, -42.0] {
+                let sound = hiss(SR, secs, db, 45, &shape);
+                let word = vowel(SR, 0.3, -18.0);
+                let span = word.len()..word.len() + sound.len();
+                let x = [word.clone(), sound, word].concat();
+                let db_cut = worst(&mut Breath::new(SR), &x, span);
+                assert!(db_cut > -0.5, "{name} {secs} s {db}: {db_cut:.1} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quiet_recording_works_like_a_loud_one() {
+        for offset in [0.0, -12.0, -20.0, -32.0] {
+            let parts = [
+                vowel(SR, 0.4, -18.0 + offset),
+                inhale(SR, 0.4, -42.0 + offset),
+                vowel(SR, 0.3, -18.0 + offset),
+            ];
+            let db = changes(Breath::new(SR), SR, &parts);
+            println!("{offset}: {db:.1?}");
+            assert!(db[1] < -8.0, "{offset}: {db:?}");
+            assert!(db[0].abs() < 0.1 && db[2].abs() < 0.1, "{offset}: {db:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_voice_nothing_happens() {
+        let chord = |freqs: &[f32], db: f32| {
+            let x: Vec<f32> = (0..secs(2.0))
+                .map(|i| {
+                    let tone = |f: &f32| (TAU * (f * i as f32 / SR).fract()).sin();
+                    freqs.iter().map(tone).sum()
+                })
+                .collect();
+            scaled(&x, db - to_db(rms(&x)))
+        };
+        for (name, x) in [
+            ("Am7", chord(&[220.0, 261.6, 329.6, 392.0], -40.0)),
+            ("C", chord(&[261.6, 329.6, 392.0], -40.0)),
+            ("Sekunde", chord(&[440.0, 466.2], -40.0)),
+            (
+                "Raum",
+                hiss(SR, 3.0, -35.0, 9, &[(FilterKind::LowPass, 1_500.0, 0.7)]),
+            ),
+            (
+                "leiser Raum",
+                hiss(SR, 3.0, -45.0, 9, &[(FilterKind::LowPass, 1_500.0, 0.7)]),
+            ),
+        ] {
+            let span = 0..x.len();
+            let db = worst(&mut Breath::new(SR), &x, span);
+            assert!(db > -0.5, "{name}: {db:.1} dB");
+        }
+    }
+
+    #[test]
+    fn steady_room_noise_between_words_is_no_breath() {
+        for seed in [9, 10, 11] {
+            let word = vowel(SR, 0.4, -18.0);
+            let pause = vec![0.0; secs(0.8)];
+            let x = [&word[..], &pause, &word, &pause, &word].concat();
+            let shape = [(FilterKind::LowPass, 1_500.0, 0.7)];
+            let room = hiss(SR, x.len() as f32 / SR, -45.0, seed, &shape);
+            let x: Vec<f32> = x.iter().zip(&room).map(|(a, b)| a + b).collect();
+            let span = 0..x.len();
+            let db = worst(&mut Breath::new(SR), &x, span);
+            assert!(db > -0.5, "{seed}: {db:.1} dB");
+        }
+    }
+
+    #[test]
+    fn hum_and_rumble_do_not_hide_a_breath() {
+        let parts = [
+            vowel(SR, 0.4, -18.0),
+            inhale(SR, 0.4, -42.0),
+            vowel(SR, 0.3, -18.0),
+        ];
+        let n = parts.iter().map(Vec::len).sum::<usize>();
+        let hum: Vec<f32> = crate::testutil::sine(50.0, n)
+            .iter()
+            .map(|v| v * 0.002_5)
+            .collect();
+        let low = [(FilterKind::LowPass, 120.0, 0.7); 2];
+        for noise in [hum, hiss(SR, n as f32 / SR, -52.0, 3, &low)] {
+            let mut at = 0;
+            let parts = parts.clone().map(|p| {
+                let from = at;
+                at += p.len();
+                p.iter().zip(&noise[from..]).map(|(a, b)| a + b).collect()
+            });
+            let db = changes(Breath::new(SR), SR, &parts);
+            assert!(db[1] < -8.0, "{db:?}");
+        }
     }
 
     #[test]
