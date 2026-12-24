@@ -12,6 +12,7 @@
 
 pub mod cache;
 pub mod catalog;
+mod clap_presets;
 pub mod clap_scan;
 pub mod client;
 pub mod control;
@@ -25,6 +26,7 @@ pub mod lv2;
 mod lv2_presets;
 mod lv2_ui;
 pub mod plugin_host;
+mod preset_files;
 pub mod private_fs;
 pub mod record;
 pub mod scanner;

@@ -114,7 +114,7 @@ pub const PARAMS: [Param; 31] = [
     Param::toggle("H", true),
     Param::percent("Flex", 0.0),
     Param::linear("Vibrato", (-12.0, 12.0), 0.0, Unit::None),
-    Param::choice("Live", &["Aus", "An"], 0),
+    Param::choice("Live", &["Aus", "An"], 0).with_latency(),
 ];
 const MODE: usize = 0;
 const KEY: usize = 1;

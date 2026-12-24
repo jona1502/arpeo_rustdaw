@@ -16,7 +16,7 @@
 
 use rustdaw_engine::{Command, CommandSender, INSERT_SLOTS, InsertKind, InsertTarget};
 
-use crate::insert_sync::{SlotState, install, resolve};
+use crate::insert_sync::{Hold, SlotState, install, resolve};
 use crate::plugin_rack::PluginRack;
 
 /// Soll aller Master Plätze (A bis J), je Platz Art und Bypass wie bei den Spuren.
@@ -59,6 +59,8 @@ pub struct MasterMirror {
     params: [Option<Knobs>; INSERT_SLOTS],
     /// Ist Stand der Engine je Platz.
     engine: [Sent; INSERT_SLOTS],
+    /// Werte, die gerade nicht an die Engine dürfen.
+    hold: Option<Hold>,
 }
 
 /// Reglerwerte eines Platzes mit der Art, zu der sie gehören, `None` für einen nie gesetzten
@@ -129,6 +131,11 @@ impl MasterMirror {
     /// Leerer Abgleich: alle Plätze leer, in Modell und Engine.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Wie `InsertMirror::set_hold`.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.hold = hold;
     }
 
     /// Übernimmt Art und Bypass aller Master Plätze aus dem Modell.
@@ -217,13 +224,16 @@ impl MasterMirror {
             }
             // Gegen den Ist Stand nach einem Wechsel der Art in diesem Abgleich.
             let sent_params: &[Option<f32>] = if sent.kind == kind { &sent.params } else { &[] };
+            let hold = self.hold.filter(|_| sent.kind == kind);
             for (i, value) in values.iter().enumerate() {
                 let Some(value) =
                     value.filter(|v| sent_params.get(i).copied().flatten() != Some(*v))
                 else {
                     continue;
                 };
-                if let Ok(param) = u8::try_from(i) {
+                if let Ok(param) = u8::try_from(i)
+                    && !hold.is_some_and(|held| held(*k, param))
+                {
                     out.push(MasterChange::Param { slot, param, value });
                 }
             }

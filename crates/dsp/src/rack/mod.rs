@@ -3,6 +3,17 @@
 //! Die Engine baut sie ausserhalb des Audio Threads, `app` leitet die Automation aus der Tabelle
 //! ab und die Oberflaeche ihre Regler. Ein neuer Effekt braucht nur seine Datei und einen
 //! Eintrag in der Liste der Arten.
+//!
+//! **Latenz (ADR 0074).** Sie ist fest oder folgt einem Regler, dem mit [`Param::latency`]:
+//!
+//! * `latency_samples` meldet den neuen Wert direkt nach `set_param`, nie mehr als
+//!   `max_latency_samples`. `process` und `reset` aendern ihn nicht.
+//! * Wird die Latenz kleiner, stimmt der Ausgang ab dem naechsten Sample.
+//! * Wird sie groesser, stimmt er spaetestens, wenn so viele Samples gelaufen sind, wie dazukamen.
+//! * Der Ausgang darf beim Umschalten springen: die Engine blendet den Effekt vorher aus und
+//!   danach wieder ein.
+//!
+//! Einen solchen Regler hat ein Effekt hoechstens einmal, und er laesst sich nicht automatisieren.
 
 use crate::effect::Effect;
 
@@ -16,6 +27,8 @@ pub mod amp;
 pub mod auto_filter;
 /// Bass durch Obertoene auf kleinen Lautsprechern hoerbar machen.
 pub mod bass_enhancer;
+/// Atemgeraeusche zwischen den Worten einer Stimme senken.
+pub mod breath;
 /// Hochpass, Gate, EQ und Kompressor in einem.
 pub mod channel_strip;
 /// Waerme und Uebersprechen eines Mischpults.
@@ -34,6 +47,8 @@ pub mod hum_remover;
 pub mod imager;
 /// Leises anheben und Lautes senken mit zwei Reglern.
 pub mod level_lift;
+/// Equalizer ohne Phasendrehung.
+pub mod linear_eq;
 /// Lautheit mit fester Obergrenze.
 pub mod maximizer;
 /// Kompressor mit vier Baendern.
@@ -42,14 +57,22 @@ pub mod multiband;
 pub mod noise_fader;
 /// Sanfter EQ, der im selben Bereich zugleich hebt und senkt.
 pub mod passive_eq;
+/// Verzerrer nach Art von Bodenpedalen.
+pub mod pedal;
 /// Tonhoehe und Formanten verschieben.
 pub mod pitch_shifter;
 /// Hallplatte.
 pub mod plate;
 /// Vorverstaerker mit drei EQ Baendern nach Art der Konsolen aus den Siebzigern.
 pub mod preamp73;
+/// Fuenf Baender mit Obertoenen und Breite auffrischen.
+pub mod refresher;
 /// Haelt eine Stimme auf gleichem Pegel.
 pub mod rider;
+/// Raumhall durch Faltung mit berechneten Raeumen.
+pub mod room;
+/// Aus Mono ein breites Stereosignal machen, das in Mono unveraendert bleibt.
+pub mod stereo_maker;
 /// Klang einer Bandmaschine.
 pub mod tape;
 /// Echo mit Bandklang.
@@ -100,6 +123,8 @@ pub struct Param {
     pub default: f32,
     pub map: Map,
     pub unit: Unit,
+    /// Ob der Regler die Latenz des Effekts aendert, siehe Moduldoku.
+    pub latency: bool,
 }
 
 impl Param {
@@ -113,6 +138,7 @@ impl Param {
             default,
             map: Map::Linear,
             unit,
+            latency: false,
         }
     }
 
@@ -151,6 +177,15 @@ impl Param {
         }
     }
 
+    /// Derselbe Regler, er aendert aber die Latenz des Effekts.
+    #[must_use]
+    pub const fn with_latency(self) -> Self {
+        Self {
+            latency: true,
+            ..self
+        }
+    }
+
     /// `value` im Bereich, bei einer Wahl auf eine Stufe gerundet. Nicht endlich ergibt `None`.
     #[must_use]
     pub fn accept(&self, value: f32) -> Option<f32> {
@@ -172,13 +207,13 @@ pub trait RackEffect: Effect + Send {
     /// ein fremder Index oder ein nicht endlicher Wert aendert nichts. Stetige Werte gleiten.
     fn set_param(&mut self, index: usize, value: f32);
 
-    /// Verzoegerung in Samples. Fest nach dem Bau, ausser ein Schalter wie "Live" aendert sie,
-    /// dann gilt der neue Wert sofort nach [`RackEffect::set_param`].
+    /// Verzoegerung in Samples. Aendert sich nur mit einem Regler mit [`Param::latency`].
     fn latency_samples(&self) -> usize {
         0
     }
 
-    /// Groesste Verzoegerung in Samples, die ein Schalter einstellen kann.
+    /// Groesste Verzoegerung in jeder Stellung der Regler, fest nach dem Bau. Danach bemisst die
+    /// Engine den Puffer fuer das Trockensignal.
     fn max_latency_samples(&self) -> usize {
         self.latency_samples()
     }
@@ -186,6 +221,13 @@ pub trait RackEffect: Effect + Send {
     /// Laengste Stille in ms, nach der noch etwas herauskommen kann.
     fn silent_gap_ms(&self) -> f32 {
         0.0
+    }
+
+    /// Aktuelle Absenkung in dB als positive Zahl, nur fuer die Anzeige. `None`, wenn die Art
+    /// nichts absenkt. Laeuft im Audio Thread nach jedem Stueck. Bei mehreren Baendern zaehlt
+    /// das am staerksten gesenkte, Regler wie Ausgleich, Ausgang und Mix zaehlen nicht.
+    fn reduction_db(&self) -> Option<f32> {
+        None
     }
 }
 
@@ -257,6 +299,12 @@ kinds! {
     AutoFilter = "Filter" in auto_filter,
     TapeEcho = "Bandecho" in tape_echo,
     Plate = "Plate" in plate,
+    LinearEq = "Lin EQ" in linear_eq,
+    Room = "Raum" in room,
+    StereoMaker = "Stereo M" in stereo_maker,
+    Pedal = "Pedal" in pedal,
+    Refresher = "Frische" in refresher,
+    Breath = "Atem" in breath,
 }
 
 impl RackKind {
@@ -300,6 +348,65 @@ mod tests {
         }
     }
 
+    const SWITCH: [Param; 2] = [
+        Param::linear("Pegel", (0.0, 2.0), 1.0, Unit::None),
+        Param::choice("Live", &["Aus", "An"], 0).with_latency(),
+    ];
+
+    /// Reine Verzoegerung um 100 Samples, mit "Live" ohne.
+    struct Switched {
+        gain: f32,
+        live: bool,
+        line: [(f32, f32); 100],
+        at: usize,
+    }
+
+    impl Effect for Switched {
+        fn reset(&mut self) {
+            self.line = [(0.0, 0.0); 100];
+        }
+        fn set_sample_rate(&mut self, _: f32) {}
+        fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+            for (l, r) in left.iter_mut().zip(right) {
+                let now = [*l, *r].map(|v| crate::sanitize::sanitize(v * self.gain));
+                let old = std::mem::replace(&mut self.line[self.at], now.into());
+                (*l, *r) = if self.live { now.into() } else { old };
+                self.at = (self.at + 1) % 100;
+            }
+        }
+    }
+
+    impl RackEffect for Switched {
+        fn params(&self) -> &'static [Param] {
+            &SWITCH
+        }
+        fn set_param(&mut self, index: usize, value: f32) {
+            match (index, SWITCH.get(index).and_then(|p| p.accept(value))) {
+                (0, Some(v)) => self.gain = v,
+                (1, Some(v)) => self.live = v >= 0.5,
+                _ => {}
+            }
+        }
+        fn latency_samples(&self) -> usize {
+            if self.live { 0 } else { 100 }
+        }
+        fn max_latency_samples(&self) -> usize {
+            100
+        }
+    }
+
+    #[test]
+    fn a_latency_that_follows_its_marked_param_passes_the_checks() {
+        checks::check(|_| {
+            Box::new(Switched {
+                gain: 1.0,
+                live: false,
+                line: [(0.0, 0.0); 100],
+                at: 0,
+            })
+        });
+    }
+
     #[test]
     fn values_stay_in_range_and_choices_snap() {
         let [level, choice, _] = PARAMS;
@@ -323,6 +430,44 @@ mod tests {
             assert_eq!(kind.build(48_000.0).params(), kind.params(), "{kind:?}");
         }
         assert_eq!(RackKind::from_name("Fremd"), None);
+    }
+
+    #[test]
+    fn dynamic_effects_report_their_reduction_and_the_others_none() {
+        // Pegel des Rauschens: der Rauschminderer senkt nur leises, die anderen nur lautes.
+        let level = |kind| match kind {
+            RackKind::NoiseFader => Some(0.003),
+            RackKind::ChannelStrip
+            | RackKind::DynamicEq
+            | RackKind::VintageComp
+            | RackKind::VocalComp
+            | RackKind::Rider
+            | RackKind::Multiband
+            | RackKind::LevelLift
+            | RackKind::Maximizer => Some(0.9),
+            _ => None,
+        };
+        for &kind in RackKind::ALL {
+            let mut fx = kind.build(48_000.0);
+            let Some(level) = level(kind) else {
+                assert_eq!(fx.reduction_db(), None, "{kind:?}");
+                continue;
+            };
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} vor dem ersten Ton");
+            let mut most = 0.0f32;
+            for i in 0..400u32 {
+                let mut l: Vec<f32> = crate::testutil::noise(256, i * 7_919 + 1);
+                l.iter_mut().for_each(|v| *v *= level);
+                let mut r = l.clone();
+                fx.process(&mut l, &mut r);
+                let db = fx.reduction_db().unwrap();
+                assert!((0.0..=100.0).contains(&db), "{kind:?}: {db}");
+                most = most.max(db);
+            }
+            assert!(most > 1.0, "{kind:?}: {most}");
+            fx.reset();
+            assert_eq!(fx.reduction_db(), Some(0.0), "{kind:?} nach reset");
+        }
     }
 
     #[test]

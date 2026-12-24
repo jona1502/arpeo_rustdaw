@@ -132,11 +132,19 @@
 //! unveraendert und geht dann mit der Ueberblendung auf den verzoegerten Weg. Wird ein latenter
 //! Effekt entfernt oder ersetzt, springt die Spur um seine Latenz nach vorn, der Pegelsprung dabei
 //! wird ueber dieselbe Zeit ausgeglichen (`Declick`).
+//!
+//! **Latenz im Betrieb (ADR 0074).** Ein Regler eines Studio Effekts darf die Latenz aendern
+//! (`rustdaw_dsp::rack`). Umgeschaltet wird nur, was gerade nicht zu hoeren ist ([`Switch`]): der
+//! Platz blendet auf das Trockensignal an der alten Stelle, dann bekommt der Effekt seinen Wert
+//! (`commit_switch`, der Ausgleich rechnet neu), und sobald der neue Weg gefuellt ist, blendet der
+//! Platz dorthin. Kommt dabei ein weiterer Wert, gilt der letzte nach dieser Blende.
 
 use crate::analysis::Probe;
+use crate::delay_line::ease;
 use crate::external::{
     ExternalControl, ExternalFx, ExternalInsert, ExternalNote, ExternalTransport,
 };
+use crate::reduction::ReductionWriter;
 use std::ops::Range;
 
 use rustdaw_dsp::bitcrusher::Bitcrusher;
@@ -174,11 +182,12 @@ const LIMITER_LOOKAHEAD_MS: f32 = 1.0;
 /// Trockensignal.
 const FADE_BLOCK: usize = 256;
 
-/// Verzoegerung des Trockenwegs eines latenten Effekts, genau so lang wie seine Latenz. Entsteht
+/// Verzoegerung des Trockenwegs eines latenten Effekts, so lang wie seine groesste Latenz. Entsteht
 /// mit der Instanz ausserhalb des Audio Threads.
 pub struct DryDelay {
     left: Box<[f32]>,
     right: Box<[f32]>,
+    /// Naechste Schreibstelle, dort liegt der aelteste Frame.
     at: usize,
 }
 
@@ -191,27 +200,29 @@ impl DryDelay {
         }
     }
 
-    /// Schreibt `in_l` und `in_r` in die Leitung und die gleich langen aelteren Frames in `out_l`
-    /// und `out_r`.
-    fn process(&mut self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    /// Schreibt `near` in die Leitung und um `delay` Frames verzoegert nach `far`. `near` selbst
+    /// kommt um `early` Frames verzoegert zurueck, 0 laesst es unveraendert.
+    fn process(&mut self, near: [&mut [f32]; 2], early: usize, far: [&mut [f32]; 2], delay: usize) {
         let len = self.left.len();
-        for (((&l, &r), ol), or) in in_l
-            .iter()
-            .zip(in_r)
-            .zip(out_l.iter_mut())
-            .zip(out_r.iter_mut())
-        {
-            let (Some(dl), Some(dr)) = (self.left.get_mut(self.at), self.right.get_mut(self.at))
-            else {
-                (*ol, *or) = (l, r); // Laenge 0
-                continue;
+        let ([nl, nr], [fl, fr]) = (near, far);
+        for (((nl, nr), fl), fr) in nl.iter_mut().zip(nr).zip(fl).zip(fr) {
+            let now = (*nl, *nr);
+            let (left, right) = (&self.left, &self.right);
+            let at = self.at;
+            let read = |age: usize| {
+                let age = age.min(len);
+                let i = if at >= age { at - age } else { at + len - age };
+                match (left.get(i), right.get(i)) {
+                    (Some(&l), Some(&r)) if age > 0 => (l, r),
+                    _ => now,
+                }
             };
-            *ol = std::mem::replace(dl, l);
-            *or = std::mem::replace(dr, r);
-            self.at += 1;
-            if self.at >= len {
-                self.at = 0;
+            (*fl, *fr) = read(delay);
+            (*nl, *nr) = read(early);
+            if let (Some(l), Some(r)) = (self.left.get_mut(at), self.right.get_mut(at)) {
+                (*l, *r) = now;
             }
+            self.at = if at + 1 >= len { 0 } else { at + 1 };
         }
     }
 
@@ -350,6 +361,13 @@ impl InsertFx {
         Self::External(ExternalInsert::new(fx))
     }
 
+    /// Verpackt einen Studio Effekt samt Trockenweg fuer seine groesste Latenz, hier wird
+    /// allokiert (nicht im Audio Thread).
+    pub fn rack(kind: RackKind, fx: Box<dyn RackEffect>) -> Self {
+        let dry = DryDelay::new(fx.max_latency_samples());
+        Self::Rack(kind, fx, dry)
+    }
+
     /// Baut eine Instanz der Art, hier wird allokiert (nicht im Audio Thread). Eine fremde
     /// Instanz laesst sich so nicht bauen, `InsertKind::External` ergibt einen Durchgang.
     pub fn new(kind: InsertKind, sample_rate: f32) -> Self {
@@ -375,11 +393,7 @@ impl InsertFx {
                 let dry = DryDelay::new(fx.latency_samples());
                 Self::Denoise(fx, dry)
             }
-            InsertKind::Rack(kind) => {
-                let fx = kind.build(sample_rate);
-                let dry = DryDelay::new(fx.latency_samples());
-                Self::Rack(kind, fx, dry)
-            }
+            InsertKind::Rack(kind) => Self::rack(kind, kind.build(sample_rate)),
             InsertKind::External(token) => Self::External(ExternalInsert::absent(token)),
         }
     }
@@ -417,13 +431,38 @@ impl InsertFx {
         }
     }
 
+    /// Aktuelle Absenkung in dB als positive Zahl, `None` bei Arten, die nichts absenken.
+    pub fn reduction_db(&self) -> Option<f32> {
+        match self {
+            Self::Limiter(fx, _) => Some(fx.gain_reduction_db()),
+            Self::Compressor(fx) => Some(fx.gain_reduction_db()),
+            Self::Gate(fx) => Some(fx.gain_reduction_db()),
+            Self::DeEsser(fx) => Some(fx.gain_reduction_db()),
+            Self::Denoise(fx, _) => Some(fx.gain_reduction_db()),
+            Self::Rack(_, fx, _) => fx.reduction_db(),
+            _ => None,
+        }
+    }
+
     fn dry_mut(&mut self) -> Option<&mut DryDelay> {
         match self {
-            Self::Limiter(_, dry) | Self::Denoise(_, dry) => Some(dry),
-            Self::Rack(_, fx, dry) => (fx.latency_samples() > 0).then_some(dry),
+            Self::Limiter(_, dry) | Self::Denoise(_, dry) | Self::Rack(_, _, dry) => Some(dry),
             Self::External(fx) => Some(&mut fx.dry),
             _ => None,
         }
+    }
+
+    /// Der Regler, der die Latenz aendert, in seiner Vorgabe.
+    fn latency_switch(&self) -> Option<Switch> {
+        let Self::Rack(_, fx, _) = self else {
+            return None;
+        };
+        let (param, p) = (0..).zip(fx.params()).find(|(_, p)| p.latency)?;
+        Some(Switch {
+            param,
+            now: p.default,
+            want: p.default,
+        })
     }
 
     /// Ob die Art grosse Puffer haelt (Delay, Hall, Chorus, Flanger), deren Loeschen teuer ist
@@ -639,6 +678,16 @@ impl InsertFx {
     }
 }
 
+/// Der Regler eines Platzes, der die Latenz aendert.
+#[derive(Clone, Copy)]
+struct Switch {
+    param: u8,
+    /// Wert im Effekt.
+    now: f32,
+    /// Zuletzt gesetzter Wert, er wartet, solange er von `now` abweicht.
+    want: f32,
+}
+
 /// Ein Platz: keine oder eine Instanz.
 struct InsertSlot {
     fx: Option<Box<InsertFx>>,
@@ -649,10 +698,16 @@ struct InsertSlot {
     wet: Ramp,
     /// Frames, die ein latenter Effekt nach dem Bypass noch mitrechnet, bevor `wet` steigt.
     wet_wait: usize,
-    /// Nur latente Effekte: 0 ist das unveraenderte Signal, 1 der verzoegerte Weg des Platzes.
+    /// Nur latente Effekte: 0 ist das Signal an seiner alten Stelle, 1 der verzoegerte Weg des
+    /// Platzes.
     intro: Ramp,
     /// Frames, bis `intro` steigt.
     intro_wait: usize,
+    /// Verzoegerung der alten Stelle, 0 bei einem neuen Effekt.
+    intro_from: usize,
+    switch: Option<Switch>,
+    /// Anteil des Effekts beim Umschalten der Latenz, 0 ist der Trockenweg.
+    duck: Ramp,
 }
 
 impl InsertSlot {
@@ -670,6 +725,69 @@ impl InsertSlot {
         self.intro_wait = 0;
         self.intro.set_target(1.0);
         self.intro.snap();
+        self.duck.set_target(1.0);
+        self.duck.snap();
+    }
+
+    /// Laesst das Signal um `from` verzoegert stehen, bis der Weg mit `from + added` gefuellt ist.
+    fn hold_back(&mut self, from: usize, added: usize) {
+        self.intro.set_target(0.0);
+        self.intro.snap();
+        self.intro_from = from;
+        self.intro_wait = added;
+        if added == 0 {
+            self.intro.set_target(1.0);
+        }
+    }
+
+    /// Ob ein Wert auf das Umschalten der Latenz wartet.
+    fn is_switching(&self) -> bool {
+        self.switch.is_some_and(|s| s.now != s.want)
+    }
+
+    /// Ob der Platz an seiner Stelle angekommen ist.
+    fn arrived(&self) -> bool {
+        self.intro_wait == 0 && self.intro.is_settled()
+    }
+
+    /// Ob der Platz auch ohne Latenz den Weg durch die Leitung braucht.
+    fn in_transit(&self) -> bool {
+        let ducked = !self.duck.is_settled() || self.duck.get() < 1.0;
+        self.is_switching() || !self.arrived() || self.wet_wait > 0 || ducked
+    }
+
+    /// Blendet vor dem Umschalten auf den Trockenweg, ohne wartenden Wert wieder zurueck.
+    fn aim_duck(&mut self) {
+        if !self.is_switching() {
+            self.duck.set_target(1.0);
+        } else if self.arrived() {
+            self.duck.set_target(0.0);
+        }
+    }
+
+    /// Gibt den wartenden Wert an den Effekt, wenn dieser nicht mehr zu hoeren ist.
+    fn commit_switch(&mut self) -> bool {
+        let silent = self.duck.is_settled() && self.duck.get() == 0.0;
+        if !(silent && self.arrived() && self.is_switching()) {
+            return false;
+        }
+        let old = self.latency();
+        self.apply_switch();
+        let new = self.latency();
+        self.duck.set_target(1.0);
+        self.duck.snap();
+        if self.wet_wait > 0 {
+            self.wet_wait = new.max(1);
+        }
+        self.hold_back(old, new.saturating_sub(old));
+        true
+    }
+
+    fn apply_switch(&mut self) {
+        if let (Some(s), Some(fx)) = (self.switch.as_mut(), self.fx.as_deref_mut()) {
+            fx.set_param(s.param, s.want);
+            s.now = s.want;
+        }
     }
 }
 
@@ -689,6 +807,8 @@ pub struct InsertChain {
     primed: bool,
     /// Die Analyse Sonde, wenn ein Fenster einen Platz dieser Kette anfordert (ADR 0050).
     probe: Option<Box<Probe>>,
+    /// Meldet die Absenkung der Plaetze, `None` ausserhalb einer Engine (ADR 0067).
+    reduction: Option<ReductionWriter>,
 }
 
 impl InsertChain {
@@ -704,6 +824,9 @@ impl InsertChain {
                 wet_wait: 0,
                 intro: Ramp::new(1.0, fade),
                 intro_wait: 0,
+                intro_from: 0,
+                switch: None,
+                duck: Ramp::new(1.0, fade),
             }),
             sample_rate,
             dry_l: [0.0; FADE_BLOCK],
@@ -716,7 +839,13 @@ impl InsertChain {
             },
             primed: false,
             probe: None,
+            reduction: None,
         }
+    }
+
+    /// Meldet ab jetzt die Absenkung der Plaetze an `writer`. Beim Bau der Engine.
+    pub(crate) fn report_reduction(&mut self, writer: Option<ReductionWriter>) {
+        self.reduction = writer;
     }
 
     /// Setzt die Analyse Sonde in diese Kette, nur ein Zeigertausch. Gibt eine schon sitzende
@@ -742,10 +871,20 @@ impl InsertChain {
     /// im Bypass und ohne Latenz. Dann ist `process` bitgleich und muss fuer Stille nicht laufen.
     pub fn is_idle(&self) -> bool {
         !self.declick.active()
-            && self
-                .slots
-                .iter()
-                .all(|s| s.fx.is_none() || (s.bypass && s.wet.is_settled() && s.latency() == 0))
+            && self.slots.iter().all(|s| {
+                let latent = s.latency() > 0 || s.in_transit();
+                s.fx.is_none() || (s.bypass && s.wet.is_settled() && !latent)
+            })
+    }
+
+    /// Ob ein Effekt gerade mit weniger als seiner groessten Latenz laeuft: jemand hat ihn zum
+    /// Mithoeren umgeschaltet.
+    pub(crate) fn is_live(&self) -> bool {
+        let fx = self.slots.iter().filter_map(|s| s.fx.as_deref());
+        fx.into_iter().any(|fx| match fx {
+            InsertFx::Rack(_, fx, _) => fx.latency_samples() < fx.max_latency_samples(),
+            _ => false,
+        })
     }
 
     /// Verzoegerung der ganzen Kette in Frames, Plaetze im Bypass zaehlen mit.
@@ -828,6 +967,7 @@ impl InsertChain {
         s.sidechain = None;
         s.settle_waits();
         let latency = fx.latency_samples();
+        s.switch = fx.latency_switch();
         let old = s.fx.replace(fx);
         if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
             self.declick.pending = true;
@@ -837,9 +977,7 @@ impl InsertChain {
             s.wet.snap();
             // In einer laufenden Kette faengt die Leitung leer an: erst fuellen, dann blenden.
             if self.primed {
-                s.intro.set_target(0.0);
-                s.intro.snap();
-                s.intro_wait = latency;
+                s.hold_back(0, latency);
             }
         }
         old
@@ -850,6 +988,7 @@ impl InsertChain {
         let old = self.slots.get_mut(slot).and_then(|s| {
             s.sidechain = None;
             s.settle_waits();
+            s.switch = None;
             s.fx.take()
         });
         if self.primed && old.as_deref().is_some_and(|o| o.latency_samples() > 0) {
@@ -986,11 +1125,48 @@ impl InsertChain {
         if !value.is_finite() {
             return false;
         }
-        self.slots
-            .get_mut(slot)
-            .and_then(|s| s.fx.as_deref_mut())
-            .filter(|fx| param < fx.kind().param_count())
-            .is_some_and(|fx| fx.set_param(param, value))
+        let Some(s) = self.slots.get_mut(slot) else {
+            return false;
+        };
+        let Some(fx) = s.fx.as_deref_mut() else {
+            return false;
+        };
+        if param >= fx.kind().param_count() {
+            return false;
+        }
+        match (&mut s.switch, &*fx) {
+            (Some(switch), InsertFx::Rack(_, rack, _)) if switch.param == param => {
+                let accepted = rack.params().get(usize::from(param));
+                if let Some(value) = accepted.and_then(|p| p.accept(value)) {
+                    switch.want = value;
+                }
+                // Vor dem ersten Frame ist nichts zu hoeren.
+                if !self.primed {
+                    s.apply_switch();
+                }
+                true
+            }
+            _ => fx.set_param(param, value),
+        }
+    }
+
+    /// Schaltet die Latenz um, wo der Platz dafuer bereit ist. Liefert `true`, wenn sich eine
+    /// geaendert hat: dann muss der Ausgleich vor dem naechsten Stueck neu rechnen.
+    pub(crate) fn commit_switch(&mut self) -> bool {
+        let slots = self.slots.iter_mut();
+        slots.fold(false, |done, s| s.commit_switch() || done)
+    }
+
+    /// Ob ein Platz noch auf das Umschalten seiner Latenz wartet.
+    pub(crate) fn is_switching(&self) -> bool {
+        self.slots.iter().any(InsertSlot::is_switching)
+    }
+
+    /// Ob der Regler `param` im Platz die Latenz aendert. Eine Lane darf ihn nicht stellen: ein
+    /// Export schneidet nur die Latenz des Anfangs ab.
+    pub(crate) fn switches_latency(&self, slot: usize, param: u8) -> bool {
+        let switch = self.slots.get(slot).and_then(|s| s.switch);
+        switch.is_some_and(|s| s.param == param)
     }
 
     /// Setzt den Parameter `id` der fremden Instanz im Platz, normalisiert von 0 bis 1. `false` ohne
@@ -1046,9 +1222,12 @@ impl InsertChain {
             late_r,
             declick,
             probe,
+            reduction,
             ..
         } = self;
         for (index, s) in slots.iter_mut().enumerate() {
+            s.aim_duck();
+            let transit = s.in_transit();
             let Some(fx) = s.fx.as_deref_mut() else {
                 continue;
             };
@@ -1058,7 +1237,8 @@ impl InsertChain {
             if let Some(p) = probed.as_deref_mut() {
                 p.capture_pre(left, right);
             }
-            let latent = fx.latency_samples() > 0;
+            let latency = fx.latency_samples();
+            let latent = latency > 0 || transit;
             let mut done = 0;
             // Ein latenter Platz laeuft immer in Stuecken: sein Trockenweg haengt in der Leitung.
             while latent && done < n {
@@ -1078,7 +1258,7 @@ impl InsertChain {
                 dl.copy_from_slice(l);
                 dr.copy_from_slice(r);
                 if let Some(dry) = fx.dry_mut() {
-                    dry.process(dl, dr, wl, wr);
+                    dry.process([dl, dr], s.intro_from, [wl, wr], latency);
                 }
                 // Fertig im Bypass steht der Effekt still.
                 if !s.bypass || !s.wet.is_settled() {
@@ -1092,8 +1272,8 @@ impl InsertChain {
                     .zip(wl.iter().zip(wr.iter()))
                     .zip(gains.iter_mut())
                 {
-                    let g = s.wet.tick();
-                    let h = s.intro.tick();
+                    let g = s.wet.tick() * ease(s.duck.tick());
+                    let h = ease(s.intro.tick());
                     *gain = g * h;
                     *l = crossfade(dl, crossfade(wl, *l, g), h);
                     *r = crossfade(dr, crossfade(wr, *r, g), h);
@@ -1150,6 +1330,12 @@ impl InsertChain {
             }
             if let Some(p) = probed {
                 p.write_post(left, right);
+            }
+            if !s.bypass
+                && let Some(writer) = reduction
+                && let Some(db) = fx.reduction_db()
+            {
+                writer.report(index, db);
             }
         }
         declick.process(left, right);

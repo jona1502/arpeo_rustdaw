@@ -622,6 +622,11 @@ impl ShellState {
         self.link.poll_spectrum()
     }
 
+    /// Die Absenkung des Effekts im Platz in dB, siehe [`EngineLink::insert_reduction`].
+    pub fn insert_reduction(&self, key: Key) -> f32 {
+        self.link.insert_reduction(key)
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -648,9 +653,11 @@ impl ShellState {
 }
 
 mod export;
+mod insert_move;
 #[cfg(test)]
 mod loop_record_tests;
 mod pads;
+mod presets;
 mod project;
 mod record;
 #[cfg(test)]
@@ -793,6 +800,8 @@ pub struct Shell {
     stretch_request: Option<(ClipId, String, Option<f64>)>,
     /// "Exportieren …", siehe [`export`].
     export: export::ExportHost,
+    /// Ablage der Effekt Presets (ADR 0068).
+    presets: presets::PresetHost,
     /// Erkennt das Tempo der importierten Dateien (die app setzt es um, siehe [`TempoDetector`]).
     detector: Arc<dyn TempoDetector>,
     /// Meldet den Stand des Songs gedrosselt an die app (ADR 0019, Schritt 3).
@@ -869,7 +878,10 @@ impl Shell {
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => shell.state.record(e.clone()),
-                    InsertEdit::Move(e) => shell.state.record(e.clone()),
+                    InsertEdit::Move(e) => {
+                        shell.move_effects(e.slot_order(true), cx);
+                        shell.state.record(e.clone());
+                    }
                 },
                 SongEvent::FxDrop { target, drag, ctrl } => shell.apply_mixer(
                     &MixerEvent::FxDrop {
@@ -1088,6 +1100,7 @@ impl Shell {
             stretch_dialog: None,
             stretch_request: None,
             export: export::ExportHost::default(),
+            presets: presets::PresetHost::default(),
             detector: Arc::new(NoDetector),
             song_feed: SongFeed::default(),
             clip_loads: ClipLoadFeed::default(),
@@ -1143,6 +1156,9 @@ impl Shell {
         self.sync_midi(cx);
         self.sync_live_take(cx);
         self.sync_spectrum(dt, cx);
+        let state = &self.state;
+        self.effects
+            .tick_reduction(|key| state.insert_reduction(key), dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);
@@ -2620,8 +2636,10 @@ impl Shell {
         if let MixerEvent::FxDrop { target, drag, ctrl } = event {
             let plan =
                 crate::fxdrop::plan_drop(self.song_page.read(cx).project(), drag, *target, *ctrl);
+            let copied = self.dragged_values(drag, cx);
             for step in &plan {
                 self.apply_mixer(step, cx);
+                self.fill_copy(step, copied.as_ref(), cx);
             }
             return;
         }
@@ -2670,7 +2688,10 @@ impl Shell {
             MixerEdit::Rename(e) => self.state.record(TrackManageEdit::Rename(e)),
             MixerEdit::Color(e) => self.state.record(e),
             MixerEdit::Send(e) => self.state.record(e),
-            MixerEdit::Reorder(e) => self.state.record(e),
+            MixerEdit::Reorder(e) => {
+                self.move_effects(e.slot_order(true), cx);
+                self.state.record(e);
+            }
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }
@@ -2824,10 +2845,14 @@ impl Shell {
                 self.effects.open(key, window, cx);
             }
         }
-        let project = self.song_page.read(cx).project();
-        self.effects.prune(|key| {
-            effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
-        });
+        // Liegt im Platz ein anderer Effekt, passt die Liste seiner Presets nicht mehr.
+        if let Some((key, kind)) = self.effects.preset_target(cx)
+            && self.effect_at(key, cx).map(|(_, k)| k) != Some(kind)
+        {
+            self.effects.close_presets(window, cx);
+        }
+        let lost = self.prune_effects(cx);
+        self.state.history.keep_for_undo(lost);
         let closed = self.effects.close_stale(self.song_page.read(cx).project());
         if !closed.is_empty() {
             let focus = self.focus.clone();
@@ -3419,19 +3444,23 @@ impl Shell {
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        let inserts = self.leave_step(History::undo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.undo_in(p)));
+        self.enter_step(inserts, History::keep_for_redo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }
 
     pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        let inserts = self.leave_step(History::redo_inserts, cx);
         let state = &mut self.state;
         let cmds = self
             .song_page
             .update(cx, |page, cx| page.edit_project(cx, |p| state.redo_in(p)));
+        self.enter_step(inserts, History::keep_for_undo, cx);
         self.mirror(&cmds, cx);
         self.stop_capture_for_pad(cx);
     }

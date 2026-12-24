@@ -17,6 +17,7 @@ use crate::plan::Plan;
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanTrackValue};
 use crate::playback::{MonitorBlock, Playback};
 use crate::position::{PositionReader, PositionWriter};
+use crate::reduction::{ReductionReader, reduction_bank};
 use crate::tap::{MasterTap, TAP_FRAMES, TapWriter, master_tap_pair};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rustdaw_dsp::effect::Effect;
@@ -242,14 +243,22 @@ impl CommandSender {
         slot: usize,
         fx: Box<dyn ExternalFx>,
     ) -> Result<(), CommandQueueFull> {
+        self.install(target, slot, InsertFx::external(fx))
+    }
+
+    /// Wie [`CommandSender::install_external`], fuer jede schon gebaute Instanz.
+    pub fn install(
+        &mut self,
+        target: InsertTarget,
+        slot: usize,
+        fx: InsertFx,
+    ) -> Result<(), CommandQueueFull> {
         self.reclaim();
         if self.cmds.slots() == 0 || self.fx.slots() == 0 {
             return Err(CommandQueueFull);
         }
-        let kind = Some(InsertKind::External(fx.token()));
-        self.fx
-            .push(Box::new(InsertFx::external(fx)))
-            .map_err(|_| CommandQueueFull)?;
+        let kind = Some(fx.kind());
+        self.fx.push(Box::new(fx)).map_err(|_| CommandQueueFull)?;
         self.cmds
             .push(Command::SetInsertKind { target, slot, kind })
             .map_err(|_| CommandQueueFull)
@@ -445,6 +454,8 @@ pub struct Engine {
     probe: ProbeControl,
     /// Leseseite der Sonde, bis `take_analysis_tap` sie abholt.
     analysis_tap: Option<AnalysisTap>,
+    /// Absenkung der Dynamik Effekte je Platz (ADR 0067).
+    reductions: ReductionReader,
     /// Eingang des Monitorings, bis `take_monitor` ihn abholt (ADR 0027).
     monitor_handles: Option<(MonitorInput, MonitorControl)>,
     /// Leseseite des Monitorings.
@@ -498,7 +509,7 @@ impl Engine {
             })
             .collect();
         let master = 0.8;
-        let inserts = tracks
+        let mut inserts: Vec<InsertChain> = tracks
             .iter()
             .map(|_| InsertChain::new(sample_rate))
             .collect();
@@ -516,6 +527,18 @@ impl Engine {
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
+        let reductions = reduction_bank(n_tracks);
+        for (i, chain) in inserts.iter_mut().enumerate() {
+            chain.report_reduction(reductions.writer(InsertTarget::Track(i)));
+        }
+        let mut master_inserts = InsertChain::new(sample_rate);
+        master_inserts.report_reduction(reductions.writer(InsertTarget::Master));
+        let mut playback = Playback::new(sample_rate);
+        for c in 0..PLAN_MIX_TRACKS {
+            if let Some(chain) = playback.chain_mut(c) {
+                chain.report_reduction(reductions.writer(InsertTarget::Plan(c)));
+            }
+        }
         Self {
             sample_rate,
             bpm: 120.0,
@@ -533,16 +556,17 @@ impl Engine {
             inserts,
             key_l: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
             key_r: vec![vec![0.0; LIMITER_BLOCK]; n_tracks],
-            master_inserts: InsertChain::new(sample_rate),
+            master_inserts,
             playhead: Arc::new(AtomicUsize::new(0)),
             position: PositionWriter::new(latency as u64),
             frames_rendered: 0,
-            playback: Playback::new(sample_rate),
+            playback,
             meters: MeterWriter::with_plan_tracks(n_tracks, PLAN_MIX_TRACKS, sample_rate),
             tap,
             master_tap: Some(reader),
             probe,
             analysis_tap: Some(analysis_tap),
+            reductions,
             monitor_handles: Some((mon_in, mon_ctl)),
             monitor: mon_reader,
             live_input: Some(live_in),
@@ -587,6 +611,12 @@ impl Engine {
     /// Engine in den Audio Callback verschiebt, holt sich den Leser vorher, wie `playhead`.
     pub fn meters(&self) -> MeterReader {
         self.meters.reader()
+    }
+
+    /// Absenkung der Dynamik Effekte je Insert Platz, lesbar aus jedem Thread (ADR 0067). Wie
+    /// `meters` vor dem Verschieben der Engine in den Audio Callback holen.
+    pub fn reductions(&self) -> ReductionReader {
+        self.reductions.clone()
     }
 
     /// Schreibseite und Schalter des Eingangs Monitorings (siehe `monitor`), genau einmal. Wie
@@ -671,6 +701,18 @@ impl Engine {
         let (tracks, saturated) = self.playback.update_latency();
         self.latency = self.limiter.latency_samples() + tracks + self.master_inserts.latency();
         self.latency_out.publish(self.latency, saturated);
+    }
+
+    /// Schaltet wartende Latenzen um, wo gerade nichts davon zu hoeren ist, und rechnet dann den
+    /// Ausgleich neu.
+    fn commit_switches(&mut self) {
+        let mut done = self.playback.commit_switches() | self.master_inserts.commit_switch();
+        for chain in &mut self.inserts {
+            done |= chain.commit_switch();
+        }
+        if done {
+            self.update_latency();
+        }
     }
 
     /// Aktueller Swing, 0.0 bis 1.0.
@@ -946,6 +988,7 @@ impl Engine {
         let mut scratch_l = std::mem::take(&mut self.scratch_l);
         let mut scratch_r = std::mem::take(&mut self.scratch_r);
         for chunk in frames.chunks_mut(LIMITER_BLOCK) {
+            self.commit_switches();
             let n = chunk.len();
             let (Some(bl), Some(br)) = (buf_l.get_mut(..n), buf_r.get_mut(..n)) else {
                 break; // kann nicht vorkommen, n ist hoechstens LIMITER_BLOCK
@@ -1116,6 +1159,7 @@ impl Engine {
         let run = self.playback.run(self.frames_rendered);
         self.position
             .write(self.playback.position(), sounds_at, run);
+        self.reductions.finish_block(self.playing);
     }
 }
 

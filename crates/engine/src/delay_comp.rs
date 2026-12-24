@@ -555,13 +555,15 @@ impl Compensation {
     }
 
     /// Stellt die Abgriffe der ersten `span` Spuren auf ihre Ziele ein, `pre(i, k)` sagt, ob der
-    /// Send vor dem Fader abgreift (`None` fuer einen freien Platz). `false`, wenn nichts zu
+    /// Send vor dem Fader abgreift (`None` fuer einen freien Platz). Eine Spur mit `live(i)` wartet
+    /// hinter ihrer Kette auf niemanden (Mithoeren mit 0 ms, ADR 0074). `false`, wenn nichts zu
     /// verzoegern ist: dann gehen alle Wege ohne Leitungen.
     pub(crate) fn begin(
         &mut self,
         span: usize,
         frames: usize,
         pre: impl Fn(usize, usize) -> Option<bool>,
+        live: impl Fn(usize) -> bool,
     ) -> bool {
         let started = std::mem::replace(&mut self.started, true);
         // `wait` ist eine Frist: sie gilt auch fuer Ziele, die ein Abgriff erst spaeter bekommt
@@ -588,6 +590,7 @@ impl Compensation {
                 continue;
             }
             let slot = self.slot_of(i);
+            let live = live(i);
             if let (Some(tap), Some(&goal), Some(line)) = (
                 self.content_taps.get_mut(slot),
                 self.goal_content.get(i),
@@ -601,7 +604,7 @@ impl Compensation {
                 self.goal_out.get(i),
                 self.post.get(slot),
             ) {
-                set(tap, goal, line.filled());
+                set(tap, if live { 0 } else { goal }, line.filled());
                 busy |= tap.busy();
             }
             for k in 0..MAX_SENDS {
@@ -616,7 +619,7 @@ impl Compensation {
                 if let (Some(&goal), Some(line)) =
                     (self.goal_send.get(i * MAX_SENDS + k), line.get(slot))
                 {
-                    set(tap, goal, line.filled());
+                    set(tap, if live { 0 } else { goal }, line.filled());
                     busy |= tap.busy();
                 }
             }

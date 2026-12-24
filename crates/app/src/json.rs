@@ -1,8 +1,8 @@
-//! Ein kleiner JSON Leser nur mit `std`, für die Ausgabe von `pw-dump`.
+//! Ein kleiner JSON Leser nur mit `std`, für die Ausgabe von `pw-dump` und die Effekt Presets.
 //!
 //! Er liest RFC 8259 vollständig (Objekte, Listen, Texte mit allen Escapes, Zahlen, `true`,
-//! `false`, `null`) in einen Baum aus [`Json`]. Schreiben kann er nicht, das braucht die app
-//! nicht. Läuft nie im Audio Thread.
+//! `false`, `null`) in einen Baum aus [`Json`]. Schreiben müssen die Aufrufer selbst, nur Texte
+//! maskiert [`quote`]. Läuft nie im Audio Thread.
 
 /// Ein JSON Wert.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +45,21 @@ impl Json {
             _ => None,
         }
     }
+}
+
+/// `text` als JSON Text samt Anführungszeichen.
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// Tiefste erlaubte Verschachtelung. Der Leser ruft sich je Ebene selbst auf, die Grenze hält
@@ -341,6 +356,17 @@ mod tests {
                 Json::String("Äß 🎵".into()),
             ])
         );
+    }
+
+    #[test]
+    fn a_quoted_text_reads_back_as_itself() {
+        for text in ["", "Größe \"5\" \\ 🎵", "a\n\t\u{1}b/c"] {
+            assert_eq!(
+                parse(&quote(text)),
+                Ok(Json::String(text.into())),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

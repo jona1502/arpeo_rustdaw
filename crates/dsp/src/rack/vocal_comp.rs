@@ -148,6 +148,11 @@ impl RackEffect for VocalComp {
     fn set_param(&mut self, index: usize, value: f32) {
         self.knobs.set(index, value);
     }
+
+    fn reduction_db(&self) -> Option<f32> {
+        // Nur der Kompressor: das Gate stuende sonst in jeder Pause auf vollem Ausschlag.
+        Some(self.comp.gain_reduction_db())
+    }
 }
 
 #[cfg(test)]

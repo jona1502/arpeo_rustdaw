@@ -10,6 +10,7 @@ use clack_extensions::latency::PluginLatency;
 use clack_extensions::note_ports::{NoteDialect, NotePortInfoBuffer, PluginNotePorts};
 use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 use clack_extensions::posix_fd::PluginPosixFd;
+use clack_extensions::preset_discovery::PluginPresetLoad;
 use clack_extensions::render::{PluginRender, RenderMode};
 use clack_extensions::state::PluginState;
 use clack_extensions::timer::PluginTimer;
@@ -22,6 +23,7 @@ use clack_host::prelude::*;
 use clack_host::utils::{BeatTime, SecondsTime};
 
 use super::*;
+use crate::clap_presets::{Preset, find};
 use crate::host_callbacks::{Host, HostAudio, HostMain, HostShared};
 
 /// Wie das Plugin Noten versteht.
@@ -55,6 +57,10 @@ struct Loaded {
     timer_ext: Option<PluginTimer>,
     fd_ext: Option<PluginPosixFd>,
     gui: Option<Gui>,
+    /// Die geladene Datei, ihre ID des Plugins und die Presets, erst gesucht, wenn jemand fragt.
+    entry: PluginEntry,
+    id: String,
+    presets: Vec<Preset>,
 }
 
 impl Instance for Loaded {
@@ -149,6 +155,25 @@ impl Instance for Loaded {
         let ext = self.state_ext.ok_or("Plugin lädt keinen Zustand")?;
         ext.load(&self.instance.plugin_handle(), &mut &data[..])
             .map_err(|e| e.to_string())
+    }
+
+    fn presets(&mut self) -> Vec<String> {
+        let handle = self.instance.plugin_handle();
+        let loads = handle.get_extension::<PluginPresetLoad>().is_some();
+        self.presets = match host_info().ok().filter(|_| loads) {
+            Some(host) => find(&self.entry, &self.id, &host),
+            None => Vec::new(),
+        };
+        self.presets.iter().map(|p| p.name.clone()).collect()
+    }
+
+    fn load_preset(&mut self, index: usize) -> Result<(), String> {
+        let preset = self.presets.get(index).ok_or("Preset gibt es nicht")?;
+        let handle = self.instance.plugin_handle();
+        let ext = handle.get_extension::<PluginPresetLoad>();
+        ext.ok_or("Plugin lädt keine Presets")?
+            .load_from_location(&handle, preset.location(), preset.key())
+            .map_err(|_| "Plugin lehnt das Preset ab".to_owned())
     }
 
     fn start_audio(&mut self, link: &Link) -> Result<(), String> {
@@ -339,13 +364,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
     if !known {
         return Err(error(format!("Plugin {} nicht in der Datei", args.id)));
     }
-    let host_info = HostInfo::new(
-        "Arpeo",
-        "Arpeo",
-        "https://github.com/jona1502/rustdaw",
-        "0.1.0",
-    )
-    .map_err(|e| error(e.to_string()))?;
+    let host_info = host_info().map_err(error)?;
     let signals = Signals::new().map_err(error)?;
     let watches: Rc<Watches> = Rc::default();
     let main = HostMain {
@@ -356,7 +375,7 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
     let mut instance =
         PluginInstance::<Host>::new(|_| shared, |_| main, &entry, id.as_c_str(), &host_info)
             .map_err(|e| error(format!("Instanz nicht anlegbar: {e}")))?;
-    std::mem::forget(entry);
+    std::mem::forget(entry.clone());
 
     let handle = instance.plugin_handle();
     let ports = read_ports(&handle)?;
@@ -396,9 +415,17 @@ pub(super) unsafe fn start(args: &HostArgs, max_frames: u32) -> Result<Box<dyn I
         timer_ext,
         fd_ext,
         gui: None,
+        entry,
+        id: args.id.clone(),
+        presets: Vec::new(),
     };
     loaded.core.param_ids = loaded.params().iter().map(|p| p.id).collect();
     Ok(Box::new(loaded))
+}
+
+fn host_info() -> Result<HostInfo, String> {
+    let url = "https://github.com/jona1502/rustdaw";
+    HostInfo::new("Arpeo", "Arpeo", url, "0.1.0").map_err(|e| e.to_string())
 }
 
 /// Liest die Audio Anschlüsse. Ohne einen Ausgang ist das Plugin hier nicht zu gebrauchen.
