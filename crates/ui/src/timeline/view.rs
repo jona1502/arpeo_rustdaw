@@ -111,6 +111,7 @@ use crate::song::pads::shown_tick;
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
+use crate::widgets::caret::typed;
 
 mod autolane;
 mod chordedit;
@@ -2302,7 +2303,7 @@ impl Render for TimelineView {
                         .on_mouse_down_out(
                             cx.listener(|this, _: &MouseDownEvent, _, cx| this.commit_editing(cx)),
                         )
-                        .child(format!("{}\u{258F}", editing.field.text())),
+                        .child(typed(editing.field.text().to_owned())),
                 );
                 // Die Positionseingabe erklärt unter dem Feld, was sie versteht.
                 if matches!(editing.target, EditSubject::Spot(_)) {

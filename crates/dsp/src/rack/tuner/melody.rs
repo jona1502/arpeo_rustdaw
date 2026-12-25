@@ -83,6 +83,23 @@ impl Melody {
         *self = Self::default();
     }
 
+    /// Ersetzt die Note eines gerade begonnenen Tons, sein Alter laeuft weiter. `true`, wenn es
+    /// eine andere ist.
+    pub fn correct(&mut self, pitch: f32, notes: u16) -> bool {
+        let best = Self::nearest(pitch, notes);
+        if self.note.is_none() || best.is_none() || best == self.note {
+            return false;
+        }
+        *self = Self {
+            note: best,
+            age: self.age,
+            since: self.since,
+            slow: pitch,
+            ..Self::default()
+        };
+        true
+    }
+
     /// Naechste erlaubte Note zu `pitch`, Bit 0 von `notes` ist C.
     fn nearest(pitch: f32, notes: u16) -> Option<i32> {
         let around = pitch.round() as i32;

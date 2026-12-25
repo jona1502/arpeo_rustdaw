@@ -637,7 +637,7 @@ fn insert_stack(track: &Track, t: &Theme, cx: &mut Context<FullMixerView>) -> im
                     .cursor_grab()
                     .text_size(px(FONT_CHIP))
                     .text_color(Hsla::from(t.text_dim))
-                    .child("\u{2807}")
+                    .child(grip(Hsla::from(t.text_dim)))
                     .drag_image(payload, move |drag| InsertDragPreview {
                         label: drag.name.clone(),
                         theme,
@@ -1023,4 +1023,14 @@ fn eq_view(plot: &EqPlot, t: &Theme) -> impl IntoElement {
         .child(plot_canvas)
         .children(db_labels)
         .children(freq_labels)
+}
+
+/// Griff zum Ziehen: vier Punkte untereinander.
+fn grip(color: Hsla) -> gpui::Div {
+    let dot = |_| div().size(px(2.0)).rounded_full().bg(color);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children((0..4).map(dot))
 }
