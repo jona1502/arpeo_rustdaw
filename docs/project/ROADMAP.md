@@ -136,7 +136,7 @@ Zuständig für alles, was man sieht und bedient.
 
 ### Spur A
 * [ ] Sampler Instrument mit Tonhöhe, Hüllkurve, One Shot und Loop Modus
-* [ ] Subtraktiver Synth mit Oszillatoren, Filter, ADSR und LFO
+* [x] Subtraktiver Synth mit Oszillatoren, Filter, ADSR und LFO (ADR 0077)
 * [ ] Stimmen Verwaltung ohne Allokation
 * [ ] Grund Effekte Gain, Filter, EQ, Delay, Hall und Limiter
 * [ ] Sidechain Routing im Graph
