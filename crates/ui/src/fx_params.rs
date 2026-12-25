@@ -39,6 +39,9 @@ pub enum FxKind {
     Denoise,
     /// Ein Studio Effekt, Index in [`crate::rack_fx`].
     Rack(u8),
+    /// Kein Effekt, sondern der eingebaute Synth einer MIDI Spur ([`crate::instrument`]). Er liegt
+    /// in keinem Insert Platz, [`FxKind::from_name`] kennt ihn deshalb nicht.
+    Synth,
 }
 
 /// Wie ein Parameter bedient wird.
@@ -126,6 +129,9 @@ impl FxKind {
 
     /// Der Effektname im Modell, die Umkehrung von [`FxKind::from_name`].
     pub fn name(self) -> Option<&'static str> {
+        if self == Self::Synth {
+            return Some(crate::instrument::SYNTH);
+        }
         crate::song::inserts::EFFECTS
             .iter()
             .map(|e| e.short)
@@ -166,6 +172,7 @@ impl FxKind {
             Self::DeEsser => DEESSER.len(),
             Self::Denoise => DENOISE.len(),
             Self::Rack(i) => crate::rack_fx::params(i).len(),
+            Self::Synth => crate::instrument::SYNTH_PARAMS.len(),
         }
     }
 
@@ -186,6 +193,7 @@ impl FxKind {
             Self::DeEsser => DEESSER.get(index).copied(),
             Self::Denoise => DENOISE.get(index).copied(),
             Self::Rack(i) => crate::rack_fx::params(i).get(index).copied(),
+            Self::Synth => crate::instrument::SYNTH_PARAMS.get(index).copied(),
         }
     }
 }
@@ -278,9 +286,10 @@ impl FxKind {
     /// Ob der Parameter `index` automatisierbar ist, wie `ParamDescriptor::automatable` in
     /// `app` (`insert_params`): nicht die Stufenzahl des Phasers (4, 6, 8, 12 liegen nicht
     /// gleichmäßig), nicht das 2x Oversampling der Sättigung (ändert den Rechenweg) und nicht der
-    /// Hörmodus des De Essers (Abhörhilfe). Jenseits der Tabelle `false`.
+    /// Hörmodus des De Essers (Abhörhilfe). Der Synth hat noch kein Ziel für Lanes. Jenseits der Tabelle `false`.
     pub fn automatable(self, index: usize) -> bool {
-        if index >= self.param_count() || crate::tune::stays_put(self, index) {
+        if self == Self::Synth || index >= self.param_count() || crate::tune::stays_put(self, index)
+        {
             return false;
         }
         !matches!(

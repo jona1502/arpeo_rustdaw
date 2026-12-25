@@ -31,6 +31,8 @@ pub mod fxdrop;
 pub mod history;
 pub mod history_panel;
 pub mod history_size;
+/// Klang des eingebauten Instruments einer MIDI Spur.
+pub mod instrument;
 pub mod keys_piano;
 pub mod layer;
 pub mod layout;

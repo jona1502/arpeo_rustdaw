@@ -11,6 +11,7 @@
 
 use crate::design::DROPDOWN_H;
 use crate::fx_params::{Control, FxKind, FxParam};
+use crate::instrument::SYNTH;
 use crate::popup::effect_logic::EFFECT_TITLE_H;
 use crate::tune::TuneMap;
 use crate::widgets::knob::{KNOB_H, KNOB_LARGE_H, KNOB_STAR_H, KnobSpec, Unit};
@@ -53,6 +54,8 @@ pub const TUNE_KEY_H: f32 = 142.0;
 /// Platz eines Reglers in der einfachen Ansicht, so viele passen nebeneinander.
 const STAR_W: f32 = 142.0;
 const STARS: f32 = 4.0;
+/// So viele Regler stehen in der einfachen Ansicht höchstens nebeneinander.
+pub const ROW_KNOBS: usize = STARS as usize;
 /// Innere Breite der einfachen Ansicht.
 pub const SIMPLE_W: f32 = STARS * STAR_W;
 /// Luft über und unter den Reglern der einfachen Ansicht.
@@ -156,7 +159,7 @@ pub struct Look {
 /// Regler. Sie ändert keinen Wert.
 #[derive(Clone, Copy, Debug)]
 pub struct Simple {
-    /// Regler und wie sie dort heißen, höchstens vier.
+    /// Regler und wie sie dort heißen: bis zu [`ROW_KNOBS`] in einer Zeile, sechs in zweien.
     pub knobs: &'static [(&'static str, &'static str)],
     /// Hörbare Regler, die dort fehlen, leer heißt alle übrigen. Steht einer nicht auf seiner
     /// Vorgabe, trägt der Umschalter eine Marke.
@@ -190,6 +193,48 @@ const fn plain(knobs: &'static [(&'static str, &'static str)]) -> Look {
 
 /// Die Beschreibungen, nach dem Kurznamen des Effekts.
 const LOOKS: &[(&str, Look)] = &[
+    (
+        SYNTH,
+        Look {
+            width: Some(Width::Large),
+            choice: Some("Osz 1"),
+            main: &["Cutoff"],
+            groups: &[
+                (
+                    "Oszillator 2",
+                    &["Osz 2", "Mischung", "Halbtöne", "Verstimmung", "Pulsbreite"],
+                ),
+                ("Filter", &["Filtertyp", "Cutoff", "Resonanz", "Hüllkurve"]),
+                (
+                    "Hüllkurve Lautstärke",
+                    &["Attack", "Decay", "Sustain", "Release"],
+                ),
+                (
+                    "Hüllkurve Filter",
+                    &["F Attack", "F Decay", "F Sustain", "F Release"],
+                ),
+                (
+                    "LFO",
+                    &["LFO Form", "LFO Tempo", "LFO Tonhöhe", "LFO Filter"],
+                ),
+                ("Spielweise", &["Stimmen", "Gleiten", "Dynamik"]),
+                ("Charakter", &["Punch", "Punch Zeit", "Drive"]),
+                (OUTPUT, &["Breite", "Lautstärke"]),
+            ],
+            simple: Some(Simple {
+                knobs: &[
+                    ("Cutoff", "Helligkeit"),
+                    ("Breite", "Breite"),
+                    ("Lautstärke", "Lautstärke"),
+                    ("Attack", "Anschlag"),
+                    ("Decay", "Abklingen"),
+                    ("Release", "Ausklang"),
+                ],
+                noted: &["Punch", "Drive", "Gleiten", "LFO Tonhöhe", "LFO Filter"],
+            }),
+            ..PLAIN
+        },
+    ),
     (
         "Tune",
         Look {
@@ -589,6 +634,10 @@ fn short_name(title: &str, name: &'static str) -> &'static str {
     match rest {
         "Höhen -" => "Absenken",
         "Senk. Freq" => "Freq",
+        "F Attack" => "Attack",
+        "F Decay" => "Decay",
+        "F Sustain" => "Sustain",
+        "F Release" => "Release",
         "+" => "Anheben",
         "-" => "Absenken",
         "Fq" => "Freq",
@@ -741,13 +790,26 @@ impl SimplePlan {
         noted.map(|(_, name, _)| *name).collect()
     }
 
+    /// Die Regler je Zeile. Was nicht in eine passt, verteilt sich gleichmäßig auf zwei.
+    pub fn knob_rows(&self) -> impl Iterator<Item = &[(usize, &'static str)]> {
+        let count = self.knobs.len();
+        let per_row = if count > ROW_KNOBS {
+            count.div_ceil(2)
+        } else {
+            count
+        };
+        self.knobs.chunks(per_row.max(1))
+    }
+
     /// Breite und Höhe des Fensters.
     pub fn size(&self) -> (f32, f32) {
         let width = STARS * STAR_W + 2.0 * PAD + 2.0;
         let part = |on: bool, height: f32| if on { height + GAP } else { 0.0 };
         let head = part(self.head, SIMPLE_ROW_H) + part(self.goal, SIMPLE_ROW_H);
         let top = head + part(self.reduction, REDUCTION_H);
-        let content = top + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
+        let rows = self.knob_rows().count() as f32;
+        let knobs = rows * (KNOB_STAR_H + STAR_PAD) + STAR_PAD;
+        let content = top + knobs + GAP;
         let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
         (width, height)
     }
@@ -778,7 +840,10 @@ impl Plan {
     pub fn of(kind: FxKind) -> Self {
         let look = LOOKS
             .iter()
-            .find(|(name, _)| FxKind::from_name(name) == Some(kind))
+            .find(|(name, _)| match kind {
+                FxKind::Synth => *name == SYNTH,
+                _ => FxKind::from_name(name) == Some(kind),
+            })
             .map_or(PLAIN, |(_, look)| *look);
         let params: Vec<FxParam> = (0..kind.param_count())
             .filter_map(|i| kind.param(i))

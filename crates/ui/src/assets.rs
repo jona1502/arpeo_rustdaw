@@ -57,11 +57,13 @@ pub enum Icon {
     Maximize,
     /// Auswahl zeigen.
     Focus,
+    /// Tasten, Instrument einer Spur.
+    Piano,
 }
 
 impl Icon {
     /// Alle Icons, in der Reihenfolge der Deklaration.
-    pub const ALL: [Icon; 25] = [
+    pub const ALL: [Icon; 26] = [
         Icon::SkipBack,
         Icon::Play,
         Icon::PlayFilled,
@@ -87,6 +89,7 @@ impl Icon {
         Icon::LocateFixed,
         Icon::Maximize,
         Icon::Focus,
+        Icon::Piano,
     ];
 
     /// Dateiname in Lucide ohne Endung.
@@ -117,6 +120,7 @@ impl Icon {
             Icon::LocateFixed => "locate-fixed",
             Icon::Maximize => "maximize",
             Icon::Focus => "focus",
+            Icon::Piano => "piano",
         }
     }
 
@@ -207,6 +211,10 @@ const ICON_FILES: &[(&str, &[u8])] = &[
     (
         "icons/minus.svg",
         include_bytes!("../assets/icons/minus.svg"),
+    ),
+    (
+        "icons/piano.svg",
+        include_bytes!("../assets/icons/piano.svg"),
     ),
     ("icons/x.svg", include_bytes!("../assets/icons/x.svg")),
     ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),

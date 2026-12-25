@@ -335,6 +335,7 @@ mod tests {
         EFFECTS
             .iter()
             .filter_map(|e| Some((e.short, FxKind::from_name(e.short)?)))
+            .chain([("Synth", FxKind::Synth)])
     }
 
     #[test]
@@ -436,8 +437,16 @@ mod tests {
 
     #[test]
     fn factory_presets_use_real_knobs_within_their_range() {
-        for effect in ["Comp", "EQ", "Pre 73", "Vintage", "Tune", "Soft Clip"] {
-            let kind = FxKind::from_name(effect).unwrap();
+        for effect in [
+            "Comp",
+            "EQ",
+            "Pre 73",
+            "Vintage",
+            "Tune",
+            "Soft Clip",
+            "Synth",
+        ] {
+            let kind = FxKind::from_name(effect).unwrap_or(FxKind::Synth);
             let presets = factory(kind);
             assert!(presets.len() >= 3, "{effect}");
             let mut names = std::collections::BTreeSet::new();

@@ -254,6 +254,8 @@ pub enum SongEvent {
     /// Die Spur Einstellungen wurden verlangt (Kontextmenü des Spurkopfs oder Befehl): die Shell
     /// zeigt das Fenster der Spur oder holt es nach vorn.
     OpenTrackSettings(TrackId),
+    /// Klick auf das Instrument der Spur: die Shell öffnet sein Fenster.
+    OpenInstrument(TrackId),
     /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
     OpenEffect {
         /// Spur des Platzes.

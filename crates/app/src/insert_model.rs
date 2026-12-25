@@ -34,6 +34,8 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
         FxKind::Rack(i) => rustdaw_ui::rack_fx::name(i)
             .and_then(RackKind::from_name)
             .map_or(InsertKind::Eq, InsertKind::Rack),
+        // Kein Insert, sein Klang geht mit dem Song (ADR 0077). Danach fragt niemand.
+        FxKind::Synth => InsertKind::Eq,
     }
 }
 

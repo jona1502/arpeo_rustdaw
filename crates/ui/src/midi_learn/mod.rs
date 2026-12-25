@@ -102,9 +102,8 @@ impl ControlTarget {
             Self::MasterVolume => true,
             Self::Effect { key, kind, index } => {
                 kind.param(index).is_some()
-                    && info(project, key).is_some_and(|i| {
-                        i.instance.is_none() && FxKind::from_name(&i.effect) == Some(kind)
-                    })
+                    && info(project, key)
+                        .is_some_and(|i| i.instance.is_none() && i.kind == Some(kind))
             }
             Self::Plugin { instance, .. } => plugin_slot(project, instance).is_some(),
         }

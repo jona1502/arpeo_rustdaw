@@ -1084,6 +1084,17 @@ fn settings_window(
     body = body
         .child(row("Schalter", flags, &t))
         .child(row("Ausgang", panel.output.clone(), &t))
+        .children(info.instrument.clone().map(|name| {
+            let open = button(
+                format!("ts-instrument-{}", track.0),
+                name,
+                false,
+                &t,
+                cx,
+                move |shell, _, cx| shell.open_instrument(track, cx),
+            );
+            row("Instrument", open, &t)
+        }))
         .child(section("Inserts", &t))
         .children(insert_rows(info, layout.menu, &t, cx));
     if info.can_send {

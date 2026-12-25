@@ -238,16 +238,18 @@ pub fn main_choice(
     row(buttons).w_full().into_any_element()
 }
 
-/// Die einfache Ansicht: je Eintrag von `heads` eine flache Zeile, darunter die Anzeige und die Regler gleich
-/// groß nebeneinander. Was fehlt, nimmt keinen Platz ein.
+/// Die einfache Ansicht: je Eintrag von `heads` eine flache Zeile, darunter die Anzeige und je Zeile
+/// von `knobs` die Regler gleich groß nebeneinander. Was fehlt, nimmt keinen Platz ein.
 pub fn simple_view(
     heads: Vec<Vec<AnyElement>>,
     display: Option<AnyElement>,
-    knobs: impl IntoIterator<Item = AnyElement>,
+    knobs: Vec<Vec<AnyElement>>,
 ) -> AnyElement {
-    let knobs = knobs
-        .into_iter()
-        .map(|knob| div().flex().flex_1().justify_center().child(knob));
+    let knobs = knobs.into_iter().map(|row| {
+        let cells = row.into_iter();
+        let cells = cells.map(|knob| div().flex().flex_1().justify_center().child(knob));
+        div().flex().children(cells)
+    });
     div()
         .flex()
         .flex_col()
@@ -266,7 +268,14 @@ pub fn simple_view(
                 }),
         )
         .children(display)
-        .child(div().flex().py(px(STAR_PAD)).children(knobs))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(STAR_PAD))
+                .py(px(STAR_PAD))
+                .children(knobs),
+        )
         .into_any_element()
 }
 
@@ -343,7 +352,7 @@ pub fn live_switch(
 }
 
 /// Fußzeile mit einem Hinweis links und einem Knopf rechts.
-pub fn footer(hint: Option<AnyElement>, button: impl IntoElement) -> Div {
+pub fn footer(hint: Option<AnyElement>, button: Option<impl IntoElement>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -352,5 +361,5 @@ pub fn footer(hint: Option<AnyElement>, button: impl IntoElement) -> Div {
         .gap(px(GAP))
         .h(px(FOOTER_H))
         .child(div().flex_1().min_w_0().children(hint))
-        .child(button)
+        .children(button)
 }

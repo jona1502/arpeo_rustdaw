@@ -23,6 +23,7 @@ use crate::design::{
 };
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::history::{TrackFlag, TrackFlagEdit};
+use crate::instrument;
 use crate::mixer::view::NameTip;
 use crate::monitor::{MONITOR_TIP, has_monitor_button};
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
@@ -757,6 +758,8 @@ fn row(
                 })
                 .child(if has_monitor_button(track) {
                     monitor_button(track, ui.is_monitored(id), &t, cx).into_any_element()
+                } else if let Some(name) = instrument::name(track) {
+                    instrument_button(track, name, &t, cx).into_any_element()
                 } else {
                     div().size(px(TRACK_BUTTON)).into_any_element()
                 }),
@@ -1062,6 +1065,45 @@ fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>
             cx.listener(|page, _, _, _| page.mark_row_control()),
         )
         .on_click(cx.listener(move |_, _, _window, cx| cx.emit(SongEvent::ToggleMonitor(id))))
+}
+
+/// Der Knopf einer MIDI Spur an der Stelle von "I": er öffnet das Fenster ihres Instruments.
+/// Spielt sie einen eigenen Klang, ist er in der Akzentfarbe.
+fn instrument_button(
+    track: &Track,
+    name: &str,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *t;
+    let id = track.id;
+    let own = track.instrument.is_some();
+    let tip = gpui::SharedString::from(format!("Instrument: {name}"));
+    div()
+        .id(format!("track-instrument-{}", id.0))
+        .debug_selector(move || format!("track-instrument-{}", id.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(TRACK_BUTTON))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .cursor_pointer()
+        .hover(|s| s.border_color(Hsla::from(t.border_strong)))
+        .hint(move || NameTip(tip.clone(), t))
+        .child(
+            icon(Icon::Piano)
+                .size(px(ICON_S))
+                .text_color(Hsla::from(if own { t.accent } else { t.text })),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|page, _, _, _| page.mark_row_control()),
+        )
+        .on_click(cx.listener(move |_, _, _window, cx| cx.emit(SongEvent::OpenInstrument(id))))
 }
 
 /// Das kleine Menü am Insert Platz: bei freiem Platz die Liste der Effekte, bei belegtem das

@@ -8,7 +8,9 @@ use crate::fx_look::{Plan, Width};
 use crate::fx_params::FxKind;
 use std::collections::HashMap;
 
-use rustdaw_model::{Project, Slot, TrackId};
+use rustdaw_model::{Project, Slot, Track, TrackId};
+
+use crate::instrument::{self, is_instrument};
 
 use crate::mixer::full::insert_move::SlotOrder;
 
@@ -41,7 +43,8 @@ impl std::fmt::Display for InsertOwner {
     }
 }
 
-/// Ein Effektfenster gehört zu Besitzer und Insert Platz (0 bis 9).
+/// Ein Effektfenster gehört zu Besitzer und Insert Platz (0 bis 9). Dahinter liegt das eingebaute
+/// Instrument der Spur ([`instrument::INSTRUMENT_SLOT`]).
 pub type Key = (InsertOwner, usize);
 
 /// Versatz neuer Fenster gegeneinander in Pixeln.
@@ -58,10 +61,10 @@ pub const EQ_WINDOW_W: f32 = Width::Large.window();
 /// Höhe des EQ Fensters in Pixeln, geschätzt, damit es ganz auf den Bildschirm passt.
 pub const EQ_WINDOW_H: f32 = 650.0;
 
-/// Breite und Höhe des Fensters für den Effekt `effect`, bei eingebauten nach ihrem Aufbau
+/// Breite und Höhe des Fensters für die Art `kind`, bei eingebauten nach ihrem Aufbau
 /// ([`Plan`]). Andere Fenster zählen nur mit ihrer Titelleiste, ihr Rumpf darf unten herausragen.
-pub fn window_size(effect: &str) -> (f32, f32) {
-    match FxKind::from_name(effect) {
+pub fn window_size(kind: Option<FxKind>) -> (f32, f32) {
+    match kind {
         Some(FxKind::Eq) => (EQ_WINDOW_W, EQ_WINDOW_H),
         Some(kind) => Plan::of(kind).size(),
         None => (EFFECT_W, EFFECT_TITLE_H),
@@ -81,6 +84,8 @@ pub struct EffectInfo {
     pub bypass: bool,
     /// Die Instanz, wenn es ein Plugin des Systems ist.
     pub instance: Option<u64>,
+    /// Art mit eigener Reglertabelle, `None` bei Plugins und unbekannten Namen.
+    pub kind: Option<FxKind>,
 }
 
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
@@ -134,6 +139,9 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
     let (owner_name, slots) = match key.0 {
         InsertOwner::Track(id) => {
             let track = project.track(id)?;
+            if is_instrument(key) {
+                return instrument_info(track);
+            }
             (track.name.as_str(), &track.inserts)
         }
         InsertOwner::Master => ("Master", &project.master_inserts),
@@ -152,6 +160,22 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         effect: name.clone(),
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
+        kind: FxKind::from_name(name),
+    })
+}
+
+/// Die Angaben zum eingebauten Instrument der Spur, `None`, wenn sie keines spielt.
+fn instrument_info(track: &Track) -> Option<EffectInfo> {
+    let kind = instrument::builtin(track)?;
+    let effect = kind.name()?.to_owned();
+    let place = format!("{} \u{b7} Instrument", track.name);
+    Some(EffectInfo {
+        title: format!("{place} \u{b7} {effect}"),
+        place,
+        effect,
+        bypass: false,
+        instance: None,
+        kind: Some(kind),
     })
 }
 
@@ -470,10 +494,10 @@ mod tests {
 
     #[test]
     fn built_in_effects_follow_their_plan_and_the_others_keep_the_small_size() {
-        assert_eq!(window_size("Fremd"), (EFFECT_W, EFFECT_TITLE_H));
+        assert_eq!(window_size(FxKind::from_name("Fremd")), (EFFECT_W, EFFECT_TITLE_H));
         let comp = Plan::of(FxKind::Compressor);
-        assert_eq!(window_size("Comp"), comp.size());
-        let (w, h) = window_size("EQ");
+        assert_eq!(window_size(FxKind::from_name("Comp")), comp.size());
+        let (w, h) = window_size(Some(FxKind::Eq));
         assert!(
             w >= 640.0 + 40.0,
             "Platz fuer die Kurve und ihre Beschriftung: {w}"
@@ -483,7 +507,7 @@ mod tests {
 
     #[test]
     fn a_sized_window_stays_wholly_inside_the_view_when_it_fits() {
-        let size = window_size("EQ");
+        let size = window_size(Some(FxKind::Eq));
         let at = clamp_position_for((9999.0, 9999.0), VIEW, size);
         assert_eq!(at, (VIEW.0 - size.0, VIEW.1 - size.1));
         assert_eq!(clamp_position_for((-5.0, -5.0), VIEW, size), (0.0, 0.0));
@@ -502,13 +526,13 @@ mod tests {
         w.open(A, VIEW);
         w.move_to(A, (800.0, 300.0), VIEW);
         assert_eq!(w.position(A, VIEW), Some((800.0, 300.0)));
-        w.set_size(A, window_size("EQ"));
-        let (ew, eh) = window_size("EQ");
+        w.set_size(A, window_size(Some(FxKind::Eq)));
+        let (ew, eh) = window_size(Some(FxKind::Eq));
         assert_eq!(
             w.position(A, VIEW),
             Some((VIEW.0 - ew, 300.0f32.min(VIEW.1 - eh)))
         );
-        assert_eq!(w.size(A), window_size("EQ"));
+        assert_eq!(w.size(A), window_size(Some(FxKind::Eq)));
         assert_eq!(w.size(B), (EFFECT_W, EFFECT_TITLE_H));
         w.move_to(A, (0.0, 9999.0), VIEW);
         assert_eq!(w.position(A, VIEW), Some((0.0, VIEW.1 - eh)));

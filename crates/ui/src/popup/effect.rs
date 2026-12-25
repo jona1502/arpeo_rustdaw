@@ -31,6 +31,7 @@ use crate::fx_look;
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
 use crate::history::InsertState;
+use crate::instrument::is_instrument;
 use crate::link::{PitchFrame, SpectrumFrame};
 use crate::mixer::full::insert_move::SlotOrder;
 use crate::plugin_instances::{PluginInstances, PluginView};
@@ -101,8 +102,8 @@ impl EffectLayer {
             panel.update(cx, |p, cx| p.set_theme(theme, cx));
         }
         for (key, info) in infos {
-            let Some(kind) = FxKind::from_name(&info.effect) else {
-                self.windows.set_size(*key, window_size(&info.effect));
+            let Some(kind) = info.kind else {
+                self.windows.set_size(*key, window_size(None));
                 self.knobs.remove(key);
                 continue;
             };
@@ -280,6 +281,22 @@ impl EffectLayer {
         self.knobs
             .retain(|&key, set| kind_of(key) == Some(set.kind));
         self.values.prune(&kind_of)
+    }
+
+    /// Zeigt im Fenster des Instruments `key` die Werte des Projekts, etwa nach Undo.
+    pub fn show_instrument(
+        &mut self,
+        key: Key,
+        kind: FxKind,
+        values: &[f32],
+        cx: &mut Context<Shell>,
+    ) {
+        if self.values.values(key, kind) == values {
+            return;
+        }
+        for (index, value) in values.iter().enumerate() {
+            self.set_param_from_inspector(key, kind, index, *value, cx);
+        }
     }
 
     /// Zieht Werte und Fenster mit ihren Effekten um, samt Fokus und offener Liste "Presets".
@@ -572,13 +589,11 @@ fn effect_window(
         .gap(px(10.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .children(view)
-        .child(checkbox(
-            "effect-bypass",
-            "Bypass",
-            info.bypass,
-            &t,
-            on_bypass,
-        ));
+        // Das Instrument der Spur lässt sich weder umgehen noch entfernen.
+        .children(
+            (!is_instrument(key))
+                .then(|| checkbox("effect-bypass", "Bypass", info.bypass, &t, on_bypass)),
+        );
     if fx.is_some() {
         let button = |id: &'static str, label: &'static str, on: bool| {
             div()
@@ -757,7 +772,7 @@ fn effect_window(
         .gap(px(fx_look::GAP))
         .p(px(BODY_PAD))
         .child(content)
-        .child(footer(hint, remove));
+        .child(footer(hint, (!is_instrument(key)).then_some(remove)));
     // Die Liste hängt unter der Titelleiste und liegt über den Reglern.
     let presets = panel.map(|panel| {
         div()

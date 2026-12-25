@@ -24,6 +24,7 @@ use crate::fx_look::{
 };
 use crate::fx_params::{Control, EQ_BANDS, FxKind, eq_band_name};
 use crate::fx_values::{FxValues, eq_settings};
+use crate::instrument::is_instrument;
 use crate::layer;
 use crate::midi_learn::ControlTarget;
 use crate::popup::effect_logic::{EQ_WINDOW_H, EQ_WINDOW_W, Key};
@@ -412,6 +413,10 @@ pub fn fx_body(
     // Rechtsklick auf Regler, Schalter und Wahl: "MIDI zuweisen". `frame` ist der Rahmen, der den
     // Klick fängt und so groß ist wie das Bedienelement.
     let mut midi = |index: usize, frame: Div, el: AnyElement| {
+        // Für das Instrument kennt MIDI Learn noch kein Ziel.
+        if is_instrument(key) {
+            return frame.child(el).into_any_element();
+        }
         let target = ControlTarget::Effect { key, kind, index };
         with_midi_menu(frame.child(el), target, cx).into_any_element()
     };
@@ -487,10 +492,12 @@ pub fn fx_body(
             .meter
             .clone()
             .map(|meter| display(SIMPLE_W, REDUCTION_H, meter.into_any_element(), theme));
-        let knobs = simple.knobs.iter();
-        let knobs =
-            knobs.filter_map(|&(index, _)| Some(midi(index, tight(), fade(index, knob(index)?))));
-        return simple_view(heads, meter, knobs);
+        let knobs = simple.knob_rows().map(|row| {
+            let cell =
+                |&(index, _): &(usize, _)| Some(midi(index, tight(), fade(index, knob(index)?)));
+            row.iter().filter_map(cell).collect()
+        });
+        return simple_view(heads, meter, knobs.collect());
     }
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;

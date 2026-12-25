@@ -29,9 +29,8 @@ impl Shell {
     /// Vergisst die Werte verschwundener Effekte und liefert sie für den Verlauf.
     pub(super) fn prune_effects(&mut self, cx: &App) -> Vec<InsertState> {
         let project = self.song_page.read(cx).project();
-        self.effects.prune(|key| {
-            effect_logic::info(project, key).and_then(|i| FxKind::from_name(&i.effect))
-        })
+        self.effects
+            .prune(|key| effect_logic::info(project, key).and_then(|i| i.kind))
     }
 
     /// Vor einem Undo oder Redo: was `next` danach an den Effekten nachzuziehen hat. Was seit dem
