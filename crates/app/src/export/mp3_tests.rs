@@ -99,7 +99,7 @@ fn an_error_names_the_program_and_its_last_words() {
     program(
         &dir,
         "lame",
-        "cat > /dev/null\necho Start >&2\necho 'kaputte Angabe' >&2\nexit 3",
+        "cat > /dev/null\necho Start >&2\necho 'WARNING: libsndfile may ignore' >&2\necho 'kaputte Angabe' >&2\nexit 3",
     );
     let err = encoder(&dir)
         .encode(&tone(1), 320, &dir.join("x.part"), &|_| true)
@@ -159,6 +159,17 @@ fn cancelling_ends_a_program_that_reads_nothing() {
     );
 }
 
+/// Eine wirklich volle Platte, wenn der Rechner `/dev/full` hat: `lame` nennt den Grund nicht.
+#[test]
+fn a_real_program_on_a_full_device_fails() {
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    let (Some(found), true) = (Encoder::find(&paths), Path::new("/dev/full").exists()) else {
+        return println!("nicht geprüft");
+    };
+    let err = found.encode(&tone(3), 320, Path::new("/dev/full"), &|_| true);
+    assert!(err.is_err());
+}
+
 /// Mit den Programmen dieses Rechners, wenn es sie gibt.
 #[test]
 fn real_programs_write_a_file_that_plays_the_tone() {
@@ -184,6 +195,11 @@ fn real_programs_write_a_file_that_plays_the_tone() {
             std::fs::rename(&part, &out).unwrap();
             sizes.push(std::fs::metadata(&out).unwrap().len());
             let back = rustdaw_io::load_audio(&out, SR).unwrap();
+            let header = std::fs::read(&out).unwrap();
+            let sync = header.windows(2).position(|w| w[0] == 0xff && w[1] == 0xfb);
+            // MPEG 1, Layer 3: Kennung 01 sind 48 kHz.
+            let rate = header[sync.expect("MP3 Frame") + 2] >> 2 & 3;
+            assert_eq!(rate, 1, "{name} {kbit} behält die Abtastrate");
             let frames = back.left.len() as i64;
             assert!(
                 (frames - i64::from(3 * SR)).abs() < 3_000,
@@ -194,7 +210,9 @@ fn real_programs_write_a_file_that_plays_the_tone() {
                 (mid.iter().map(|v| v * v).sum::<f32>() / mid.len() as f32).sqrt()
             };
             for (side, want) in [(&back.left, &buffer.left), (&back.right, &buffer.right)] {
-                assert!((rms(side) / rms(want) - 1.0).abs() < 0.02, "{name} {kbit}");
+                let ratio = rms(side) / rms(want);
+                // `lame` macht kleine Bitraten von sich aus knapp 0,5 dB leiser.
+                assert!((0.94..1.02).contains(&ratio), "{name} {kbit}: {ratio}");
             }
         }
         assert!((110_000..130_000).contains(&sizes[0]), "{name}: {sizes:?}");

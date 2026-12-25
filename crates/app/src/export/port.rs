@@ -17,6 +17,7 @@ use rustdaw_ui::song::export::{
 use rustdaw_ui::song::freeze::SlotValues;
 
 use super::files::{Parts, sanitize_name};
+use super::mp3::Encoder;
 use super::render::{ExportJob, Length, render, span, stem_tracks};
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
@@ -32,6 +33,10 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const LOAD_POLL: Duration = Duration::from_millis(50);
 /// Anteil des Fortschritts, den das Laden bekommt.
 const LOAD_SHARE: f32 = 0.05;
+/// Anteil je Datei, den das Packen als MP3 bekommt.
+const MP3_SHARE: f32 = 0.2;
+/// Was fehlt, wenn es kein Programm für MP3 gibt.
+const NO_MP3: &str = "MP3 braucht das Paket lame: sudo pacman -S lame";
 /// Längste Grundnamen und Spurnamen in Bytes.
 const NAME_BYTES: usize = 120;
 const TRACK_BYTES: usize = 80;
@@ -60,6 +65,11 @@ impl FileExporter {
     pub fn with_programs(mut self, path: OsString) -> Self {
         self.programs = Some(path);
         self
+    }
+
+    fn mp3_encoder(&self) -> Option<Encoder> {
+        let path = self.programs.clone().or_else(|| std::env::var_os("PATH"))?;
+        Encoder::find(&path)
     }
 
     /// Export mit dem Zielordner `dir` als Vorschlag.
@@ -112,6 +122,11 @@ impl Exporter for FileExporter {
         format!("{} {date}", sanitize_name(project, NAME_BYTES))
     }
 
+    fn missing(&self, format: ExportFormat) -> Option<String> {
+        let missing = format == ExportFormat::Mp3 && self.mp3_encoder().is_none();
+        missing.then(|| NO_MP3.to_owned())
+    }
+
     fn export(
         &self,
         request: &ExportRequest,
@@ -120,10 +135,11 @@ impl Exporter for FileExporter {
         let settings = &request.settings;
         let project = &*request.project;
         let rate = settings.sample_rate;
-        if !SAMPLE_RATES.contains(&rate) {
+        if !settings.format.rates().contains(&rate) {
             return Err(format!("Abtastrate {rate} wird nicht angeboten"));
         }
-        if !settings.format.depths().contains(&settings.depth) {
+        let depths = settings.format.depths();
+        if !depths.is_empty() && !depths.contains(&settings.depth) {
             return Err(format!(
                 "{} kann {} nicht",
                 settings.format.label(),
@@ -134,6 +150,11 @@ impl Exporter for FileExporter {
         if !blockers.is_empty() {
             return Err(blockers.join(", "));
         }
+        // Vor dem Rendern: fehlt das Programm, soll niemand darauf warten.
+        let mp3 = match settings.format {
+            ExportFormat::Mp3 => Some(self.mp3_encoder().ok_or(NO_MP3)?),
+            ExportFormat::Wav | ExportFormat::Flac => None,
+        };
         let check = || match progress.is_cancelled() {
             true => Err("Abgebrochen".to_owned()),
             false => Ok(()),
@@ -191,15 +212,27 @@ impl Exporter for FileExporter {
             !progress.is_cancelled()
         };
 
+        // Das Packen als MP3 dauert spürbar und bekommt seinen Teil des Balkens.
+        let packing = if mp3.is_some() { MP3_SHARE } else { 0.0 };
+        let write = |part: &std::path::Path, buffer: &rustdaw_io::AudioBuffer, k: usize| {
+            let Some(encoder) = &mp3 else {
+                return write(part, buffer, settings, k as u64);
+            };
+            let report = |f: f32| report(k, 1.0 - packing + packing * f);
+            encoder.encode(buffer, settings.bitrate.kbit(), part, &report)
+        };
+
         let length = if settings.tail {
             Length::Tail
         } else {
             Length::Exact(body)
         };
-        let mix = render(&job, None, range, length, &mut audio, &|f| report(0, f))
-            .map_err(|e| e.to_string())?;
+        let mix = render(&job, None, range, length, &mut audio, &|f| {
+            report(0, f * (1.0 - packing))
+        })
+        .map_err(|e| e.to_string())?;
         let mut parts = Parts::new(&settings.dir).map_err(|e| folder_error(&settings.dir, &e))?;
-        write(&parts.add(""), &mix, settings, 0)?;
+        write(&parts.add(""), &mix, 0)?;
         let frames = mix.left.len();
         drop(mix);
         for (k, &track) in stems.iter().enumerate() {
@@ -210,12 +243,12 @@ impl Exporter for FileExporter {
                 range,
                 Length::Exact(frames),
                 &mut audio,
-                &|f| report(k + 1, f),
+                &|f| report(k + 1, f * (1.0 - packing)),
             )
             .map_err(|e| e.to_string())?;
             let name = project.tracks.get(track).map_or("", |t| t.name.as_str());
             let tail = format!(" - {:02} {}", track + 1, sanitize_name(name, TRACK_BYTES));
-            write(&parts.add(&tail), &buffer, settings, k as u64 + 1)?;
+            write(&parts.add(&tail), &buffer, k + 1)?;
         }
         check()?;
         let base = ExportSettings {
@@ -342,7 +375,8 @@ fn write(
         (ExportFormat::Wav, ExportDepth::Float32) => wav(WavFormat::Float32),
         (ExportFormat::Flac, ExportDepth::Pcm16) => flac(FlacDepth::Bits16),
         (ExportFormat::Flac, ExportDepth::Pcm24) => flac(FlacDepth::Bits24),
-        (ExportFormat::Mp3, _) => return Err("MP3 geht noch nicht".to_owned()),
+        // Das schreibt ein Programm, siehe `super::mp3`.
+        (ExportFormat::Mp3, _) => return Err(NO_MP3.to_owned()),
         // Oben schon abgelehnt.
         (ExportFormat::Flac, ExportDepth::Float32) => {
             return Err("FLAC kennt kein 32 Bit Fließkomma".to_owned());
