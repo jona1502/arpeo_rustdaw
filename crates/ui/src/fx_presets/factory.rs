@@ -15,7 +15,11 @@ pub struct FactoryPreset {
 }
 
 /// Regler, die zum Song gehören (Tonart, Stimmlage): ein Werkspreset lässt sie stehen.
-pub(super) const OF_THE_SONG: [&str; 9] = [
+pub(super) const OF_THE_SONG: [&str; 12] = [
+    // Stellen in der Datei des Samplers.
+    "Anfang",
+    "Ende",
+    "Loop Anfang",
     "Tonart",
     "Grundton",
     "Tonleiter",
@@ -51,6 +55,7 @@ pub fn factory(kind: FxKind) -> &'static [FactoryPreset] {
         FxKind::Compressor => &COMPRESSOR,
         FxKind::Eq => &EQ,
         FxKind::Synth => &SYNTH,
+        FxKind::Sampler => &SAMPLER,
         FxKind::Rack(i) => match crate::rack_fx::name(i) {
             Some("Pre 73") => &PRE_73,
             Some("Vintage") => &VINTAGE,
@@ -61,6 +66,67 @@ pub fn factory(kind: FxKind) -> &'static [FactoryPreset] {
         _ => &[],
     }
 }
+
+/// Spielweisen des Samplers. Datei, Grundton und Bereich bleiben stehen.
+const SAMPLER: [FactoryPreset; 6] = [
+    preset(
+        "808 mit Slides",
+        &[
+            ("Abspielen", 1.0),
+            ("Stimmen", 2.0),
+            ("Gleiten", 70.0),
+            ("Release", 120.0),
+            ("Dynamik", 0.3),
+        ],
+    ),
+    preset(
+        "808 verzerrt",
+        &[
+            ("Abspielen", 1.0),
+            ("Stimmen", 1.0),
+            ("Gleiten", 60.0),
+            ("Release", 90.0),
+            ("Cutoff", 6_000.0),
+            ("Drive", 0.6),
+            ("Dynamik", 0.3),
+            ("Lautstärke", -3.0),
+        ],
+    ),
+    preset(
+        "Trommel",
+        &[("Stimmen", 1.0), ("Release", 30.0), ("Dynamik", 0.8)],
+    ),
+    preset(
+        "Kurz gezupft",
+        &[
+            ("Abspielen", 1.0),
+            ("Decay", 280.0),
+            ("Sustain", 0.0),
+            ("Release", 120.0),
+        ],
+    ),
+    preset(
+        "Fläche",
+        &[
+            ("Abspielen", 2.0),
+            ("Loop Blende", 250.0),
+            ("Attack", 350.0),
+            ("Release", 1_200.0),
+            ("Cutoff", 5_000.0),
+        ],
+    ),
+    preset(
+        "Dumpf und warm",
+        &[
+            ("Abspielen", 1.0),
+            ("Release", 180.0),
+            ("Cutoff", 900.0),
+            ("Resonanz", 0.15),
+            ("Drive", 0.15),
+            ("Lautstärke", 2.0),
+        ],
+    ),
+];
 
 /// Klänge des eingebauten Synths. Alle liegen bei gleichem Anschlag ungefähr gleich laut, ein Test
 /// in `app` prüft das.

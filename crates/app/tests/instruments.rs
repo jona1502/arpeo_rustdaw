@@ -3,7 +3,7 @@
 
 use rustdaw_dsp::rack::{Map, Param, Unit as DspUnit};
 use rustdaw_dsp::synth::Synth;
-use rustdaw_dsp::synth_table;
+use rustdaw_dsp::{player_table, synth_table};
 use rustdaw_ui::fx_params::{Control, FxKind};
 use rustdaw_ui::fx_presets::factory;
 use rustdaw_ui::widgets::knob::{Mapping, Unit};
@@ -30,7 +30,7 @@ fn same_table(kind: FxKind, params: &[Param]) {
                     // Cent, Halbtöne und Stufen kennt nur die Oberfläche.
                     DspUnit::None => matches!(
                         knob.unit,
-                        Unit::None | Unit::Cent | Unit::Semitones | Unit::Steps
+                        Unit::None | Unit::Cent | Unit::Semitones | Unit::Steps | Unit::Note
                     ),
                     DspUnit::Hz => knob.unit == Unit::Hz,
                     DspUnit::Db => knob.unit == Unit::Db,
@@ -47,6 +47,11 @@ fn same_table(kind: FxKind, params: &[Param]) {
 #[test]
 fn the_synth_has_the_same_knobs_in_window_and_engine() {
     same_table(FxKind::Synth, &synth_table::PARAMS);
+}
+
+#[test]
+fn the_sampler_has_the_same_knobs_in_window_and_engine() {
+    same_table(FxKind::Sampler, &player_table::PARAMS);
 }
 
 /// Lautester Abschnitt von 100 ms in dB, bewertet als Effektivwert beider Kanäle, und die Spitze.

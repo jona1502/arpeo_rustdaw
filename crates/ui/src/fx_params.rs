@@ -42,6 +42,8 @@ pub enum FxKind {
     /// Kein Effekt, sondern der eingebaute Synth einer MIDI Spur ([`crate::instrument`]). Er liegt
     /// in keinem Insert Platz, [`FxKind::from_name`] kennt ihn deshalb nicht.
     Synth,
+    /// Der Sampler einer MIDI Spur, für ihn gilt dasselbe.
+    Sampler,
 }
 
 /// Wie ein Parameter bedient wird.
@@ -132,6 +134,9 @@ impl FxKind {
         if self == Self::Synth {
             return Some(crate::instrument::SYNTH);
         }
+        if self == Self::Sampler {
+            return Some(crate::instrument::SAMPLER);
+        }
         crate::song::inserts::EFFECTS
             .iter()
             .map(|e| e.short)
@@ -173,6 +178,7 @@ impl FxKind {
             Self::Denoise => DENOISE.len(),
             Self::Rack(i) => crate::rack_fx::params(i).len(),
             Self::Synth => crate::instrument::SYNTH_PARAMS.len(),
+            Self::Sampler => crate::instrument::SAMPLER_PARAMS.len(),
         }
     }
 
@@ -194,6 +200,7 @@ impl FxKind {
             Self::Denoise => DENOISE.get(index).copied(),
             Self::Rack(i) => crate::rack_fx::params(i).get(index).copied(),
             Self::Synth => crate::instrument::SYNTH_PARAMS.get(index).copied(),
+            Self::Sampler => crate::instrument::SAMPLER_PARAMS.get(index).copied(),
         }
     }
 }
@@ -286,9 +293,11 @@ impl FxKind {
     /// Ob der Parameter `index` automatisierbar ist, wie `ParamDescriptor::automatable` in
     /// `app` (`insert_params`): nicht die Stufenzahl des Phasers (4, 6, 8, 12 liegen nicht
     /// gleichmäßig), nicht das 2x Oversampling der Sättigung (ändert den Rechenweg) und nicht der
-    /// Hörmodus des De Essers (Abhörhilfe). Der Synth hat noch kein Ziel für Lanes. Jenseits der Tabelle `false`.
+    /// Hörmodus des De Essers (Abhörhilfe). Die Instrumente haben noch kein Ziel für Lanes. Jenseits der Tabelle `false`.
     pub fn automatable(self, index: usize) -> bool {
-        if self == Self::Synth || index >= self.param_count() || crate::tune::stays_put(self, index)
+        if matches!(self, Self::Synth | Self::Sampler)
+            || index >= self.param_count()
+            || crate::tune::stays_put(self, index)
         {
             return false;
         }

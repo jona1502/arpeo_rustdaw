@@ -135,7 +135,7 @@ Zuständig für alles, was man sieht und bedient.
 **Ziel** In fünf Minuten steht ein Beat. Aufwand je Spur L.
 
 ### Spur A
-* [ ] Sampler Instrument mit Tonhöhe, Hüllkurve, One Shot und Loop Modus
+* [x] Sampler Instrument mit Tonhöhe, Hüllkurve, One Shot und Loop Modus (ADR 0077)
 * [x] Subtraktiver Synth mit Oszillatoren, Filter, ADSR und LFO (ADR 0077)
 * [ ] Stimmen Verwaltung ohne Allokation
 * [ ] Grund Effekte Gain, Filter, EQ, Delay, Hall und Limiter

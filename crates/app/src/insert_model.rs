@@ -35,7 +35,7 @@ pub fn insert_kind(kind: FxKind) -> InsertKind {
             .and_then(RackKind::from_name)
             .map_or(InsertKind::Eq, InsertKind::Rack),
         // Kein Insert, sein Klang geht mit dem Song (ADR 0077). Danach fragt niemand.
-        FxKind::Synth => InsertKind::Eq,
+        FxKind::Synth | FxKind::Sampler => InsertKind::Eq,
     }
 }
 

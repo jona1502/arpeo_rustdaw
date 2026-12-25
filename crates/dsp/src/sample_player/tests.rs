@@ -190,6 +190,31 @@ fn a_loop_runs_on_and_its_seam_is_smooth() {
     assert_eq!(s.active_voices(), 0);
 }
 
+/// Eine ganze Datei als Schleife: vor ihrem Anfang liegt nichts zum Ueberblenden.
+#[test]
+fn a_loop_from_the_very_beginning_does_not_click_either() {
+    let x = sine(101.3, 12_000);
+    let p = PlayerParams {
+        mode: PlayMode::Loop,
+        ..flat()
+    };
+    let mut s = player(&x, p);
+    s.note_on(60, 1.0, 0);
+    let out = block(&mut s, 48_000);
+    assert!(max_step(&out) < 2.5 * max_step(&x), "{}", max_step(&out));
+    // Wer die Blende abstellt, bekommt die Naht, wie sie ist: fuer einzelne Schwingungen.
+    let cycle = sine(480.0, 100);
+    let bare = PlayerParams {
+        loop_fade_seconds: 0.0,
+        ..p
+    };
+    let mut s = player(&cycle, bare);
+    s.note_on(60, 1.0, 0);
+    let out = block(&mut s, 24_000);
+    assert!(peak(&out[23_000..]) > 0.45);
+    assert!((hz(&out[1_000..]) - 480.0).abs() < 0.5);
+}
+
 #[test]
 fn a_mono_line_glides_and_leaves_one_voice() {
     let x = sine(110.0, 96_000);

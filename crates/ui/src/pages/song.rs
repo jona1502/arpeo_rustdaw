@@ -115,9 +115,12 @@ mod master;
 mod midi;
 mod pads;
 mod project;
+mod sample;
 mod takes;
 mod tempo;
 mod transients;
+
+pub use sample::SampleRead;
 
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +259,15 @@ pub enum SongEvent {
     OpenTrackSettings(TrackId),
     /// Klick auf das Instrument der Spur: die Shell öffnet sein Fenster.
     OpenInstrument(TrackId),
+    /// Audio Dateien auf dem Kopf einer MIDI Spur: ihr Sampler spielt die erste.
+    DropSample {
+        /// Die Spur.
+        track: TrackId,
+        /// Die Dateien.
+        paths: Vec<PathBuf>,
+    },
+    /// Eine Datei für den Sampler ist gelesen.
+    SampleRead(Box<SampleRead>),
     /// Linksklick auf einen belegten Insert Chip: die Shell zeigt das Effektfenster.
     OpenEffect {
         /// Spur des Platzes.

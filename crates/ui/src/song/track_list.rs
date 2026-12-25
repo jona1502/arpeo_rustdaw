@@ -6,9 +6,9 @@
 use std::ops::Range;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
-    Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Anchor, AnyElement, Context, Div, ExternalPaths, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 use rustdaw_model::{AutoLane, Project, Rgb, Slot, Take, TakeGroup, Track, TrackId, TrackKind};
 
@@ -21,6 +21,7 @@ use crate::design::{
     REC_RING, SENDS_PAD_L, TRACK_BUTTON, TRACK_BUTTON_GAP, TRACK_BUTTON_PAD_R, TRACK_NAME_GAP,
     TRACK_PAD_L, TRACK_ROW_H, TRACK_SWATCH,
 };
+use crate::dnd::DragPayload;
 use crate::fx_chains::CHAINS_ENTRY;
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::instrument;
@@ -861,11 +862,37 @@ fn row(
         .when(ui.selected == Some(id), |d| {
             d.bg(track_manage_view::selected_bg(&t))
         })
-        .child(name_cell)
+        .child(if track.kind == TrackKind::Midi {
+            sample_drop(name_cell, id, &t, cx)
+        } else {
+            name_cell
+        })
         // Ausgeblendete Spalten fehlen ganz: ihr Innenabstand würde sonst Breite nehmen.
         .when(cols.inserts > 0.0, |d| d.child(insert_cell))
         .when(cols.sends > 0.0, |d| d.child(send_cell));
     track_manage_view::row_handlers(row, id, &t, cx)
+}
+
+/// Der Kopf einer MIDI Spur nimmt eine Audio Datei als Klang ihres Samplers. Auf der Zeitleiste
+/// bleibt das Ablegen, wie es ist, dort wird sie ein Clip auf einer eigenen Spur.
+fn sample_drop(cell: Div, track: TrackId, t: &Theme, cx: &mut Context<SongPage>) -> Div {
+    let accent = Hsla::from(t.accent);
+    let over = move |s: gpui::StyleRefinement| s.bg(accent.opacity(0.18));
+    cell.drag_over::<ExternalPaths>(move |s, _, _, _| over(s))
+        .drag_over::<DragPayload>(move |s, payload, _, _| match payload {
+            DragPayload::Files(_) => over(s),
+            _ => s,
+        })
+        .on_drop(cx.listener(move |_, paths: &ExternalPaths, _, cx| {
+            let paths = paths.paths().to_vec();
+            cx.emit(SongEvent::DropSample { track, paths });
+        }))
+        .on_drop(cx.listener(move |_, payload: &DragPayload, _, cx| {
+            if let DragPayload::Files(paths) = payload {
+                let paths = paths.clone();
+                cx.emit(SongEvent::DropSample { track, paths });
+            }
+        }))
 }
 
 /// Deckkraft der Tönung einer eingefrorenen Zeile.

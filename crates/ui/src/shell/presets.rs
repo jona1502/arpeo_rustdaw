@@ -8,7 +8,7 @@ use gpui::WeakEntity;
 use super::*;
 use crate::fx_presets::{
     EffectPresets, LoadPresetEdit, MemoryPresets, OfEffect, Preset, PresetEntry, PresetList,
-    PresetStore, SaveError, factory, named_values, values_of,
+    PresetStore, SaveError, factory, named_values, resolve, values_of,
 };
 use crate::fx_values::defaults;
 use crate::history::InsertState;
@@ -237,6 +237,14 @@ impl Shell {
         }
         let from = self.effects.values().values(key, kind);
         let (name, mut to) = match choice {
+            // Beim Sampler bleibt stehen, was zur Datei gehört.
+            Choice::Default if kind == FxKind::Sampler => {
+                (DEFAULT_NAME, resolve(kind, &[], Some(&from)))
+            }
+            Choice::Own(preset) if kind == FxKind::Sampler => (
+                preset.name.as_str(),
+                resolve(kind, &preset.values, Some(&from)),
+            ),
             Choice::Default => (DEFAULT_NAME, defaults(kind)),
             Choice::Factory(i) => {
                 let Some(preset) = factory(kind).get(*i) else {

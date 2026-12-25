@@ -5,12 +5,15 @@
 //! Klang im Projekt (`Track::instrument`): er geht mit Undo, Kopieren und Speichern der Spur, und
 //! das Fenster folgt ihm. Ein Plugin Instrument der Spur geht vor und hat sein eigenes Fenster.
 //!
-//! Die Reglertabelle steht auch in `rustdaw_dsp::synth_table`, von dem die Oberfläche nichts
-//! wissen darf. Ein Test in `app` vergleicht beide.
+//! Die Reglertabellen stehen auch in `rustdaw_dsp::synth_table` und `player_table`, von denen die Oberfläche nichts
+//! wissen darf. Ein Test in `app` vergleicht sie.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 
-use rustdaw_model::{INSERT_SLOTS, Instrument, InstrumentKind, Project, Track, TrackId, TrackKind};
+use rustdaw_model::{
+    AssetId, INSERT_SLOTS, Instrument, InstrumentKind, Project, Track, TrackId, TrackKind,
+};
 
 use crate::fx_params::{FxKind, FxParam, choice, knob, percent};
 use crate::fx_values::{defaults, normalize};
@@ -23,6 +26,12 @@ pub const INSTRUMENT_SLOT: usize = INSERT_SLOTS;
 
 /// Name des Synths in Titel und Ordner der Presets.
 pub const SYNTH: &str = "Synth";
+
+/// Name des Samplers in Titel und Ordner der Presets.
+pub const SAMPLER: &str = "Sampler";
+
+/// Die eingebauten Instrumente in der Reihenfolge des Umschalters.
+pub const BUILTIN: [FxKind; 2] = [FxKind::Synth, FxKind::Sampler];
 
 const WAVES: &[&str] = &["Sinus", "Dreieck", "Säge", "Rechteck"];
 const WAVE_VALUES: &[f32] = &[0.0, 1.0, 2.0, 3.0];
@@ -89,6 +98,46 @@ pub(crate) const SYNTH_PARAMS: [FxParam; 30] = [
     even("Lautstärke", (-36.0, 12.0), 0.0, Unit::Db),
 ];
 
+/// Die Regler des Samplers, der Index steht im Projekt.
+pub(crate) const SAMPLER_PARAMS: [FxParam; 19] = [
+    choice(
+        "Abspielen",
+        &["One Shot", "Gehalten", "Loop"],
+        &[0.0, 1.0, 2.0],
+        0,
+    ),
+    even("Grundton", (0.0, 127.0), 60.0, Unit::Note),
+    even("Feinstimmung", (-100.0, 100.0), 0.0, Unit::Cent),
+    knob("Anfang", percent(0.0, 1.0)),
+    knob("Ende", percent(1.0, 1.0)),
+    knob("Loop Anfang", percent(0.0, 1.0)),
+    even("Loop Blende", (0.0, 500.0), 20.0, Unit::Ms),
+    choice("Stimmen", &["Poly", "Mono", "Legato"], &[0.0, 1.0, 2.0], 0),
+    even("Gleiten", (0.0, 1_000.0), 0.0, Unit::Ms),
+    knob(
+        "Attack",
+        KnobSpec::new(0.1, 10_000.0, 0.5, Mapping::Log, Unit::Ms),
+    ),
+    time("Decay", 20_000.0, 1_000.0),
+    knob("Sustain", percent(1.0, 1.0)),
+    time("Release", 20_000.0, 50.0),
+    choice("Filtertyp", &["Tief", "Hoch", "Band"], &[0.0, 1.0, 2.0], 0),
+    knob(
+        "Cutoff",
+        KnobSpec::new(20.0, 20_000.0, 20_000.0, Mapping::Log, Unit::Hz),
+    ),
+    knob("Resonanz", percent(0.0, 1.0)),
+    knob("Drive", percent(0.0, 1.0)),
+    knob("Dynamik", percent(0.5, 1.0)),
+    even("Lautstärke", (-36.0, 12.0), 0.0, Unit::Db),
+];
+
+/// Index von Grundton und Feinstimmung in [`SAMPLER_PARAMS`].
+const ROOT: usize = 1;
+const TUNE: usize = 2;
+/// Anfang, Ende und Anfang der Schleife. Sie gelten nur für ihre Datei.
+const PLACES: [usize; 3] = [3, 4, 5];
+
 /// Ob `key` das eingebaute Instrument einer Spur meint.
 pub fn is_instrument(key: Key) -> bool {
     key.1 == INSTRUMENT_SLOT
@@ -97,7 +146,13 @@ pub fn is_instrument(key: Key) -> bool {
 /// Das eingebaute Instrument, das die Spur gerade spielt. `None` bei Audio und Bus Spuren und wenn
 /// ein Plugin die Noten bekommt.
 pub fn builtin(track: &Track) -> Option<FxKind> {
-    (track.kind == TrackKind::Midi && plugin_slot(track).is_none()).then_some(FxKind::Synth)
+    if track.kind != TrackKind::Midi || plugin_slot(track).is_some() {
+        return None;
+    }
+    Some(match track.instrument.as_ref().map(|i| i.kind) {
+        Some(InstrumentKind::Sampler) => FxKind::Sampler,
+        _ => FxKind::Synth,
+    })
 }
 
 /// Der Platz des Plugin Instruments, das die Noten der Spur bekommt.
@@ -146,13 +201,46 @@ pub fn values(track: &Track, kind: FxKind) -> Vec<f32> {
     out
 }
 
-/// Der Klang zu den Werten. Lauter Vorgaben sind `None`: so bleibt eine unberührte Spur in der
-/// Datei, wie sie war.
-pub fn sound(kind: FxKind, values: &[f32]) -> Option<Instrument> {
-    (values != defaults(kind)).then(|| Instrument {
-        kind: InstrumentKind::Synth,
+/// Der Klang zu den Werten. Ein Synth mit lauter Vorgaben ist `None`: so bleibt eine unberührte
+/// Spur in der Datei, wie sie war.
+pub fn sound(kind: FxKind, values: &[f32], sample: Option<AssetId>) -> Option<Instrument> {
+    let sampler = kind == FxKind::Sampler;
+    (sampler || values != defaults(kind)).then(|| Instrument {
+        kind: if sampler {
+            InstrumentKind::Sampler
+        } else {
+            InstrumentKind::Synth
+        },
         values: values.to_vec(),
+        sample: sample.filter(|_| sampler),
     })
+}
+
+/// Die Werte des Samplers für eine neue Datei: Anfang, Ende und Schleife gelten für die alte, der
+/// Grundton kommt aus dem Vorschlag `root` (MIDI Note mit Nachkommastellen), ohne ihn ist er C4.
+pub fn for_new_file(values: &[f32], root: Option<f32>) -> Vec<f32> {
+    let mut out = values.to_vec();
+    let fresh = defaults(FxKind::Sampler);
+    for index in PLACES.into_iter().chain([ROOT, TUNE]) {
+        if let (Some(slot), Some(default)) = (out.get_mut(index), fresh.get(index)) {
+            *slot = *default;
+        }
+    }
+    root.map_or(out.clone(), |root| with_root(&out, root))
+}
+
+/// Die Werte des Samplers mit dem Grundton `root`, der Rest geht in die Feinstimmung.
+pub fn with_root(values: &[f32], root: f32) -> Vec<f32> {
+    let mut out = values.to_vec();
+    let note = root.round().clamp(0.0, 127.0);
+    // Klingt die Datei zu hoch, muss sie tiefer gestimmt werden.
+    let cents = ((note - root) * 100.0).round().clamp(-100.0, 100.0);
+    for (index, value) in [(ROOT, note), (TUNE, cents)] {
+        if let Some(slot) = out.get_mut(index) {
+            *slot = value;
+        }
+    }
+    out
 }
 
 /// Was am Klang geändert wurde, für Text und Zusammenfassen im Verlauf.
@@ -164,6 +252,12 @@ pub enum SoundChange {
     Preset(String),
     /// Zurück zur Vorgabe.
     Reset,
+    /// Ein anderes Instrument.
+    Kind,
+    /// Eine andere Datei für den Sampler, mit ihrem Namen.
+    Sample(String),
+    /// Der erkannte Grundton.
+    Root,
 }
 
 /// Ändert den Klang des eingebauten Instruments einer Spur.
@@ -180,7 +274,8 @@ pub struct InstrumentEdit {
 }
 
 impl InstrumentEdit {
-    /// Der Edit zu `values`, `None` ohne Änderung, ohne die Spur oder ohne eingebautes Instrument.
+    /// Der Edit zu `values` für das Instrument, das die Spur spielt. `None` ohne Änderung, ohne die
+    /// Spur oder ohne eingebautes Instrument.
     pub fn new(
         project: &Project,
         track: TrackId,
@@ -188,7 +283,19 @@ impl InstrumentEdit {
         values: &[f32],
     ) -> Option<Self> {
         let t = project.track(track)?;
-        let to = sound(builtin(t)?, values);
+        let kind = builtin(t)?;
+        Self::with(project, track, change, sound(kind, values, t.sample()))
+    }
+
+    /// Der Edit zum Klang `to`, `None` unter denselben Bedingungen.
+    pub fn with(
+        project: &Project,
+        track: TrackId,
+        change: SoundChange,
+        to: Option<Instrument>,
+    ) -> Option<Self> {
+        let t = project.track(track)?;
+        builtin(t)?;
         (t.instrument != to).then(|| Self {
             track,
             change,
@@ -217,6 +324,11 @@ impl Edit for InstrumentEdit {
         self.set(project, &self.from);
     }
 
+    fn assets(&self, out: &mut BTreeSet<AssetId>) {
+        let sounds = [&self.from, &self.to].into_iter().flatten();
+        out.extend(sounds.filter_map(|i| i.sample));
+    }
+
     fn approx_bytes(&self) -> usize {
         let values = [&self.from, &self.to].into_iter().flatten();
         std::mem::size_of_val(self)
@@ -226,13 +338,21 @@ impl Edit for InstrumentEdit {
     }
 
     fn label(&self) -> String {
+        let kind = |i: &Option<Instrument>| match i.as_ref().map(|i| i.kind) {
+            Some(InstrumentKind::Sampler) => (FxKind::Sampler, SAMPLER),
+            _ => (FxKind::Synth, SYNTH),
+        };
+        let (kind, name) = kind(&self.to);
         match &self.change {
             SoundChange::Knob(index) => {
-                let knob = FxKind::Synth.param(*index).map_or("Regler", |p| p.name);
-                format!("{SYNTH}: {knob} ändern")
+                let knob = kind.param(*index).map_or("Regler", |p| p.name);
+                format!("{name}: {knob} ändern")
             }
-            SoundChange::Preset(name) => format!("Preset \u{201e}{name}\u{201c} laden"),
-            SoundChange::Reset => format!("{SYNTH} zurücksetzen"),
+            SoundChange::Kind => format!("{name} als Instrument"),
+            SoundChange::Sample(file) => format!("\u{201e}{file}\u{201c} in den Sampler laden"),
+            SoundChange::Root => "Grundton erkennen".to_owned(),
+            SoundChange::Preset(preset) => format!("Preset \u{201e}{preset}\u{201c} laden"),
+            SoundChange::Reset => format!("{name} zurücksetzen"),
         }
     }
 
@@ -312,6 +432,40 @@ mod tests {
         let v = values(&p.tracks[0], FxKind::Synth);
         assert_eq!(v[..4], [2.0, 0.0, 1.0, 12.0]);
         assert_eq!(v.len(), FxKind::Synth.param_count());
+    }
+
+    #[test]
+    fn a_new_file_brings_its_root_and_resets_only_its_places() {
+        let mut v = defaults(FxKind::Sampler);
+        (v[0], v[3], v[4], v[5], v[8]) = (1.0, 0.2, 0.7, 0.3, 80.0);
+        let to = for_new_file(&v, Some(28.7));
+        assert_eq!(to[..6], [1.0, 29.0, 30.0, 0.0, 1.0, 0.0]);
+        assert_eq!(to[8], 80.0, "Gleiten bleibt");
+        assert_eq!(for_new_file(&to, None)[1..3], [60.0, 0.0]);
+    }
+
+    #[test]
+    fn a_sampler_keeps_its_file_while_turning_and_names_it_for_undo() {
+        let mut p = project(TrackKind::Midi);
+        let to = sound(
+            FxKind::Sampler,
+            &defaults(FxKind::Sampler),
+            Some(AssetId(4)),
+        );
+        let edit =
+            InstrumentEdit::with(&p, T, SoundChange::Sample("808.wav".into()), to).expect("Edit");
+        edit.apply_project(&mut p);
+        assert_eq!(builtin(&p.tracks[0]), Some(FxKind::Sampler));
+        assert_eq!(name(&p.tracks[0]), Some("Sampler"));
+        let mut v = values(&p.tracks[0], FxKind::Sampler);
+        v[8] = 90.0;
+        let turn = InstrumentEdit::new(&p, T, SoundChange::Knob(8), &v).expect("Edit");
+        assert_eq!(turn.to.as_ref().and_then(|i| i.sample), Some(AssetId(4)));
+        assert_eq!(turn.label(), "Sampler: Gleiten ändern");
+        let back = InstrumentEdit::with(&p, T, SoundChange::Kind, None).expect("Edit");
+        let mut used = BTreeSet::new();
+        back.assets(&mut used);
+        assert_eq!(used, BTreeSet::from([AssetId(4)]), "Undo braucht die Datei");
     }
 
     #[test]

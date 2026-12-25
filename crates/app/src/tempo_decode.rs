@@ -12,8 +12,12 @@ use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+use rustdaw_dsp::rack::tuner::steady::steady_pitch;
 use rustdaw_ui::tempo_detect::{BeatInfo, TempoDetector};
 use rustdaw_ui::transients::{TransientDetector, TransientSet};
+
+/// So viele Sekunden liest die Suche nach dem Grundton eines Samples.
+const ROOT_SECONDS: f64 = 6.0;
 
 /// So viele Sekunden vom Anfang der Datei gehen in die Analyse.
 pub const MAX_SECONDS: f64 = 60.0;
@@ -160,6 +164,11 @@ fn decode_other(path: &Path, max_seconds: f64) -> Result<(Vec<f32>, u32), String
 pub struct AnalysisDetector;
 
 impl TempoDetector for AnalysisDetector {
+    fn root_note(&self, path: &Path) -> Result<f32, String> {
+        let (samples, rate) = decode_mono(path, ROOT_SECONDS)?;
+        steady_pitch(&samples, rate as f32).ok_or_else(|| "kein klarer Ton".to_string())
+    }
+
     fn detect(&self, path: &Path) -> Result<f64, String> {
         let (samples, rate) = decode_mono(path, MAX_SECONDS)?;
         rustdaw_analysis::detect_tempo(&samples, rate).ok_or_else(|| "kein Tempo".to_string())

@@ -72,7 +72,7 @@ use crate::history::{
     ToggleStepEdit,
 };
 use crate::history_panel::{history_panel, reveal_current};
-use crate::instrument::{SoundChange, is_instrument};
+use crate::instrument::{INSTRUMENT_SLOT, SoundChange, is_instrument};
 use crate::link::{EngineLink, Landing};
 use crate::live_route::{LiveRouter, target_of};
 use crate::master_loudness::{LoudnessPoll, MasterLoudness};
@@ -1073,6 +1073,10 @@ impl Shell {
                     shell.effects.request((InsertOwner::Track(*track), *slot))
                 }
                 SongEvent::OpenInstrument(track) => shell.open_instrument(*track, cx),
+                SongEvent::DropSample { track, paths } => {
+                    shell.drop_samples((InsertOwner::Track(*track), INSTRUMENT_SLOT), paths, cx);
+                }
+                SongEvent::SampleRead(read) => shell.use_sample(read, cx),
                 SongEvent::OpenChains { owner, at } => shell.request_chains(*owner, *at, cx),
                 SongEvent::Seek(tick) => shell.seek(*tick, cx),
                 SongEvent::TrackView(view) => shell.prefs.set_track_view(*view),
@@ -3890,6 +3894,7 @@ impl Render for Shell {
         self.sync_full_mixer_fx(cx);
         let effect_infos = self.effect_infos(cx);
         self.effects.prepare(&effect_infos, &t, cx);
+        self.sync_samples(cx);
         let effect_windows = {
             let plugins = self.plugin_instances.clone();
             self.effects

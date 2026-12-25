@@ -34,6 +34,7 @@ use crate::popup::fx_layout::{
     switch,
 };
 use crate::popup::gr_meter::GrMeter;
+use crate::popup::sample_view::{SampleEvent, SampleView};
 use crate::popup::tune_view::{LiveSwitch, NoteLine, TuneEvent, TuneView};
 use crate::sat_curve::{self, SatShape};
 use crate::shell::Shell;
@@ -85,6 +86,8 @@ pub struct KnobSet {
     pub(crate) meter: Option<Entity<GrMeter>>,
     /// Beim Tune Fenster Live Anzeige, Tonart und Klaviatur (ADR 0070).
     pub(crate) tune: Option<Entity<TuneView>>,
+    /// Beim Sampler seine Datei (ADR 0077).
+    pub(crate) sample: Option<Entity<SampleView>>,
     /// Die Noten am Rand der einfachen Ansicht.
     pub(crate) note: Option<Entity<NoteLine>>,
     /// Der Schalter "Live" neben der Hauptwahl mit seinem Engine Index.
@@ -202,6 +205,21 @@ impl KnobSet {
             ));
             plot
         });
+        let sample = (kind == FxKind::Sampler).then(|| {
+            let view = cx.new(|_| SampleView::new(values, *theme));
+            subscriptions.push(cx.subscribe(
+                &view,
+                move |shell: &mut Shell, _, event: &SampleEvent, cx| match event {
+                    SampleEvent::Param { index, value } => {
+                        shell.set_effect_param(key, kind, *index, *value, cx);
+                    }
+                    SampleEvent::Pick => shell.pick_sample(key, cx),
+                    SampleEvent::Detect => shell.detect_root(key, cx),
+                    SampleEvent::Files(paths) => shell.drop_samples(key, paths, cx),
+                },
+            ));
+            view
+        });
         let meter = kind
             .reduction_range()
             .map(|range| cx.new(|_| GrMeter::new(range, *theme)));
@@ -219,6 +237,7 @@ impl KnobSet {
             plot,
             meter,
             tune,
+            sample,
             note,
             live,
             _subscriptions: subscriptions,
@@ -245,6 +264,13 @@ impl KnobSet {
                 (None, None) => (KNOB_SIZE, KNOB_H, param.name),
             };
             knob.update(cx, |k, cx| k.dress(face, height, label, cx));
+        }
+        if let Some(sample) = &self.sample {
+            let width = match simple {
+                Some(_) => SIMPLE_W,
+                None => span_w(self.plan.width.columns()),
+            };
+            sample.update(cx, |s, cx| s.set_width(width, cx));
         }
         if let Some(tune) = &self.tune {
             let simple = simple.is_some();
@@ -300,6 +326,9 @@ impl KnobSet {
         if let Some(tune) = &self.tune {
             tune.update(cx, |t, cx| t.set_theme(*theme, cx));
         }
+        if let Some(sample) = &self.sample {
+            sample.update(cx, |s, cx| s.set_theme(*theme, cx));
+        }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_theme(*theme, cx));
         }
@@ -317,6 +346,9 @@ impl KnobSet {
         }
         if let Some(tune) = &self.tune {
             tune.update(cx, |t, cx| t.set_value(index, value, cx));
+        }
+        if let Some(sample) = &self.sample {
+            sample.update(cx, |s, cx| s.set_value(index, value, cx));
         }
         if let Some(plot) = &self.plot {
             plot.update(cx, |p, cx| p.set_value(index, value, cx));
@@ -472,32 +504,36 @@ pub fn fx_body(
         }
     };
     if let Some(simple) = set.simple() {
-        let main = plan.choice.and_then(|index| {
+        let mut flat = |index: Option<usize>| {
+            let index = index?;
             let (name, labels, options, active) = choice(index)?;
             let set = pick(index, options);
             let width = SIMPLE_CHOICE_W * labels.len() as f32;
             let main = segmented_sized(name, labels, active, width, theme, set);
             Some(midi(index, tight(), main.into_any_element()))
-        });
+        };
+        let main = flat(plan.choice);
+        let second = flat(simple.second);
         let tune = set.tune.as_ref().map(|t| t.clone().into_any_element());
         let live = set
             .live
             .clone()
             .map(|(index, live)| midi(index, tight(), live.into_any_element()));
         let heads = vec![
-            main.into_iter().chain(live).collect(),
+            main.into_iter().chain(second).chain(live).collect(),
             tune.into_iter().collect(),
         ];
         let meter = set
             .meter
             .clone()
             .map(|meter| display(SIMPLE_W, REDUCTION_H, meter.into_any_element(), theme));
+        let sample = set.sample.clone().map(IntoElement::into_any_element);
         let knobs = simple.knob_rows().map(|row| {
             let cell =
                 |&(index, _): &(usize, _)| Some(midi(index, tight(), fade(index, knob(index)?)));
             row.iter().filter_map(cell).collect()
         });
-        return simple_view(heads, meter, knobs.collect());
+        return simple_view(heads, meter.or(sample), knobs.collect());
     }
     let main = plan.choice.and_then(|index| {
         let (_, labels, options, active) = choice(index)?;
@@ -522,6 +558,7 @@ pub fn fx_body(
     let width = span_w(plan.width.columns());
     let display = match plan.display {
         Display::Tune => set.tune.as_ref().map(|t| t.clone().into_any_element()),
+        Display::Sample => set.sample.clone().map(IntoElement::into_any_element),
         Display::Compressor => {
             let head = compressor_head(&current, set.meter.as_ref(), theme);
             Some(display(width, CURVE_H, head, theme))

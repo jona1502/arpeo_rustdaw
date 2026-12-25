@@ -494,7 +494,10 @@ mod tests {
 
     #[test]
     fn built_in_effects_follow_their_plan_and_the_others_keep_the_small_size() {
-        assert_eq!(window_size(FxKind::from_name("Fremd")), (EFFECT_W, EFFECT_TITLE_H));
+        assert_eq!(
+            window_size(FxKind::from_name("Fremd")),
+            (EFFECT_W, EFFECT_TITLE_H)
+        );
         let comp = Plan::of(FxKind::Compressor);
         assert_eq!(window_size(FxKind::from_name("Comp")), comp.size());
         let (w, h) = window_size(Some(FxKind::Eq));

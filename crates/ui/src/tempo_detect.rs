@@ -33,6 +33,12 @@ pub trait TempoDetector: Send + Sync {
     /// Das Tempo der Datei in BPM, oder der Grund, warum es keins gibt.
     fn detect(&self, path: &Path) -> Result<f64, String>;
 
+    /// Der Grundton eines einzelnen Klangs als MIDI Note mit Nachkommastellen (ADR 0077), oder der
+    /// Grund, warum es keinen gibt. Vorgabe: keine Erkennung angeschlossen.
+    fn root_note(&self, _path: &Path) -> Result<f32, String> {
+        Err("keine Tonhöhen Erkennung angeschlossen".to_string())
+    }
+
     /// Die Schläge der Datei bei `bpm` mit `beats_per_bar` Schlägen im Takt. Vorgabe: keine
     /// Takt Erkennung angeschlossen.
     fn beats(&self, _path: &Path, _bpm: f64, _beats_per_bar: u32) -> Result<BeatInfo, String> {

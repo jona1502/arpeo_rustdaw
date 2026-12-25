@@ -32,6 +32,8 @@ const CHUNK: usize = 64;
 const FADE_SECONDS: f32 = 0.004;
 /// So lange braucht ein stetiger Wert zu seinem Ziel.
 const MORPH_SECONDS: f32 = 0.02;
+/// So kurz wird es um die Naht einer Schleife leise, wenn vor ihr nichts zum Ueberblenden liegt.
+const DIP_SECONDS: f32 = 0.002;
 /// Plaetze fuer verdraengte Stimmen.
 const FADE_VOICES: usize = 8;
 /// Groesste Verschiebung in Halbtoenen.
@@ -349,6 +351,8 @@ struct Region {
     looped: Option<(f64, f64)>,
     /// Laenge der Ueberblendung in Frames.
     fade: f64,
+    /// Fehlt das Material dafuer, wird die Stimme um die Naht so viele Frames lang leise.
+    dip: f64,
 }
 
 impl Region {
@@ -361,12 +365,19 @@ impl Region {
         let len = end - from;
         // Kuerzer als ein paar Frames waere nur ein Pfeifen.
         let looped = (p.mode == PlayMode::Loop && len >= 16.0).then_some((from, len));
-        let fade = f64::from(p.loop_fade_seconds * sample_rate * sample.ratio);
+        let frames_of = |seconds: f32| f64::from(seconds * sample_rate * sample.ratio);
+        let wanted = frames_of(p.loop_fade_seconds).min(len * 0.5);
+        let short = frames_of(DIP_SECONDS).min(len * 0.125);
         Self {
             start,
             end,
             looped,
-            fade: fade.min(from).min(len * 0.5),
+            fade: wanted.min(from),
+            dip: if wanted >= short && from < short {
+                short
+            } else {
+                0.0
+            },
         }
     }
 }
@@ -393,6 +404,8 @@ struct Voice {
     vel_gain: f32,
     active: bool,
     held: bool,
+    /// Ob die Schleife schon einmal zurueckgesprungen ist.
+    wrapped: bool,
     region: Region,
     /// Blende von 0 bis 1, mit `fading` faellt sie, sonst steigt sie.
     fade: f32,
@@ -415,6 +428,7 @@ impl Voice {
             vel_gain: 1.0,
             active: false,
             held: false,
+            wrapped: false,
             region: Region::default(),
             fade: 1.0,
             fading: false,
@@ -467,6 +481,7 @@ impl Voice {
             match region.looped {
                 Some((from, len)) if self.pos >= region.end && !self.fading => {
                     self.pos = from + (self.pos - from) % len;
+                    self.wrapped = true;
                 }
                 // Kurz vor dem Ende beginnt die Ausblendung, so endet auch ein Ton mitten in der
                 // Welle ohne Knacken.
@@ -516,6 +531,17 @@ impl Voice {
         };
         let at = |pos: f64| data.read(sample.kernels, speed.width, pos * speed.shrink);
         let here = at(self.pos);
+        if let Some((from, _)) = region.looped
+            && region.dip > 0.0
+        {
+            let left = if self.wrapped {
+                (region.end - self.pos).min(self.pos - from)
+            } else {
+                region.end - self.pos
+            };
+            let gain = (left / region.dip).clamp(0.0, 1.0) as f32;
+            return here.map(|x| x * gain);
+        }
         if let Some((_, len)) = region.looped
             && self.pos > region.end - region.fade
         {
@@ -776,6 +802,7 @@ impl<const N: usize> SamplePlayer<N> {
             return;
         }
         v.pos = region.start;
+        v.wrapped = false;
         v.region = region;
         v.vel_gain = 1.0 - amount + amount * velocity;
         v.fade = 1.0;

@@ -31,7 +31,7 @@ use crate::fx_look;
 use crate::fx_params::FxKind;
 use crate::fx_values::FxValues;
 use crate::history::InsertState;
-use crate::instrument::is_instrument;
+use crate::instrument::{BUILTIN, is_instrument};
 use crate::link::{PitchFrame, SpectrumFrame};
 use crate::mixer::full::insert_move::SlotOrder;
 use crate::plugin_instances::{PluginInstances, PluginView};
@@ -42,11 +42,13 @@ use crate::popup::effect_logic::{
 use crate::popup::effect_plugin::{ParamDrag, plugin_body};
 use crate::popup::fx_layout::{footer, small, view_switch};
 use crate::popup::preset_panel::PresetPanel;
+use crate::popup::sample_view::SampleView;
 use crate::popup::tune_view::TuneView;
 use crate::shell::Shell;
 use crate::theme::Theme;
 use crate::tune_melody::Source;
 use crate::widgets::checkbox::checkbox;
+use crate::widgets::segmented::segmented_sized;
 
 /// Durchmesser einer Regler Attrappe in Pixeln.
 const KNOB: f32 = 40.0;
@@ -281,6 +283,11 @@ impl EffectLayer {
         self.knobs
             .retain(|&key, set| kind_of(key) == Some(set.kind));
         self.values.prune(&kind_of)
+    }
+
+    /// Die Ansicht der Datei im Fenster des Samplers `key`.
+    pub fn sample_view(&self, key: Key) -> Option<&Entity<SampleView>> {
+        self.knobs.get(&key)?.sample.as_ref()
     }
 
     /// Zeigt im Fenster des Instruments `key` die Werte des Projekts, etwa nach Undo.
@@ -582,12 +589,29 @@ fn effect_window(
         };
         view_switch(set.simple().is_none(), &noted, &t, switch)
     });
+    let shell = cx.entity();
+    let kinds = info.kind.filter(|_| is_instrument(key)).map(|kind| {
+        let at = BUILTIN.iter().position(|k| *k == kind).unwrap_or(0);
+        let names = BUILTIN.map(|k| k.name().unwrap_or_default());
+        segmented_sized(
+            "instrument-kind",
+            &names,
+            at,
+            132.0,
+            &t,
+            move |at, _, cx| {
+                let kind = BUILTIN.get(at).copied().unwrap_or(FxKind::Synth);
+                shell.update(cx, |shell, cx| shell.switch_instrument(key, kind, cx));
+            },
+        )
+    });
     let mut header_actions = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(10.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(kinds)
         .children(view)
         // Das Instrument der Spur lässt sich weder umgehen noch entfernen.
         .children(
