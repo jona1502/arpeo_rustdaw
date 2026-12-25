@@ -760,6 +760,8 @@ impl ShellState {
     }
 }
 
+#[cfg(test)]
+mod bpm_entry_tests;
 mod chains;
 #[cfg(test)]
 mod clip_place_tests;
