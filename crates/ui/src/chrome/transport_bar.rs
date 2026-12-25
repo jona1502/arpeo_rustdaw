@@ -65,7 +65,7 @@ pub struct TransportBarProps<'a> {
     /// Gemerkte Antwort auf "BPM automatisch erkennen?", für das Auto BPM Popup.
     pub bpm_answer: Option<BpmAnswer>,
     /// Das Tempo wird gerade eingetippt.
-    pub bpm_entry: Option<&'a BpmEntry>,
+    pub(crate) bpm_entry: Option<&'a BpmEntry>,
     /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
     pub compact: bool,
     /// Ob der Vollbild Mixer offen ist, der Knopf Mixer leuchtet dann im Akzent.
