@@ -523,6 +523,31 @@ fn a_plan_swap_of_a_stream_has_no_step() {
     }
 }
 
+/// Ein Tausch ohne Bewegung laesst einen Strom laufen, der richtig steht, auch wenn der Kopf am
+/// Schleifenanfang seine Stelle noch gerade abdeckt.
+#[test]
+fn a_running_stream_does_not_jump_to_the_end_of_a_head() {
+    let probe = Arc::new(Probe::default());
+    let len = 100_000;
+    let head = (18_000, 1_200);
+    let (mut a, mut ta) = setup(mem(0, len, RegionFade::NONE), None);
+    let (mut b, mut tb) = setup(strm_head(0, 6, &probe, len, head), None);
+    for tx in [&mut ta, &mut tb] {
+        tx.send(Command::Play).unwrap();
+    }
+    // Der Bereich beginnt bei 1 000: 200 Frames vor dem Ende des Kopfes.
+    let mut x = render(&mut a, 20_000, 128);
+    let mut y = render(&mut b, 20_000, 128);
+    ta.set_plan(moved(2, mem(0, len, RegionFade::NONE), 1_000))
+        .unwrap();
+    tb.set_plan(moved(2, strm_head(0, 6, &probe, len, head), 1_000))
+        .unwrap();
+    x.extend(render(&mut a, 20_000, 128));
+    y.extend(render(&mut b, 20_000, 128));
+    let bad = x.iter().zip(&y).position(|(a, b)| a != b);
+    assert_eq!(bad.map(|i| i / 2), None);
+}
+
 /// Liegt der verschobene Bereich vor dem Abspielkopf, steht sein Strom bereit, wenn er beginnt.
 #[test]
 fn a_region_moved_ahead_starts_on_time() {

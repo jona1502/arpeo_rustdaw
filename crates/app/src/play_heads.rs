@@ -150,10 +150,13 @@ mod tests {
         assert!(spans(&mut heads, now, &[(1, 0, 0)])[0].is_some());
         // Gleich danach kommt schon der nächste Plan: der Strom steht noch nicht sicher.
         assert!(spans(&mut heads, at(50), &[(1, 0, 0)])[0].is_some());
-        assert_eq!(spans(&mut heads, at(300), &[(1, 0, 0)]), [None]);
-        assert!(spans(&mut heads, at(400), &[(1, 4_800, 0)])[0].is_some());
+        // Er wartet noch am Ende des letzten Kopfes: ein Edit dazwischen braucht wieder einen.
+        assert!(spans(&mut heads, at(300), &[(1, 0, 0)])[0].is_some());
+        assert!(spans(&mut heads, at(750), &[(1, 0, 0)])[0].is_some());
+        assert_eq!(spans(&mut heads, at(1_500), &[(1, 0, 0)]), [None]);
+        assert!(spans(&mut heads, at(1_600), &[(1, 4_800, 0)])[0].is_some());
         // Zurück an die alte Stelle ist auch ein Sprung.
-        assert!(spans(&mut heads, at(900), &[(1, 0, 0)])[0].is_some());
+        assert!(spans(&mut heads, at(3_000), &[(1, 0, 0)])[0].is_some());
     }
 
     #[test]

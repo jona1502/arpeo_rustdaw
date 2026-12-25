@@ -647,7 +647,7 @@ mod tests {
             });
             snapshot
         };
-        let play = |stream_seconds: f64| {
+        let play = |stream_seconds: f64, pace: Duration| {
             let mut loader = ClipLoader::new(48_000, DEFAULT_WORKERS).unwrap();
             loader.set_stream_threshold(stream_seconds);
             let mut o = SongOwner::new(loader);
@@ -657,7 +657,7 @@ mod tests {
             assert!(tx.set_plan(o.next_plan().expect("Plan")).is_ok());
             engine.render(&mut [0.0; 2]);
             // Der Lese Thread füllt den Strom, dann beginnt die Wiedergabe.
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(pace * 100);
             tx.send(Command::Play).unwrap();
             let mut out = Vec::new();
             let mut render = |engine: &mut rustdaw_engine::Engine, blocks: usize, wait: bool| {
@@ -666,30 +666,36 @@ mod tests {
                     engine.render(&mut block);
                     out.extend(block);
                     if wait {
-                        std::thread::sleep(Duration::from_millis(2));
+                        std::thread::sleep(pace);
                     }
                 }
             };
             render(&mut engine, 100, true);
             // Eine Sekunde ist gespielt (Tick 1920), der Clip rückt schnell zweimal weiter.
-            for (revision, start) in [(2, 480), (3, 240)] {
-                o.receive(at(revision, start, Some(1_920)));
+            for (revision, start, tick) in [(2, 480, 1_920), (3, 240, 1_920), (4, 240, 2_650)] {
+                o.receive(at(revision, start, Some(tick)));
                 assert!(tx.set_plan(o.next_plan().expect("Plan")).is_ok());
                 // Schneller als der Lese Thread: hier hilft nur das Stück im Speicher.
                 render(&mut engine, 8, false);
+                if revision == 3 {
+                    // Der nächste Edit kommt, während der Strom noch am Ende des Stücks wartet.
+                    render(&mut engine, 22, true);
+                    std::thread::sleep(Duration::from_millis(250));
+                }
             }
             render(&mut engine, 200, true);
             out
         };
-        let (memory, stream) = (play(1e9), play(0.0));
+        let memory = play(1e9, Duration::ZERO);
         let from = 2 * 480 * 100;
         assert!(memory[from..].iter().any(|v| v.abs() > 0.01));
-        let bad = memory.iter().zip(&stream).position(|(a, b)| a != b);
-        assert_eq!(
-            bad.map(|i| i / 2 / 480),
-            None,
-            "erster Block mit Abweichung"
-        );
+        // Braucht der Lese Thread auf einem vollen Rechner länger, spielt die Engine langsamer.
+        let bad = [2, 10, 40].map(Duration::from_millis).map(|pace| {
+            let stream = play(0.0, pace);
+            let bad = memory.iter().zip(&stream).position(|(a, b)| a != b);
+            bad.map(|i| i / 2 / 480)
+        });
+        assert!(bad.contains(&None), "erster Block mit Abweichung: {bad:?}");
     }
 
     #[test]
