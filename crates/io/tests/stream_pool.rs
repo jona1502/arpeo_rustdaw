@@ -36,6 +36,7 @@ static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Zahl der Threads dieses Prozesses, deren Name mit `arpeo-diskstream` beginnt (der Kernel kürzt
 /// ihn auf 15 Zeichen).
+#[cfg(target_os = "linux")]
 fn stream_threads() -> usize {
     std::fs::read_dir("/proc/self/task")
         .unwrap()
@@ -45,6 +46,12 @@ fn stream_threads() -> usize {
                 .is_ok_and(|n| n.starts_with("arpeo-diskstrea"))
         })
         .count()
+}
+
+/// Ohne `/proc` zählt hier niemand, der Rest der Tests gilt trotzdem.
+#[cfg(not(target_os = "linux"))]
+fn stream_threads() -> usize {
+    0
 }
 
 fn read_all(r: &mut StreamReader, frames: usize) -> Vec<f32> {

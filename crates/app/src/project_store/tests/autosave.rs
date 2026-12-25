@@ -161,6 +161,8 @@ fn a_newer_autosave_is_offered_and_can_be_declined() {
     assert!(recovery.backup.exists(), "die Sicherung bleibt");
 }
 
+// `process_alive` liest `/proc`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_running_process_is_not_a_crash_and_a_clean_end_leaves_no_marker() {
     let t = Tmp::new("recover-alive");

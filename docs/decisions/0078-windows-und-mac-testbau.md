@@ -16,4 +16,5 @@ Die Roadmap führt Windows und macOS unter "Danach". Damit bis dahin nichts dazu
 
 * Neuer Code muss auf drei Systemen bauen. Was nur unter Linux geht, braucht ein `cfg`.
 * Tests, die Linux Rechte oder Links brauchen, laufen auf den anderen Systemen nicht.
-* Arpeo ist damit auf Windows und macOS nicht benutzbar: Ordner für Einstellungen und Projekte, Geräteliste, Tastenkürzel und Plugins fehlen dort noch.
+* Die Referenz Hashes der Engine gelten nur unter Linux, weil `sin` und `exp` anderswo in der letzten Stelle anders runden.
+* Arpeo ist damit auf Windows und macOS nicht benutzbar: Ordner für Einstellungen und Projekte, Geräteliste, Tastenkürzel und Plugins fehlen dort noch. Ob ein Prozess noch läuft, erkennt Arpeo nur über `/proc`, ein zweites offenes Fenster gälte dort als Absturz.
