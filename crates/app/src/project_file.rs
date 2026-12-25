@@ -112,6 +112,11 @@ pub fn encode(document: &ProjectDocument, root: &Path) -> Result<String, Project
     document.check().map_err(ProjectFileError::Invalid)?;
     let root = std::path::absolute(root)?;
     for path in file_paths(&mut document) {
+        // Unter Windows ist `/srv/x.wav` aus einem Projekt von Linux nicht absolut. Er bleibt, wie
+        // er ist, damit das Projekt unter Linux seine Datei wiederfindet.
+        if path.has_root() && !path.is_absolute() {
+            continue;
+        }
         *path = stored_path(&std::path::absolute(&*path)?, &root);
     }
     let file = FileRef {
