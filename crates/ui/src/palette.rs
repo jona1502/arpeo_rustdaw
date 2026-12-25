@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::commands::{CommandId, CommandRegistry, search};
 use crate::theme::Theme;
+use crate::widgets::caret::typed;
 
 /// Zustand der Palette: Anfrage, Treffer und Auswahl.
 #[derive(Clone, Debug)]
@@ -221,7 +222,7 @@ impl Render for Palette {
                 .text_color(Hsla::from(t.text_muted))
                 .child("Befehl suchen")
         } else {
-            div().child(format!("{}\u{258F}", self.state.query()))
+            div().child(typed(self.state.query().to_owned()))
         };
         let range = self.state.visible_range(MAX_ROWS);
         let mut list = div().flex().flex_col();

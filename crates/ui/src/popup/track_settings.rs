@@ -43,6 +43,7 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::{NameInput, normalize_name};
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
+use crate::widgets::caret::typed;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::slider::{Scale, Slider, SliderEvent};
 use crate::widgets::value_field::{format_db, format_pan};
@@ -606,7 +607,7 @@ fn name_field(
         .overflow_hidden()
         .whitespace_nowrap();
     match renaming {
-        Some(text) => field.child(format!("{text}\u{258F}")),
+        Some(text) => field.child(typed(text.to_owned())),
         None => field.cursor_text().child(info.name.clone()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |shell, _: &MouseDownEvent, window, cx| {

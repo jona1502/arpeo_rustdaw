@@ -8,6 +8,7 @@ use gpui::{
 use crate::commands::CommandRegistry;
 use crate::shortcuts::ShortcutsState;
 use crate::theme::Theme;
+use crate::widgets::caret::typed;
 
 /// Breite der Überlage in logischen Pixeln.
 const WIDTH: f32 = 640.0;
@@ -82,7 +83,7 @@ impl Render for ShortcutsOverlay {
         let query = if self.state.query().is_empty() {
             div().text_color(muted).child("Tastenkürzel filtern")
         } else {
-            div().child(format!("{}\u{258F}", self.state.query()))
+            div().child(typed(self.state.query().to_owned()))
         };
         let mut list = div().flex().flex_col().pb_2();
         let groups = self.state.visible();
