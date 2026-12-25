@@ -2,17 +2,42 @@
 //!
 //! Gemeinsam für `ui.conf`, `audio.conf`, `plugins.cache` und die Sitzungsordner, damit
 //! niemand sonst auf dem Rechner Aufnahmen oder Plugin Pfade lesen kann, egal welche Umask gilt.
+//! Windows kennt diese Rechte nicht, dort gelten die des Nutzerordners, in dem alles liegt.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Legt `dir` samt fehlenden Elternordnern mit 0700 an. Vorhandene Ordner bleiben unberührt,
 /// ihre Rechte werden nicht geändert.
 pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)
+    private_dir_builder().recursive(true).create(dir)
+}
+
+/// Legt genau einen Ordner mit 0700 an, ein vorhandener ist `AlreadyExists`.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    private_dir_builder().create(dir)
+}
+
+fn private_dir_builder() -> DirBuilder {
+    #[cfg_attr(
+        not(unix),
+        expect(unused_mut, reason = "ohne Rechte bleibt er, wie er ist")
+    )]
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+/// Öffnet eine neue Datei mit 0600 zum Schreiben, eine vorhandene ist `AlreadyExists`.
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 /// Schreibt `bytes` atomar nach `path`: erst in eine Nachbardatei mit eindeutigem Namen (PID und
@@ -33,11 +58,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = PathBuf::from(tmp);
-    let result = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
+    let result = create_private_file(&tmp)
         .and_then(|mut file| {
             file.write_all(bytes)?;
             file.sync_all()
@@ -47,13 +68,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    // Erst das Sichern des Ordners macht das `rename` nach einem Absturz dauerhaft.
-    File::open(&dir)?.sync_all()
+    // Erst das Sichern des Ordners macht das `rename` nach einem Absturz dauerhaft. Windows
+    // öffnet Ordner nicht als Datei und kennt diesen Schritt nicht.
+    #[cfg(unix)]
+    File::open(&dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     struct TempDir(PathBuf);
@@ -73,10 +98,12 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_dirs_are_0700_and_existing_ones_stay_as_they_are() {
         let t = TempDir::new("dirs");
@@ -91,6 +118,7 @@ mod tests {
         create_private_dir_all(&deep).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_atomic_creates_a_0600_file_in_a_0700_dir_and_leaves_no_temp() {
         let t = TempDir::new("file");

@@ -254,6 +254,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_do_not_loop_or_duplicate() {
         let root = temp_dir("links");

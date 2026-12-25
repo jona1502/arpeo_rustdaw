@@ -2,6 +2,7 @@
 //! nicht bei verpasster Frist, besetztem Host oder totem Prozess. Ein zählender Allokator prüft
 //! das je Thread, wie `crates/engine/tests/no_alloc.rs`: der Wächter Thread und der Testrahmen
 //! allokieren in eigenen Threads.
+#![cfg(target_os = "linux")]
 
 mod common;
 

@@ -529,6 +529,7 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(names, ["plugins.cache"]);
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -551,7 +552,14 @@ mod tests {
         // Überschreiben ändert die Zeit des Ordners nicht.
         std::fs::write(&file, "ccc").unwrap();
         assert_ne!(FileStamp::of(&dir).unwrap(), before);
-        // Auch hinter einem Link.
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_changes_with_a_file_behind_a_link() {
+        let dir = temp_dir("bundle-link").join("x.lv2");
+        std::fs::create_dir_all(&dir).unwrap();
         let real = dir.with_file_name("real.so");
         std::fs::write(&real, "1").unwrap();
         std::os::unix::fs::symlink(&real, dir.join("link.so")).unwrap();
