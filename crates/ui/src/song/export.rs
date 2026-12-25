@@ -188,7 +188,12 @@ impl ExportSettings {
         if !depths.is_empty() && !depths.contains(&self.depth) {
             self.depth = ExportDepth::default();
         }
-        // Noch ohne Abtastrate.
+        let rates = format.rates();
+        if !rates.contains(&self.sample_rate)
+            && let Some(&highest) = rates.last()
+        {
+            self.sample_rate = highest;
+        }
     }
 
     /// Der Dateiname mit Endung.
@@ -198,12 +203,12 @@ impl ExportSettings {
 
     /// Der Dateiname ohne Endung: Name, Rate und Auflösung oder Bitrate.
     pub fn file_stem(&self) -> String {
-        format!(
-            "{} {} {}",
-            self.name.trim(),
-            rate_label(self.sample_rate),
-            self.depth.label()
-        )
+        let quality = match self.format {
+            ExportFormat::Mp3 => format!("{}kbit", self.bitrate.kbit()),
+            ExportFormat::Wav | ExportFormat::Flac => self.depth.label().to_owned(),
+        };
+        let rate = rate_label(self.sample_rate);
+        format!("{} {rate} {quality}", self.name.trim())
     }
 }
 
