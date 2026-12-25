@@ -26,39 +26,66 @@ const AROUND: usize = 60;
 const RATIO: f32 = 4.0;
 const FLOOR: [f32; 2] = [0.014, 0.02];
 
-/// Groesste Spitze um das Stueck `part`.
-fn peak(y: &[f32], part: usize) -> f32 {
-    let end = ((part + 20) * PART).min(y.len());
-    y[part.saturating_sub(20) * PART..end]
-        .iter()
-        .fold(0.1, |a, v| a.max(v.abs()))
+/// Was der Vergleich von einem Klang braucht, je Stueck.
+#[derive(Clone)]
+struct Shape {
+    /// Groesster Sprung im Signal und in seiner Steigung.
+    rough: [Vec<f32>; 2],
+    peaks: Vec<f32>,
 }
 
-/// Je Stueck der groesste Sprung im Signal und in seiner Steigung.
-fn roughness(y: &[f32]) -> [Vec<f32>; 2] {
-    assert!(y.iter().all(|v| v.is_finite()), "kein endlicher Wert");
-    let jump = |i: usize| (y[i + 2] - y[i + 1]).abs();
-    let bend = |i: usize| (y[i + 2] - 2.0 * y[i + 1] + y[i]).abs();
-    let measures: [&dyn Fn(usize) -> f32; 2] = [&jump, &bend];
-    measures.map(|measure| {
-        (0..(y.len() - 2) / PART)
-            .map(|p| (0..PART).map(|i| measure(p * PART + i)).fold(0.0, f32::max))
-            .collect()
-    })
-}
-
-/// Groesstes Verhaeltnis zum Erlaubten, `usual` nennt den Verlauf je Mass und Stueck.
-fn worst(y: &[f32], usual: impl Fn(usize, usize, &[f32]) -> f32) -> (usize, f32) {
-    let mut worst = (0, 0.0);
-    for (m, (parts, floor)) in roughness(y).iter().zip(FLOOR).enumerate() {
-        for (p, &here) in parts.iter().enumerate() {
-            let share = here / (RATIO * usual(m, p, parts) + floor * peak(y, p));
-            if share > worst.1 {
-                worst = (p * PART, share);
+impl Shape {
+    fn new(y: &[f32]) -> Self {
+        assert!(y.iter().all(|v| v.is_finite()), "kein endlicher Wert");
+        let count = (y.len() - 2) / PART;
+        let mut rough = [vec![0.0f32; count], vec![0.0f32; count]];
+        for p in 0..count {
+            let (mut jump, mut bend) = (0.0f32, 0.0f32);
+            // Je drei Samples, das dritte gehoert zum Stueck danach.
+            for w in y[p * PART..(p + 1) * PART + 2].windows(3) {
+                let step = w[2] - w[1];
+                jump = jump.max(step.abs());
+                bend = bend.max((w[2] - 2.0 * w[1] + w[0]).abs());
             }
+            (rough[0][p], rough[1][p]) = (jump, bend);
+        }
+        let peaks = y
+            .chunks(PART)
+            .map(|c| c.iter().fold(0.0f32, |a, v| a.max(v.abs())))
+            .collect();
+        Self { rough, peaks }
+    }
+
+    /// Ohne die letzten `parts` Stuecke.
+    fn without_tail(&self, parts: usize) -> Self {
+        let cut = |x: &[f32]| x[..self.peaks.len() - parts].to_vec();
+        // Das letzte Stueck hat keine zwei Samples Nachbarn.
+        let shorter = |x: &[f32]| x[..self.peaks.len() - parts - 1].to_vec();
+        Self {
+            rough: self.rough.each_ref().map(|x| shorter(x)),
+            peaks: cut(&self.peaks),
         }
     }
-    worst
+
+    /// Groesste Spitze um das Stueck `part`.
+    fn peak(&self, part: usize) -> f32 {
+        let end = (part + 20).min(self.peaks.len());
+        most(&self.peaks[part.saturating_sub(20)..end]).max(0.1)
+    }
+
+    /// Groesstes Verhaeltnis zum Erlaubten, `usual` nennt den Verlauf je Mass und Stueck.
+    fn worst(&self, usual: impl Fn(usize, usize, &[f32]) -> f32) -> (usize, f32) {
+        let mut worst = (0, 0.0);
+        for (m, (parts, floor)) in self.rough.iter().zip(FLOOR).enumerate() {
+            for (p, &here) in parts.iter().enumerate() {
+                let share = here / (RATIO * usual(m, p, parts) + floor * self.peak(p));
+                if share > worst.1 {
+                    worst = (p * PART, share);
+                }
+            }
+        }
+        worst
+    }
 }
 
 fn most(parts: &[f32]) -> f32 {
@@ -66,8 +93,13 @@ fn most(parts: &[f32]) -> f32 {
 }
 
 /// Staerkster Knackser: Stelle und Verhaeltnis zum Erlaubten, ab 1 zaehlt er.
-fn worst_click(y: &[f32]) -> (usize, f32) {
-    worst(y, |_, p, parts| {
+fn worst_click(y: &Shape) -> (usize, f32) {
+    // Was schon ohne Verlauf klein ist, braucht ihn nicht.
+    let alone = y.worst(|_, _, _| 0.0);
+    if alone.1 <= 0.5 {
+        return alone;
+    }
+    y.worst(|_, p, parts| {
         let before = &parts[p.saturating_sub(AROUND)..p.saturating_sub(1)];
         let after = &parts[(p + 2).min(parts.len())..(p + AROUND).min(parts.len())];
         most(before).max(most(after))
@@ -78,19 +110,19 @@ fn worst_click(y: &[f32]) -> (usize, f32) {
 /// Drehen bei verschiedenen Werten. So fallen auch dichte Folgen auf. Das gilt, solange der Ton
 /// klingt ([`TAIL`]): danach dreht niemand mehr, und die Fahne eines Echos klingt je nach frueherer
 /// Stellung zu anderen Zeiten. Dort bleibt [`worst_click`].
-fn worst_against(y: &[f32], still: impl FnOnce() -> Vec<Vec<f32>>) -> (usize, f32) {
+fn worst_against<'a>(y: &Shape, still: impl FnOnce() -> Vec<&'a Shape>) -> (usize, f32) {
+    let y = y.without_tail(TAIL / PART);
     // Was schon ohne Verlauf unter der Grenze liegt, braucht den Vergleich nicht.
-    let y = &y[..y.len() - TAIL];
-    let alone = worst(y, |_, _, _| 0.0);
+    let alone = y.worst(|_, _, _| 0.0);
     if alone.1 <= 1.0 {
         return alone;
     }
-    let still: Vec<_> = still().iter().map(|y| roughness(y)).collect();
-    worst(y, |m, p, parts| {
+    let still = still();
+    y.worst(|m, p, parts| {
         let range = p.saturating_sub(AROUND)..(p + AROUND).min(parts.len());
         still
             .iter()
-            .map(|s| most(&s[m][range.clone()]))
+            .map(|s| most(&s.rough[m][range.clone()]))
             .fold(0.0, f32::max)
     })
 }
@@ -436,7 +468,8 @@ macro_rules! in_shares {
 #[test]
 fn the_check_finds_clicks_and_ignores_tones() {
     for (name, x) in sounds() {
-        assert!(worst_click(&x).1 < 0.7, "{name}: {:?}", worst_click(&x));
+        let own = worst_click(&Shape::new(&x));
+        assert!(own.1 < 0.7, "{name}: {own:?}");
         // Unter den vielen Obertoenen der Stimme faellt erst ein groesserer Knackser auf.
         let size = if name == "Stimme" { 0.15 } else { 0.03 };
         for at in [20_011, 30_500, 41_237] {
@@ -458,7 +491,7 @@ fn the_check_finds_clicks_and_ignores_tones() {
                 ("Loch", dropped, hit),
                 ("Pegel", louder, hit),
             ] {
-                let (found, share) = worst_click(&y);
+                let (found, share) = worst_click(&Shape::new(&y));
                 assert!(
                     !audible || (share > 1.0 && found.abs_diff(at) < 100),
                     "{name}, {kind} bei {at}: {share:.2} bei {found}"
@@ -471,7 +504,8 @@ fn the_check_finds_clicks_and_ignores_tones() {
 #[test]
 fn the_check_finds_clicks_in_quick_succession() {
     for (name, x) in sounds() {
-        let same = worst_against(&x, || vec![x.clone()]);
+        let still = Shape::new(&x);
+        let same = worst_against(&still, || vec![&still]);
         assert!(same.1 < 0.7, "{name}: {same:?}");
         let size = if name == "Stimme" { 0.15 } else { 0.05 };
         let mut dense = x.clone();
@@ -479,7 +513,8 @@ fn the_check_finds_clicks_in_quick_succession() {
             let step = size * (n as f32 * 0.7).sin();
             part.iter_mut().for_each(|v| *v += step);
         }
-        let found = worst_against(&dense, || vec![x.clone()]);
+        let dense = Shape::new(&dense);
+        let found = worst_against(&dense, || vec![&still]);
         assert!(found.1 > 1.0, "{name}: {found:?}");
         if name != "Stimme" {
             assert!(
@@ -490,50 +525,59 @@ fn the_check_finds_clicks_in_quick_succession() {
     }
 }
 
-/// Dreht jeden Regler. Ohne `full` hoert jeder Lauf nur einen der drei Klaenge, reihum.
+/// So viele Teile fuer die Regler. Ein Teil bekommt reihum einzelne Regler statt ganzer Arten, denn
+/// einige Arten rechnen ein Vielfaches der anderen.
+const KNOB_SHARES: usize = 8;
+
+/// Dreht jeden Regler dieses Teils. Ohne `full` hoert jeder Lauf nur einen der drei Klaenge, reihum.
 fn turn_all(share: usize, full: bool) {
-    check_all(share, 1.0, |kind, sound, x| {
-        let mut runs = Vec::new();
-        for index in 0..knobs(kind).len() {
-            let name = match kind {
-                InsertKind::Rack(kind) => kind.params()[index].name,
-                _ => "",
+    let sounds = sounds();
+    let jobs = kinds().flat_map(|kind| {
+        (0..knobs(kind).len()).flat_map(move |i| [false, true].map(|busy| (kind, i, busy)))
+    });
+    let mut found = Vec::new();
+    for (kind, index, busy) in jobs.skip(share).step_by(KNOB_SHARES) {
+        let name = match kind {
+            InsertKind::Rack(kind) => kind.params()[index].name,
+            _ => "",
+        };
+        for (n, (sound, x)) in sounds.iter().enumerate() {
+            if !full && (index + usize::from(busy)) % 3 != n {
+                continue;
+            }
+            let play = |way| {
+                let pair = turned(kind, index as u8, busy, x, way);
+                pair.map(|y| Shape::new(&y))
             };
-            for busy in [false, true] {
-                if !full && (index + usize::from(busy)) % 3 != sound {
-                    continue;
-                }
-                let play = |way| turned(kind, index as u8, busy, x, way);
-                let still = OnceCell::new();
-                for (side, y) in play(Move::Turn).iter().enumerate() {
-                    let mut click = worst_click(y);
-                    let still = || {
-                        let all = still.get_or_init(|| STILL.map(|at| play(Move::Still(at))));
-                        all.iter().map(|pair| pair[side].clone()).collect()
-                    };
-                    let other = worst_against(y, still);
-                    if other.1 > click.1 {
-                        click = other;
-                    }
-                    runs.push((format!("Regler {index} {name}, belegt {busy}"), click));
+            let still = OnceCell::new();
+            for (side, y) in play(Move::Turn).iter().enumerate() {
+                let own = worst_click(y);
+                let other = worst_against(y, || {
+                    let all = still.get_or_init(|| STILL.map(|at| play(Move::Still(at))));
+                    all.iter().map(|pair| &pair[side]).collect()
+                });
+                let (at, size) = if other.1 > own.1 { other } else { own };
+                if size > 1.0 {
+                    let what = format!("Regler {index} {name}, belegt {busy}");
+                    found.push(format!("{kind:?} {what} {sound}: {size:.2} bei {at}"));
                 }
             }
         }
-        runs
-    });
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 fn no_knob_clicks(share: usize) {
     turn_all(share, false);
 }
 
-in_shares!(no_knob_clicks: no_knob_clicks_1 0, no_knob_clicks_2 1, no_knob_clicks_3 2, no_knob_clicks_4 3);
+in_shares!(no_knob_clicks: no_knob_clicks_1 0, no_knob_clicks_2 1, no_knob_clicks_3 2, no_knob_clicks_4 3, no_knob_clicks_5 4, no_knob_clicks_6 5, no_knob_clicks_7 6, no_knob_clicks_8 7);
 
 #[test]
-#[ignore = "dauert ohne Optimierung Minuten: cargo test --release --test clicks -- --ignored"]
+#[ignore = "dauert Minuten: cargo test --release --test clicks -- --ignored"]
 fn no_knob_clicks_with_any_sound() {
     std::thread::scope(|scope| {
-        for share in 0..SHARES {
+        for share in 0..KNOB_SHARES {
             scope.spawn(move || turn_all(share, true));
         }
     });
@@ -593,7 +637,7 @@ fn bypass_does_not_click(share: usize) {
                 }
             }
             let what = format!("Bypass alle {every} Bloecke, {change:?}");
-            (what, worst_click(&l))
+            (what, worst_click(&Shape::new(&l)))
         };
         let mut runs: Vec<_> = [2, 6, 31].map(|every| run(every, None)).into();
         for (i, change) in settings(kind, sound).into_iter().enumerate().skip(1) {
@@ -625,7 +669,7 @@ fn inserting_and_removing_does_not_click(share: usize) {
                 chain.process(l, r);
             }
             let what = format!("Einsetzen und Entfernen, {change:?}");
-            (what, worst_click(&l))
+            (what, worst_click(&Shape::new(&l)))
         };
         settings(kind, sound).into_iter().map(run).collect()
     });
