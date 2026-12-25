@@ -155,6 +155,7 @@ mod tests {
             name: name.into(),
             bypass,
             external: None,
+            sidechain: None,
         }
     }
 

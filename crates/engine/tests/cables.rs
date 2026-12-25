@@ -175,8 +175,8 @@ fn the_key_is_taken_behind_the_inserts_of_its_source() {
 
 #[test]
 fn a_built_in_compressor_takes_the_key_of_a_plan_track() {
-    use rustdaw_engine::InsertKind;
-    let run = |keyed: bool| {
+    use rustdaw_engine::{InsertKind, RackKind};
+    let run = |kind: InsertKind, keyed: bool| {
         let mut p = plan(vec![region(0, 0.9), region(1, 0.05)]);
         p.tracks[0].mute = true;
         if keyed {
@@ -190,13 +190,16 @@ fn a_built_in_compressor_takes_the_key_of_a_plan_track() {
         tx.send(Command::SetInsertKind {
             target: InsertTarget::Plan(1),
             slot: 0,
-            kind: Some(InsertKind::Compressor),
+            kind: Some(kind),
         })
         .unwrap();
         level(&mut e)
     };
-    let (open, ducked) = (run(false), run(true));
-    assert!(ducked < open * 0.7, "{ducked} gegen {open}");
+    let vintage = InsertKind::Rack(RackKind::VintageComp);
+    for kind in [InsertKind::Compressor, vintage] {
+        let (open, ducked) = (run(kind, false), run(kind, true));
+        assert!(ducked < open * 0.7, "{kind:?}: {ducked} gegen {open}");
+    }
 }
 
 #[test]
@@ -527,6 +530,70 @@ fn normalize_drops_cables_to_self_unknown_tracks_and_circles() {
     assert_eq!(p.taps, vec![tap(2, 1, 1)]);
     let at = |i: usize| p.mix_order.iter().position(|&x| x == i).unwrap();
     assert!(at(2) < at(1) && at(0) < at(1));
+}
+
+/// Quelle neu, gewechselt und weg, waehrend beide Spuren klingen: der Kompressor gleitet hinueber.
+#[test]
+fn changing_the_source_does_not_click() {
+    use rustdaw_engine::{InsertKind, RackKind};
+    let sine = |track: usize, hz: f32, level: f32| AudioRegion {
+        audio: Arc::new(ClipAudio::mono(
+            (0..LEN)
+                .map(|i| level * (std::f32::consts::TAU * hz * i as f32 / SR as f32).sin())
+                .collect(),
+        )),
+        ..region(track, 0.0)
+    };
+    let song = |source: Option<usize>| {
+        let mut p = plan(vec![
+            sine(0, 60.0, 0.9),
+            sine(1, 220.0, 0.2),
+            sine(2, 90.0, 0.4),
+        ]);
+        p.tracks[0].mute = true;
+        p.tracks[2].mute = true;
+        p.keys = source
+            .map(|source| PlanKey {
+                track: 1,
+                slot: 0,
+                source,
+            })
+            .into_iter()
+            .collect();
+        p
+    };
+    let kinds = [
+        InsertKind::Compressor,
+        InsertKind::Gate,
+        InsertKind::Rack(RackKind::VintageComp),
+    ];
+    for kind in kinds {
+        let (mut e, mut tx) = demo_engine(SR as f32);
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Plan(1),
+            slot: 0,
+            kind: Some(kind),
+        })
+        .unwrap();
+        tx.set_plan(Box::new(song(None)))
+            .unwrap_or_else(|_| panic!("Ring voll"));
+        tx.send(Command::Play).unwrap();
+        e.prepare();
+        let mut out = frames(&mut e, 12_000, 256);
+        for source in [Some(0), Some(2), None, Some(2)] {
+            tx.set_plan(Box::new(song(source)))
+                .unwrap_or_else(|_| panic!("Ring voll"));
+            out.extend(frames(&mut e, 9_600, 256));
+        }
+        // Ohne Absenkung ist der Sinus am steilsten, ein Knack waere steiler.
+        let steps = |out: &[[f32; 2]]| {
+            let steps = out.windows(2).map(|w| (w[1][1] - w[0][1]).abs());
+            steps.fold(0.0f32, f32::max)
+        };
+        let usual = steps(&out[6_000..12_000]).max(steps(&out[33_000..40_000]));
+        let worst = steps(&out[12_000..]);
+        assert!(worst < 1.5 * usual, "{kind:?}: {worst} statt {usual}");
+    }
 }
 
 /// Links das eigene Signal, rechts der Schluessel, beide um `latency` spaeter.

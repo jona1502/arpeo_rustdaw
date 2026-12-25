@@ -238,6 +238,7 @@ fn a_cancelled_or_refused_export_leaves_nothing() {
         name: "Surge XT".into(),
         bypass: false,
         external: None,
+        sidechain: None,
     };
     let bad = ExportRequest {
         project: Arc::new(p),

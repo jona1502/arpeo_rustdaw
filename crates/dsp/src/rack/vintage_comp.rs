@@ -315,6 +315,23 @@ impl VintageComp {
     }
 }
 
+impl VintageComp {
+    /// Ein Stereo Sample, der Detektor hoert auf `key`.
+    fn tick(&mut self, input: [f32; 2], key: [f32; 2]) -> (f32, f32) {
+        let gain = self.gain(key[0].abs().max(key[1].abs()));
+        let makeup = self.makeup.next(self.smooth_k);
+        let mix = self.mix.next(self.smooth_k);
+        let shaper = self.shaper.next(self.smooth_k);
+        let mut out = input;
+        for ((x, colour), dry) in out.iter_mut().zip(&mut self.colour).zip(&mut self.dry) {
+            let wet = colour.tick(*x * gain, shaper, self.dc_k) * makeup;
+            let dry = dry.tick(*x);
+            *x = sanitize(dry + mix * (wet - dry));
+        }
+        (out[0], out[1])
+    }
+}
+
 impl Effect for VintageComp {
     fn reset(&mut self) {
         (self.mean_square, self.fast, self.held) = (0.0, 0.0, 0.0);
@@ -335,20 +352,7 @@ impl Effect for VintageComp {
         self.primed = true;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let input = [clean_input(*l), clean_input(*r)];
-            let gain = self.gain(input[0].abs().max(input[1].abs()));
-            let makeup = self.makeup.next(self.smooth_k);
-            let mix = self.mix.next(self.smooth_k);
-            let shaper = self.shaper.next(self.smooth_k);
-            for (((out, x), colour), dry) in [l, r]
-                .into_iter()
-                .zip(input)
-                .zip(&mut self.colour)
-                .zip(&mut self.dry)
-            {
-                let wet = colour.tick(x * gain, shaper, self.dc_k) * makeup;
-                let dry = dry.tick(x);
-                *out = sanitize(dry + mix * (wet - dry));
-            }
+            (*l, *r) = self.tick(input, input);
         }
     }
 }
@@ -361,6 +365,15 @@ impl RackEffect for VintageComp {
     fn set_param(&mut self, index: usize, value: f32) {
         if store(&PARAMS, &mut self.values, index, value) {
             self.update();
+        }
+    }
+
+    fn process_keyed(&mut self, left: &mut [f32], right: &mut [f32], key: (&[f32], &[f32])) {
+        self.primed = true;
+        let keys = key.0.iter().zip(key.1);
+        for ((l, r), (kl, kr)) in left.iter_mut().zip(right.iter_mut()).zip(keys) {
+            let input = [clean_input(*l), clean_input(*r)];
+            (*l, *r) = self.tick(input, [clean_input(*kl), clean_input(*kr)]);
         }
     }
 
@@ -394,6 +407,27 @@ mod tests {
         }
         settings.iter().for_each(|(i, v)| fx.set_param(*i, *v));
         fx
+    }
+
+    #[test]
+    fn the_key_steers_the_reduction() {
+        let quiet = scaled(&sine(440.0, 24_000), 0.01);
+        let loud = sine(100.0, 24_000);
+        for kind in 0..MODELS.len() {
+            let run = |key: &[f32]| {
+                let mut fx = comp(kind as f32, &[]);
+                let (mut l, mut r) = (quiet.clone(), quiet.clone());
+                fx.process_keyed(&mut l, &mut r, (key, key));
+                (fx.gain_reduction_db(), l)
+            };
+            assert!(run(&loud).0 > 6.0, "{kind}");
+            assert_eq!(run(&vec![0.0; quiet.len()]).0, 0.0, "{kind}");
+            // Der eigene Eingang als Schluessel klingt wie ohne.
+            let mut fx = comp(kind as f32, &[]);
+            let (mut l, mut r) = (quiet.clone(), quiet.clone());
+            fx.process(&mut l, &mut r);
+            assert_eq!(run(&quiet).1, l, "{kind}");
+        }
     }
 
     #[test]

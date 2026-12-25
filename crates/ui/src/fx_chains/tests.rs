@@ -17,6 +17,7 @@ fn plugin(name: &str, instrument: bool) -> Slot {
             instrument,
             cables: Default::default(),
         }),
+        sidechain: None,
     }
 }
 

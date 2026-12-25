@@ -169,6 +169,7 @@ mod tests {
             name: name.into(),
             bypass: false,
             external: None,
+            sidechain: None,
         }
     }
 
@@ -224,6 +225,7 @@ mod tests {
             name: "Comp".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         reorder_edit(&p, T, 1, 5)
             .expect("edit")
@@ -234,7 +236,8 @@ mod tests {
             Slot::Plugin {
                 name: "Comp".into(),
                 bypass: true,
-                external: None
+                external: None,
+                sidechain: None,
             }
         );
     }

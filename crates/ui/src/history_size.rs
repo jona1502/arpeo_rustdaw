@@ -220,6 +220,7 @@ mod tests {
             name: "Hall".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert_eq!(slot_heap(&slot), 4);
     }

@@ -129,6 +129,7 @@ mod tests {
             name: name.to_string(),
             bypass,
             external: None,
+            sidechain: None,
         }
     }
 

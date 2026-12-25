@@ -649,6 +649,7 @@ mod tests {
             name: "Limiter".to_owned(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         let id = p.next_lane_id();
         p.master_lanes

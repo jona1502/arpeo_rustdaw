@@ -238,6 +238,7 @@ pub fn export_blockers(project: &Project, range: ExportRange) -> Vec<String> {
                 name,
                 bypass: false,
                 external: None,
+                sidechain: None,
             } = slot
                 && FxKind::from_name(name).is_none()
             {
@@ -322,6 +323,7 @@ mod tests {
             name: name.into(),
             bypass,
             external: None,
+            sidechain: None,
         }
     }
 

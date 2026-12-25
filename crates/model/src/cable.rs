@@ -1,9 +1,12 @@
 //! Kabel zwischen Plugins und Spuren (ADR 0063): die Spur, auf die der Sidechain eines Plugins
 //! hört, und die Spuren, auf denen seine weiteren Ausgänge spielen.
 //!
-//! Beides steht am Plugin selbst ([`crate::PluginRef`]) und wandert mit ihm beim Verschieben. Bei
+//! Beides steht am Plugin selbst ([`crate::PluginRef`]) und wandert mit ihm beim Verschieben. Ein
+//! eingebauter Effekt kennt nur den Sidechain, er steht in seinem Platz ([`crate::Slot`]). Bei
 //! den Inserts des Masters wirkt es nicht. Zeigt ein Kabel auf eine gelöschte Spur, tut es nichts,
 //! bis ein Undo sie zurückholt. Was wirkt, sagt [`Project::active_cables`].
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -64,10 +67,10 @@ impl PluginCables {
 }
 
 impl Track {
-    /// Die Kabel aller Plugins der Spur, mit ihrem Platz.
-    pub fn cables(&self) -> impl Iterator<Item = (usize, &PluginCables)> {
+    /// Die Kabel aller Effekte der Spur, mit ihrem Platz.
+    pub fn cables(&self) -> impl Iterator<Item = (usize, Cow<'_, PluginCables>)> {
         let slots = self.inserts.iter().enumerate();
-        slots.filter_map(|(i, s)| Some((i, Slot::external(s)?.cables.as_ref())))
+        slots.filter_map(|(i, s)| Some((i, Slot::cables(s)?)))
     }
 }
 
@@ -138,7 +141,9 @@ impl Project {
             if let Some(t) = self.track(id) {
                 open.extend(t.output);
                 open.extend(t.sends.iter().filter_map(|s| s.target));
-                open.extend(t.cables().flat_map(|(_, c)| c.targets().map(|(_, t)| t)));
+                for (_, cables) in t.cables() {
+                    open.extend(cables.targets().map(|(_, t)| t));
+                }
             }
             let listens = |t: &&Track| t.cables().any(|(_, c)| c.sidechain == Some(id));
             open.extend(self.tracks.iter().filter(listens).map(|t| t.id));
@@ -182,6 +187,7 @@ mod tests {
                 instrument: false,
                 cables: Box::new(cables),
             }),
+            sidechain: None,
         };
     }
 
@@ -238,7 +244,50 @@ mod tests {
         p.tracks[2].output = Some(BUS);
         want.sidechain = None;
         assert_eq!(active(&p), [(1, want)]);
-        assert_eq!(p.tracks[2].cables().next(), Some((1, &cables)), "gemerkt");
+        assert_eq!(
+            p.tracks[2].cables().next(),
+            Some((1, Cow::Borrowed(&cables))),
+            "gemerkt"
+        );
+    }
+
+    #[test]
+    fn a_built_in_effect_listens_like_a_plugin() {
+        let mut p = project();
+        let listen = |p: &mut Project, track: usize, to: Option<TrackId>| {
+            p.tracks[track].inserts[0] = Slot::Plugin {
+                name: "Comp".to_owned(),
+                bypass: false,
+                external: None,
+                sidechain: to,
+            };
+        };
+        listen(&mut p, 2, Some(DRUMS));
+        let want = PluginCables {
+            sidechain: Some(DRUMS),
+            ..PluginCables::default()
+        };
+        assert_eq!(p.active_cables(&p.tracks[2]), [(0, want)]);
+        assert_eq!(p.check_sidechain(DRUMS, BASS), Err(RouteError::Cycle));
+        // Ein neuer Ausgang schließt den Kreis, er geht vor.
+        p.tracks[2].output = Some(DRUMS);
+        assert!(p.active_cables(&p.tracks[2]).is_empty());
+        for (track, to) in [(2, Some(BASS)), (2, Some(TrackId(9))), (3, None)] {
+            listen(&mut p, track, to);
+            assert!(p.active_cables(&p.tracks[track]).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_built_in_effect_without_a_source_reads_and_writes_as_before() {
+        let old = r#"{"plugin":{"name":"Comp","bypass":true}}"#;
+        let slot: Slot = serde_json::from_str(old).unwrap();
+        assert_eq!(slot.cables(), None);
+        assert_eq!(serde_json::to_string(&slot).unwrap(), old);
+        let new = r#"{"plugin":{"name":"Comp","bypass":true,"sidechain":0}}"#;
+        let slot: Slot = serde_json::from_str(new).unwrap();
+        assert_eq!(slot.cables().unwrap().sidechain, Some(DRUMS));
+        assert_eq!(serde_json::to_string(&slot).unwrap(), new);
     }
 
     #[test]

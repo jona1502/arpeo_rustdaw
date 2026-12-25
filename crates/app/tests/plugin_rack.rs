@@ -81,6 +81,7 @@ fn slot(reference: PluginRef) -> Slot {
         name: "Test".to_owned(),
         bypass: false,
         external: Some(reference),
+        sidechain: None,
     }
 }
 

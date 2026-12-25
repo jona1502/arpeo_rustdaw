@@ -233,6 +233,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert_eq!(slot_menu(&t, 3), Some(SlotMenu::Taken));
         assert_eq!(slot_menu(&t, 10), None);

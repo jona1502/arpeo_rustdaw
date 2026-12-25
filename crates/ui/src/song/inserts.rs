@@ -375,10 +375,6 @@ impl SetSlotEdit {
     }
 }
 
-fn cables(slot: &Slot) -> Option<&PluginCables> {
-    slot.external().map(|p| p.cables.as_ref())
-}
-
 fn plugin_name(slot: &Slot) -> &str {
     match slot {
         Slot::Plugin { name, .. } => name,
@@ -408,7 +404,7 @@ impl Edit for SetSlotEdit {
             (Slot::Plugin { name: plugin, .. }, Slot::Empty) => {
                 format!("{plugin} aus {name} entfernen")
             }
-            (old, new) if cables(old) != cables(new) => {
+            (old, new) if old.cables() != new.cables() => {
                 format!("{} in {name} verkabeln", plugin_name(new))
             }
             (Slot::Plugin { name: plugin, .. }, Slot::Plugin { bypass: false, .. }) => {
@@ -604,6 +600,7 @@ mod tests {
             name: name.to_string(),
             bypass,
             external: None,
+            sidechain: None,
         }
     }
 
@@ -634,6 +631,7 @@ mod tests {
             name: "X".into(),
             bypass: false,
             external: Some(reference.clone()),
+            sidechain: None,
         };
         let mut p = project_with(TrackKind::Audio, &[(1, slot)]);
         let edit = bypass_edit(&p, T, 1).expect("Edit");

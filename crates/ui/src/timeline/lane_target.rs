@@ -489,6 +489,7 @@ mod tests {
                 instrument: false,
                 cables: Default::default(),
             }),
+            sidechain: None,
         };
         let param = |id, name: &str, max, stepped| LaneParam {
             id,
@@ -546,6 +547,7 @@ mod tests {
             name: name.to_owned(),
             bypass: false,
             external: None,
+            sidechain: None,
         }
     }
 

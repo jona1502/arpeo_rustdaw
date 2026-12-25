@@ -24,6 +24,7 @@ fn loaded(values: &[f32]) -> ProjectDocument {
         name: "Tune".into(),
         bypass: false,
         external: None,
+        sidechain: None,
     };
     for (n, param) in [(1, 2), (2, 6)] {
         let target = AutoTarget::Insert {

@@ -145,6 +145,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         name,
         bypass,
         external,
+        sidechain: None,
     } = slots.get(key.1)?
     else {
         return None;
@@ -306,11 +307,13 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p.tracks[1].inserts[0] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         p
     }
@@ -373,6 +376,7 @@ mod tests {
             name: "Limiter".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         let m: Key = (InsertOwner::Master, 3);
         let i = info(&p, m).expect("belegt");
