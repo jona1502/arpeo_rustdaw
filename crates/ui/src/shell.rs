@@ -771,6 +771,8 @@ mod clip_place_tests;
 mod clip_tempo_tests;
 mod export;
 #[cfg(test)]
+mod folder_tests;
+#[cfg(test)]
 mod font_tests;
 mod insert_move;
 mod insert_open;

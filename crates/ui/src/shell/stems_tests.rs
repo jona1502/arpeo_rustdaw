@@ -357,3 +357,43 @@ fn loops_are_still_aligned_one_by_one(cx: &mut TestAppContext) {
     assert_eq!(clip(&shell, "a", cx).0.offset, Tick(192));
     assert_eq!(clip(&shell, "b", cx).0.offset, Tick(384));
 }
+
+#[gpui::test]
+fn stems_moved_during_the_detection_stay_as_they_are(cx: &mut TestAppContext) {
+    let (shell, link, cx) = open(SONG.to_vec(), cx);
+    let paths = SONG.iter().map(|f| Path::new("/song").join(f.name));
+    let paths = paths.collect();
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.import_files(paths, DropTarget::new_track(Tick::ZERO), cx);
+        });
+    });
+    let count = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, cx| {
+            let tracks = &shell.song_page.read(cx).project().tracks;
+            tracks.iter().map(|t| t.clips.len()).sum::<usize>()
+        })
+    };
+    while count(cx) == 0 {
+        assert!(cx.executor().tick(), "nichts mehr zu tun");
+    }
+    // Einer rückt weg: die übrigen richten sich nicht ohne ihn aus.
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| p.tracks[2].clips[0].start = Tick(500));
+        });
+    });
+    cx.run_until_parked();
+    let places: Vec<(Tick, Tick)> = SONG
+        .iter()
+        .map(|f| {
+            let c = clip(&shell, f.name.trim_end_matches(".wav"), cx).0;
+            (c.start, c.offset)
+        })
+        .collect();
+    let still = (Tick::ZERO, Tick::ZERO);
+    assert_eq!(places, [still, still, (Tick(500), Tick::ZERO), still]);
+    assert_eq!(bpm(&link), Some(100.0));
+    let text = status(&shell, cx);
+    assert!(text.contains("schon bearbeitet"), "{text}");
+}
