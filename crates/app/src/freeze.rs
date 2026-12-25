@@ -49,6 +49,8 @@ pub struct InsertSetting {
     pub values: Vec<f32>,
     /// Das Plugin des Systems, dann gelten `kind` und `values` nicht.
     pub plugin: Option<NamedPlugin>,
+    /// Nur Tune: wie weit die Stimme danebenliegt, aus [`crate::tune_learn`].
+    pub miss: Option<f32>,
 }
 
 /// Die Insert Plätze der Spur aus dem Modell. `resolve(Platz, Name)` liefert die Art der Engine
@@ -74,6 +76,7 @@ pub fn insert_settings(
                 bypass: *bypass,
                 values,
                 plugin: None,
+                miss: None,
             });
         }
     }
@@ -156,6 +159,14 @@ pub fn render_track(
                     slot: i.slot,
                     param: param as u8,
                     value: *value,
+                })
+                .map_err(full)?;
+            }
+            if i.miss.is_some() {
+                tx.send(Command::SetInsertMiss {
+                    target,
+                    slot: i.slot,
+                    semis: i.miss,
                 })
                 .map_err(full)?;
             }
@@ -261,6 +272,7 @@ mod port {
     use crate::plan_build::AssetTiming;
     use crate::plugin_rack::{PluginRack, REFRESH};
     use crate::stretch_file::{FALLBACK_RATE, engine_rate};
+    use crate::tune_learn::learn_all;
 
     /// So lange wartet das Einfrieren auf das Laden der Dateien einer Spur.
     const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -356,6 +368,16 @@ mod port {
                     nominal_ticks: a.nominal_ticks,
                 })
                 .collect();
+            let mut learned = [(request.track, inserts)];
+            learn_all(
+                project,
+                &timings,
+                rate,
+                &mut learned,
+                &mut |a| loader.source(a),
+                &|| true,
+            );
+            let [(_, inserts)] = learned;
             let buffer = render_track(
                 project,
                 request.track,
@@ -423,6 +445,7 @@ mod tests {
                 // Zeit 120 ms, Rückkopplung 0.5, Mischung 0.4, kein Ping Pong, Dämpfung 8 kHz
                 values: vec![120.0, 0.5, 0.4, 0.0, 8_000.0],
                 plugin: None,
+                miss: None,
             },
             InsertSetting {
                 slot: 3,
@@ -430,6 +453,7 @@ mod tests {
                 bypass: false,
                 values: vec![0.8, 0.5, 12.0, 0.0, 0.5, 1.0, 3.0],
                 plugin: None,
+                miss: None,
             },
         ]
     }
@@ -565,6 +589,7 @@ mod tests {
             bypass: false,
             values: vec![0.0, 0.0],
             plugin: None,
+            miss: None,
         }]
     }
 

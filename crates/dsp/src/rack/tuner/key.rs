@@ -44,6 +44,9 @@ const LENGTH: (f32, f32) = (0.07, 0.8);
 /// beim ersten Ton, wie weit die Stimme danebenliegt, und eine andere Stimme zaehlt trotzdem bald
 /// mehr.
 const KEPT: f32 = 5.0;
+/// Ab diesem Gewicht darf das Gehoerte einem vorgegebenen Versatz widersprechen, wenn um diesen
+/// Anteil mehr Noten zu seinem eigenen passen.
+const DISPUTE: (f32, f32) = (3.0, 0.4);
 /// Ab dieser Dauer zaehlt die laufende Note mit (Sekunden).
 const SOON: f32 = 0.2;
 /// Gewicht einer Note von einer Sekunde und eines Schlusstons.
@@ -84,6 +87,64 @@ struct Sung {
     pitch: f32,
     weight: f32,
     last: bool,
+}
+
+/// Verstimmung aller Toene bis zu einem halben Halbton, `None` ohne Einigkeit.
+fn agreement(sung: impl Iterator<Item = (Sung, f32)>) -> Option<f32> {
+    let (mut re, mut im, mut all) = (0.0f32, 0.0f32, 0.0f32);
+    for (s, w) in sung {
+        let (sin, cos) = (std::f32::consts::TAU * s.pitch.fract()).sin_cos();
+        re += w * cos;
+        im += w * sin;
+        all += w;
+    }
+    (re.hypot(im) > TUNED.1 * all && all > TUNED.0).then(|| im.atan2(re) / std::f32::consts::TAU)
+}
+
+/// Ob die Stimme statt um `near` einen Halbton weiter daneben liegt.
+fn farther(near: f32, sung: impl Iterator<Item = (Sung, f32)> + Clone, notes: u16) -> f32 {
+    // Wer genau auf Halbtoenen singt, trifft wohl, und die eingestellte Tonleiter passt nicht.
+    let doubt = FAR.1 + 2.0 * (0.2 - near.abs()).max(0.0);
+    let all: f32 = sung.clone().map(|(_, w)| w).sum();
+    let value = |off: f32| {
+        let fits = (sung.clone())
+            .filter(|(s, _)| allowed((s.pitch - off).round() as i32, notes))
+            .map(|(_, w)| w)
+            .sum::<f32>();
+        fits / all - doubt * off.abs()
+    };
+    [near - 1.0, near + 1.0]
+        .into_iter()
+        .filter(|o| o.abs() < 1.35)
+        .fold(
+            near,
+            |best, o| if value(o) > value(best) { o } else { best },
+        )
+}
+
+/// Sammelt alle Noten einer Aufnahme, jede zaehlt gleich. Nicht fuer den Audio Thread.
+#[derive(Default)]
+pub struct Whole {
+    sung: Vec<Sung>,
+    seen: usize,
+}
+
+impl Whole {
+    /// Nach jeder Auswertung von `finder`.
+    pub fn note_down(&mut self, finder: &KeyFinder) {
+        let finished = finder.finished();
+        if finished > self.seen {
+            self.sung.push(finder.sung[(finished - 1) % NOTES]);
+            self.seen = finished;
+        }
+    }
+
+    /// Wie [`KeyFinder::lean`], aber ueber alles. `None` ohne klares Ergebnis.
+    pub fn lean(&self, notes: u16) -> Option<f32> {
+        let sung = || self.sung.iter().map(|s| (*s, s.weight));
+        let near = agreement(sung())?;
+        Some(farther(near, sung(), notes))
+    }
 }
 
 /// Hoert die Tonhoehe mit und fuehrt die Tonart nach.
@@ -190,23 +251,22 @@ impl KeyFinder {
         if !self.agreed {
             return 0.0;
         }
-        // Wer genau auf Halbtoenen singt, trifft wohl, und die eingestellte Tonleiter passt nicht.
-        let doubt = FAR.1 + 2.0 * (0.2 - self.offset.abs()).max(0.0);
-        let value = |off: f32| {
-            let fits = (self.recent())
-                .filter(|(s, _)| allowed((s.pitch - off).round() as i32, notes))
+        farther(self.offset, self.recent(), notes)
+    }
+
+    /// Ob das Gehoerte klar gegen den Versatz `given` spricht, etwa weil eine andere Stimme singt.
+    pub fn disputes(&self, given: f32, notes: u16) -> bool {
+        let all: f32 = self.recent().map(|(_, w)| w).sum();
+        let fits = |off: f32| {
+            (self.recent())
+                .filter(|(s, _)| {
+                    let at = s.pitch - off;
+                    (at - at.round()).abs() < 0.3 && allowed(at.round() as i32, notes)
+                })
                 .map(|(_, w)| w)
-                .sum::<f32>();
-            fits / all - doubt * off.abs()
+                .sum::<f32>()
         };
-        let near = self.offset;
-        [near - 1.0, near + 1.0]
-            .into_iter()
-            .filter(|o| o.abs() < 1.35)
-            .fold(
-                near,
-                |best, o| if value(o) > value(best) { o } else { best },
-            )
+        all > DISPUTE.0 && fits(self.lean(notes)) > fits(given) + DISPUTE.1 * all
     }
 
     /// Eine Auswertung der Erkennung, `None` ohne Ton.
@@ -264,7 +324,7 @@ impl KeyFinder {
     }
 
     /// Die letzten Noten, neueste zuerst, mit ihrem Gewicht nach dem Vergessen.
-    fn recent(&self) -> impl Iterator<Item = (Sung, f32)> {
+    fn recent(&self) -> impl Iterator<Item = (Sung, f32)> + Clone {
         let mut fade = 1.0;
         (1..=self.count.min(NOTES)).map(move |back| {
             let s = self.sung[(self.count - back) % NOTES];
@@ -274,20 +334,14 @@ impl KeyFinder {
     }
 
     fn tune(&mut self) {
-        let (mut re, mut im, mut all) = (0.0f32, 0.0f32, 0.0f32);
-        for (s, w) in self.recent() {
-            let (sin, cos) = (std::f32::consts::TAU * s.pitch.fract()).sin_cos();
-            re += w * cos;
-            im += w * sin;
-            all += w;
-        }
-        let clear = re.hypot(im) > TUNED.1 * all && all > TUNED.0;
-        self.agreed = clear;
-        self.offset = if clear {
-            im.atan2(re) / std::f32::consts::TAU
-        } else {
-            0.0
-        };
+        let agreed = agreement(self.recent());
+        self.agreed = agreed.is_some();
+        self.offset = agreed.unwrap_or(0.0);
+    }
+
+    /// Anzahl der Noten, die zu Ende sind.
+    fn finished(&self) -> usize {
+        self.count - usize::from(self.open)
     }
 
     fn decide(&mut self) {

@@ -32,8 +32,14 @@ use rustdaw_engine::{
 };
 use rustdaw_model::TrackId;
 
+use rustdaw_dsp::rack::RackKind;
+
+use crate::freeze::InsertSetting;
 use crate::insert_params::param_start;
 use crate::plugin_rack::PluginRack;
+use crate::tune_learn::Place;
+
+const TUNE: InsertKind = InsertKind::Rack(RackKind::Tuner);
 
 /// Soll eines Platzes: Art und Bypass, `None` für einen leeren Platz. Bei einem Plugin trägt
 /// `InsertKind::External` hier die Kennung aus dem Modell (`PluginRef::instance`), erst der
@@ -61,6 +67,8 @@ struct Sent {
     bypass: bool,
     /// Gesendete Werte je Parameter der Art, `None` für den Startwert der Instanz.
     params: Vec<Option<f32>>,
+    /// Gesendetes Wissen über die Stimme, siehe [`crate::tune_learn`].
+    miss: Option<f32>,
 }
 
 /// Sagt, welche Reglerwerte warten müssen. Eine frische Instanz bekommt ihre Werte trotzdem, sonst
@@ -74,6 +82,10 @@ pub struct InsertMirror {
     model: HashMap<TrackId, [SlotState; INSERT_SLOTS]>,
     /// Reglerwerte der Oberfläche je Spur und Platz, mit der Art, zu der sie gehören.
     params: HashMap<(TrackId, usize), Knobs>,
+    /// Wissen über die Stimme je Tune, siehe [`crate::tune_learn`].
+    misses: HashMap<Place, f32>,
+    /// Ob sich etwas geändert hat, woran es hängen kann.
+    learn: bool,
     /// Kette je Spur, vergeben in [`InsertMirror::assign`].
     chains: HashMap<TrackId, usize>,
     /// Spur je Kette im zuletzt an die Engine übergebenen Plan.
@@ -102,6 +114,8 @@ impl InsertMirror {
         Self {
             model: HashMap::new(),
             params: HashMap::new(),
+            misses: HashMap::new(),
+            learn: false,
             chains: HashMap::new(),
             owners: vec![None; PLAN_MIX_TRACKS],
             engine: (0..PLAN_MIX_TRACKS)
@@ -146,6 +160,62 @@ impl InsertMirror {
                 .is_some_and(|(k, _)| k == *kind)
         });
         self.dirty = true;
+        self.learn = true;
+    }
+
+    /// Alle Tune mit den Inserts ihrer Spur, wenn sich seit dem letzten Aufruf etwas geändert
+    /// hat oder `anyway`.
+    pub fn tunes(&mut self, anyway: bool) -> Option<Vec<(Place, Vec<InsertSetting>)>> {
+        if !std::mem::take(&mut self.learn) && !anyway {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (&track, slots) in &self.model {
+            let tunes = (slots.iter().enumerate())
+                .filter(|(_, s)| s.is_some_and(|(kind, _)| kind == TUNE))
+                .map(|(slot, _)| (track, slot));
+            for place in tunes {
+                out.push((place, self.settings(track, slots)));
+            }
+        }
+        Some(out)
+    }
+
+    /// Die eingebauten Effekte der Spur mit allen Reglerwerten.
+    fn settings(&self, track: TrackId, slots: &[SlotState; INSERT_SLOTS]) -> Vec<InsertSetting> {
+        let known = |slot, kind, param: u8| {
+            let (of, values) = self.params.get(&(track, slot))?;
+            (*of == kind).then(|| values.get(usize::from(param)).copied().flatten())?
+        };
+        (slots.iter().enumerate())
+            .filter_map(|(slot, s)| s.map(|(kind, bypass)| (slot, kind, bypass)))
+            .filter(|(_, kind, _)| !matches!(kind, InsertKind::External(_)))
+            .map(|(slot, kind, bypass)| InsertSetting {
+                slot,
+                kind,
+                bypass,
+                values: (0..kind.param_count())
+                    .map(|p| known(slot, kind, p).or_else(|| param_start(kind, p)))
+                    .map(Option::unwrap_or_default)
+                    .collect(),
+                plugin: None,
+                miss: self.misses.get(&(track, slot)).copied(),
+            })
+            .collect()
+    }
+
+    /// Setzt das Wissen über die Stimme, `None` lässt Tune selbst hören.
+    pub fn set_miss(&mut self, place: Place, miss: Option<f32>) {
+        let old = match miss {
+            Some(miss) => self.misses.insert(place, miss),
+            None => self.misses.remove(&place),
+        };
+        self.dirty |= old != miss;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn miss(&self, place: Place) -> Option<f32> {
+        self.misses.get(&place).copied()
     }
 
     /// Merkt einen Reglerwert der Oberfläche für Spur, Platz und Art. Werte einer anderen Art im
@@ -177,6 +247,8 @@ impl InsertMirror {
             *v = Some(value);
         }
         self.dirty = true;
+        self.learn |= (self.model.get(&track))
+            .is_some_and(|slots| slots.iter().flatten().any(|(kind, _)| *kind == TUNE));
     }
 
     /// Holt den festen Wert eines Parameters in die Engine zurück, nachdem eine Automation Lane ihn
@@ -325,6 +397,20 @@ impl InsertMirror {
                     sent,
                 ) {
                     complete = false;
+                    continue;
+                }
+                let miss = owner.and_then(|t| self.misses.get(&(t, slot)).copied());
+                if sent.kind == Some(TUNE) && sent.miss != miss {
+                    let cmd = Command::SetInsertMiss {
+                        target: InsertTarget::Plan(chain),
+                        slot,
+                        semis: miss,
+                    };
+                    if tx.send(cmd).is_ok() {
+                        sent.miss = miss;
+                    } else {
+                        complete = false;
+                    }
                 }
             }
         }
@@ -348,6 +434,7 @@ fn clear_chain(tx: &mut CommandSender, chain: usize, sent: &mut [Sent]) -> bool 
             sent.kind = None;
         }
         sent.params.clear();
+        sent.miss = None;
     }
     true
 }
@@ -413,6 +500,7 @@ fn sync_slot(
         }
         sent.kind = kind;
         sent.params.clear();
+        sent.miss = None;
     }
     let (Some(kind), Some((_, bypass))) = (kind, want) else {
         return true;

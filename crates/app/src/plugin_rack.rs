@@ -236,6 +236,7 @@ impl NamedPlugin {
             bypass,
             values: Vec::new(),
             plugin: Some(self),
+            miss: None,
         }
     }
 }

@@ -46,6 +46,7 @@ use rustdaw_model::TrackId;
 use crate::insert_sync::{Hold, InsertMirror, TrackInserts};
 use crate::master_sync::{MasterMirror, MasterSlots};
 use crate::plugin_rack::PluginRack;
+use crate::tune_learn::{Material, TuneLearner};
 use rustdaw_engine::InsertKind;
 
 /// Eine Nachricht vom Thread des Songs an die Brücke, in der Reihenfolge des Sendens.
@@ -59,6 +60,8 @@ enum Message {
     Live(Vec<(usize, PlanTrackValue)>),
     /// Art und Bypass der Insert Plätze aller Spuren aus dem Modell.
     Inserts(Vec<TrackInserts>),
+    /// Das Material der Spuren für [`TuneLearner`].
+    Material(Material),
     /// Art und Bypass der Master Plätze aus dem Modell.
     Master(Box<MasterSlots>),
 }
@@ -151,6 +154,11 @@ impl PlanOutbox {
         self.tx.send(Message::Inserts(tracks)).is_ok()
     }
 
+    /// Schickt den Stand des Songs, aus dem Tune lernt. `false`, wenn die Brücke weg ist.
+    pub fn send_material(&self, material: Material) -> bool {
+        self.tx.send(Message::Material(material)).is_ok()
+    }
+
     /// Schickt Art und Bypass der Master Plätze, wie das Modell sie gerade trägt. `false`, wenn
     /// die Brücke weg ist.
     pub fn send_master(&self, slots: MasterSlots) -> bool {
@@ -173,6 +181,10 @@ pub struct PlanInbox {
     rate_listener: Option<Box<dyn FnMut(u32)>>,
     /// Abgleich der Inserts mit der Engine.
     inserts: InsertMirror,
+    /// Lernt im Hintergrund, wie weit die Stimmen danebenliegen.
+    learner: TuneLearner,
+    /// Ob seit der letzten Frage neues Material kam.
+    new_material: bool,
     /// Abgleich der Master Inserts mit der Engine.
     master: MasterMirror,
     /// Lanes des zuletzt übergebenen Plans.
@@ -196,6 +208,8 @@ pub fn plan_channel() -> (PlanOutbox, PlanInbox) {
             tempo: None,
             rate_listener: None,
             inserts: InsertMirror::new(),
+            learner: TuneLearner::default(),
+            new_material: false,
             master: MasterMirror::new(),
             lanes: Vec::new(),
             overrides: Vec::new(),
@@ -242,6 +256,10 @@ impl PlanInbox {
                     self.live.extend(values);
                 }
                 Message::Inserts(tracks) => self.inserts.set_model(tracks),
+                Message::Material(material) => {
+                    self.learner.set_material(material);
+                    self.new_material = true;
+                }
                 Message::Master(slots) => self.master.set_model(*slots),
             }
         }
@@ -290,10 +308,38 @@ impl PlanInbox {
             // Ein voller Ring verliert den Wert, der nächste Plan bringt ihn mit.
             let _ = tx.send(Command::SetPlanTrack { track, value });
         }
+        self.learn();
         self.inserts.reconcile(tx, self.rack.as_deref());
         self.master.reconcile(tx, self.rack.as_deref());
         tx.reclaim();
         delivered
+    }
+
+    /// Fragt den [`TuneLearner`], wenn sich etwas geändert hat, und übernimmt seine Antworten.
+    fn learn(&mut self) {
+        let mut again = std::mem::take(&mut self.new_material);
+        for (place, miss) in self.learner.answers() {
+            self.inserts.set_miss(place, miss);
+            // Ein zweites Tune dahinter hört jetzt etwas anderes.
+            again = true;
+        }
+        if let Some(tunes) = self.inserts.tunes(again) {
+            for place in self.learner.ask(tunes) {
+                self.inserts.set_miss(place, None);
+            }
+        }
+    }
+
+    /// Ob der [`TuneLearner`] auf keine Antwort mehr wartet.
+    #[cfg(test)]
+    pub(crate) fn has_learned(&self) -> bool {
+        self.learner.is_idle()
+    }
+
+    /// Was Tune im Platz über die Stimme weiß.
+    #[cfg(test)]
+    pub(crate) fn miss(&self, track: TrackId, slot: usize) -> Option<f32> {
+        self.inserts.miss((track, slot))
     }
 
     /// Der Plan mit den Lanes `new` ist bei der Engine angekommen. Fehlt ihm eine Insert Lane der

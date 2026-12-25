@@ -56,7 +56,7 @@ use crate::sanitize::sanitize;
 use crate::smooth::{Smoothed, coef};
 use guide::Guide;
 pub use key::Key;
-use key::KeyFinder;
+use key::{KeyFinder, Whole};
 use melody::{Melody, Patience};
 use track::{Line, Sinc, TAPS, Tracker, hann};
 
@@ -361,13 +361,16 @@ pub struct Tuner {
     /// Noten in Benutzung, Bit 0 ist C.
     notes: u16,
     /// Die letzten Tonhoehen, der mittlere Wert zaehlt.
-    heard: [f32; 3],
+    heard: Option<[f32; 3]>,
     /// Mitte des korrigierten Tons nach der ersten und zweiten Glaettung.
     centre: (f32, f32),
     /// Geglaetteter Abstand zur Note fuer "Flex".
     apart: f32,
     /// Dauerhafte Verstimmung der Stimme in Halbtoenen.
     lean: f32,
+    /// Aus der ganzen Aufnahme vorab bestimmt, siehe [`miss`]. Gilt, bis das Gehoerte klar
+    /// widerspricht.
+    given: Option<f32>,
     /// Zusatz fuer das gesungene Vibrato.
     sung: f32,
     turn: f32,
@@ -432,10 +435,11 @@ impl Tuner {
             guide: Guide::default(),
             path: None,
             notes: SCALE_BITS[0],
-            heard: [0.0; 3],
+            heard: None,
             centre: (0.0, 0.0),
             apart: 0.0,
             lean: 0.0,
+            given: None,
             sung: 0.0,
             turn: 0.0,
             shift: 0.0,
@@ -484,6 +488,29 @@ impl Tuner {
         }
     }
 
+    /// Gibt der Erkennung ein Sample, `true` bei einer neuen Auswertung.
+    fn hear(&mut self, x: [f32; 2]) -> bool {
+        // Leicht ungleich, damit gegenphasige Seiten sich nicht ausloeschen.
+        self.tracker.push(0.55 * x[0] + 0.45 * x[1])
+    }
+
+    /// Tonhoehe in Halbtoenen als mittlere von drei Auswertungen, `None` ohne Ton. Tonart und
+    /// Versatz hoeren mit.
+    fn follow(&mut self, tuning: f32) -> Option<f32> {
+        let hop = self.tracker.hop_secs();
+        let Some(period) = self.tracker.period() else {
+            self.finder.hear(None, hop);
+            self.heard = None;
+            return None;
+        };
+        let raw = 69.0 + 12.0 * (self.sr / period / 440.0).log2() - tuning;
+        let [_, a, b] = self.heard.unwrap_or([raw; 3]);
+        self.heard = Some([a, b, raw]);
+        let pitch = a.min(b).max(a.max(b).min(raw));
+        self.finder.hear(Some(pitch), hop);
+        Some(pitch)
+    }
+
     /// Neue Auswertung der Erkennung: Zielnote und Korrektur nachfuehren. `cue` ist die
     /// Leitmelodie und die Stelle des neuesten Samples darin.
     fn retune(&mut self, cue: Option<(&Cue, i64)>) {
@@ -492,23 +519,13 @@ impl Tuner {
         let tuning = self.pitch.next(slow);
         let depth = self.depth.next(slow) / 100.0;
         self.formant.next(slow);
-        let Some(period) = self.tracker.period() else {
-            self.finder.hear(None, hop);
+        let new = self.target.is_none();
+        let Some(pitch) = self.follow(tuning) else {
             self.melody.clear();
             (self.target, self.tone, self.path) = (None, None, None);
             (self.shift, self.effort) = (0.0, 0.0);
             return;
         };
-        let raw = 69.0 + 12.0 * (self.sr / period / 440.0).log2() - tuning;
-        let new = self.target.is_none();
-        self.heard = if new {
-            [raw; 3]
-        } else {
-            [self.heard[1], self.heard[2], raw]
-        };
-        let [a, b, c] = self.heard;
-        let pitch = a.min(b).max(a.max(b).min(c));
-        self.finder.hear(Some(pitch), hop);
         // Der erkannte Vorrat wechselt nie mitten in einem Ton.
         if !self.auto() {
             self.notes = self.chosen_notes();
@@ -525,7 +542,8 @@ impl Tuner {
                 let small = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
                 small.unwrap_or(0.0)
             } else {
-                self.finder.lean(self.notes)
+                let given = self.given.filter(|&g| !self.finder.disputes(g, self.notes));
+                given.unwrap_or_else(|| self.finder.lean(self.notes))
             };
             // Gerade begonnen, aber mit falschem Versatz: neu waehlen. Eine Melodie gibt die Noten
             // selbst vor.
@@ -902,6 +920,7 @@ impl Effect for Tuner {
         self.now = 0;
         self.live = f32::from(self.is_live());
         self.dry = Dry::On;
+        self.heard = None;
         // Wie weit die Stimme danebenliegt, bleibt bekannt.
         if self.auto() {
             self.finder.reset();
@@ -956,8 +975,7 @@ impl Tuner {
             for (line, v) in self.lines.iter_mut().zip(x) {
                 line.put(self.now, v);
             }
-            // Leicht ungleich, damit gegenphasige Seiten sich nicht ausloeschen.
-            if self.tracker.push(0.55 * x[0] + 0.45 * x[1]) {
+            if self.hear(x) {
                 self.retune(cue.map(|c| (c, at)));
             }
             self.schedule();
@@ -1036,10 +1054,48 @@ impl RackEffect for Tuner {
         self.run(left, right, cue);
     }
 
+    fn set_miss(&mut self, semis: Option<f32>) {
+        self.given = semis.filter(|v| v.abs() < 1.5);
+    }
+
     fn silent_gap_ms(&self) -> f32 {
         // Latenz und die laengste Flanke danach.
         2_000.0 * LATENCY_SECS
     }
+}
+
+/// Ob das Ergebnis von [`miss`] an diesem Regler haengt.
+#[must_use]
+pub fn tells(param: usize) -> bool {
+    matches!(param, ROOT | SCALE | FINE | RANGE | KEY | GOAL) || (OWN..OWN + 12).contains(&param)
+}
+
+/// Wie weit eine ganze Aufnahme durchweg neben den Noten der festen Tonart liegt, in Halbtoenen
+/// und auf ein Cent gerundet. Mit [`RackEffect::set_miss`] stimmt dann schon der erste Ton, egal
+/// wo die Wiedergabe beginnt. `None` bei "Auto", bei einer Melodie als Ziel und ohne klares
+/// Ergebnis. `values` sind alle Regler. Alloziert, nicht fuer den Audio Thread.
+#[must_use]
+pub fn miss(left: &[f32], right: &[f32], sample_rate: f32, values: &[f32]) -> Option<f32> {
+    let mut fx = Tuner::new(sample_rate);
+    for (index, &v) in values.iter().enumerate() {
+        fx.set_param(index, v);
+    }
+    if fx.auto() || fx.choice(GOAL) == 1 {
+        return None;
+    }
+    let tuning = fx.values[FINE] / 100.0;
+    let mut whole = Whole::default();
+    // Stille am Ende schliesst den letzten Ton ab.
+    let rest = std::iter::repeat_n((&0.0, &0.0), (0.1 * sample_rate) as usize);
+    for (l, r) in left.iter().zip(right).chain(rest) {
+        let x = [*l, *r].map(|v| sanitize(v).clamp(-MAX_INPUT, MAX_INPUT));
+        if fx.hear(x) {
+            fx.follow(tuning);
+            whole.note_down(&fx.finder);
+        }
+    }
+    let miss = whole.lean(fx.chosen_notes())?;
+    Some((miss * 100.0).round() / 100.0)
 }
 
 #[cfg(test)]
@@ -1574,6 +1630,62 @@ mod tests {
             let wrong = phrases(notes, &[0.0; 6]);
             assert!(wrong.iter().all(|w| *w < 3.0), "{notes}: {wrong:.0?}");
         }
+    }
+
+    /// Fester Vorrat, alle Regler: so bekommt [`miss`] sie.
+    const FIXED: [(usize, f32); 3] = [HARD, (ROOT, 9.0), (SCALE, 1.0)];
+
+    fn off_by(off: f64, seed: u32) -> bench::Take {
+        let plain = bench::untrained()[0].1;
+        bench::sing(&bench::tune(57.0), Style { off, ..plain }, seed)
+    }
+
+    /// Mit dem Wert aus der ganzen Aufnahme stimmt der erste Ton, auch mitten im Lied.
+    #[test]
+    fn what_the_whole_take_tells_holds_from_the_first_note() {
+        for off in [-120.0, -80.0, -50.0, 0.0, 80.0] {
+            let take = off_by(off, 4);
+            let mut fx = build(&FIXED);
+            let found = miss(&take.x, &take.x, SR, &fx.values.to_vec());
+            println!("{off} Cent: gefunden {found:?}");
+            assert!(found.is_some_and(|m| (f64::from(m) - off / 100.0).abs() < 0.06));
+            fx.set_miss(found);
+            for from in [0, 3 * 48_000] {
+                let part = bench::Take {
+                    x: take.x[from..].to_vec(),
+                    pitch: take.pitch[from..].to_vec(),
+                    want: take.want[from..].to_vec(),
+                };
+                let wrong = bench::judge(&mut fx, &part).0.wrong_note;
+                assert!(wrong < 1.0, "{off} ab {from}: {wrong}");
+                fx.reset();
+            }
+        }
+    }
+
+    /// Auf einer Spur koennen mehrere singen. Dann gewinnt, was gerade zu hoeren ist.
+    #[test]
+    fn a_clear_contradiction_beats_what_was_given() {
+        for (given, off) in [(-0.8, 0.0), (0.8, 0.0), (-1.2, 0.0), (0.0, -80.0)] {
+            let mut fx = build(&FIXED);
+            fx.set_miss(Some(given));
+            let first = bench::judge(&mut fx, &off_by(off, 4)).0.wrong_note;
+            fx.reset();
+            let then = bench::judge(&mut fx, &off_by(off, 5)).0.wrong_note;
+            println!("{given} gegeben, {off} Cent gesungen: falsch {first:.0} %, dann {then:.0} %");
+            assert!(first < 40.0 && then < 3.0, "{given}: {first} {then}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_told_without_a_fixed_scale_or_a_clear_voice() {
+        let take = off_by(-80.0, 4);
+        let told =
+            |knobs: &[(usize, f32)], x: &[f32]| miss(x, x, SR, &build(knobs).values.to_vec());
+        assert_eq!(told(&[AUTO], &take.x), None);
+        assert_eq!(told(&[(GOAL, 1.0)], &take.x), None);
+        assert_eq!(told(&FIXED, &noise(48_000, 3)), None);
+        assert_eq!(told(&FIXED, &[]), None);
     }
 
     #[test]
