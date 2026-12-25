@@ -333,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsaved_root_prefers_absolute_xdg_then_home() {
         let r = unsaved_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
@@ -342,6 +343,7 @@ mod tests {
         assert_eq!(unsaved_root(Some(OsStr::new("")), None), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_presets_lie_next_to_the_sessions() {
         let r = presets_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();

@@ -94,6 +94,7 @@ fn pruning_keeps_the_newest_and_leaves_foreign_files() {
         assert!(dir.0.join(f).exists(), "{f}");
     }
     assert!(dir.0.join("Song 2000-01-01 00-00-01.rustdaw").is_dir());
+    #[cfg(unix)]
     assert!(
         dir.0
             .join("Song 2000-01-01 00-00-02.rustdaw")

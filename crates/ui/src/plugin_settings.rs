@@ -429,6 +429,7 @@ mod tests {
         assert_eq!(r.text(), "2 nicht gescannt");
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_new_absolute_folders_can_be_added() {
         let defaults = [p("/usr/lib/clap")];

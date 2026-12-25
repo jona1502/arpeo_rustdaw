@@ -479,6 +479,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn places_are_home_and_the_first_existing_music_folder() {
         let home = Path::new("/home/u");
@@ -494,6 +495,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn xdg_music_dir_wins_and_expands_home() {
         let home = Path::new("/home/u");

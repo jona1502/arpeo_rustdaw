@@ -158,6 +158,7 @@ pub(crate) mod tests {
         std::fs::write(path, b"x").unwrap();
     }
 
+    #[cfg(unix)]
     /// Eine Umgebung aus festen Werten.
     fn env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         |name| {
@@ -167,10 +168,12 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn paths<const N: usize>(list: [&str; N]) -> Vec<PathBuf> {
         list.map(PathBuf::from).to_vec()
     }
 
+    #[cfg(unix)]
     const SYSTEM: [&str; 6] = [
         "/usr/lib/clap",
         "/usr/local/lib/clap",
@@ -180,6 +183,7 @@ pub(crate) mod tests {
         "/usr/local/lib/vst3",
     ];
 
+    #[cfg(unix)]
     #[test]
     fn every_format_has_its_variable_then_home_then_the_system() {
         let vars = [
@@ -208,6 +212,7 @@ pub(crate) mod tests {
         assert_eq!(search_paths(env(&[("HOME", "")]), &[]), paths(SYSTEM));
     }
 
+    #[cfg(unix)]
     #[test]
     fn custom_dirs_come_after_the_defaults_without_duplicates_or_relative_paths() {
         let custom = paths([

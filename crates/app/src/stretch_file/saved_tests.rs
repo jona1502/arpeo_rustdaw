@@ -84,6 +84,7 @@ fn a_saved_state_that_cannot_be_read_keeps_everything() {
     assert!(!files[0].exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_name_with_quotes_is_found_as_the_file_writes_it() {
     let folder = Folder::new("quotes");

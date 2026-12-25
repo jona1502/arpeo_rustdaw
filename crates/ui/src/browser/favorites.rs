@@ -132,6 +132,7 @@ mod tests {
         list.iter().map(|s| p(s)).collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_absolute_single_line_utf8_paths_are_valid() {
         assert!(is_valid(Path::new("/home/u/Samples")));
@@ -144,6 +145,7 @@ mod tests {
         assert!(!is_valid(Path::new(" /a")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn add_appends_once_and_skips_defaults() {
         let defaults = paths(&["/home/u", "/home/u/Musik"]);
@@ -177,6 +179,7 @@ mod tests {
         assert_eq!(list, paths(&["/a", "/c"]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn sanitize_drops_invalid_and_duplicates_in_order() {
         let raw = paths(&["/b", "rel", "/a", "/b", "/x\ny"]);

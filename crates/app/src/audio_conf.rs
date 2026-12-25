@@ -390,6 +390,7 @@ mod tests {
         assert_eq!(loaded.conf.output.as_deref(), Some("Gerät buffer=1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn path_prefers_an_absolute_xdg_dir_then_home() {
         let p = conf_path(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/u")));
