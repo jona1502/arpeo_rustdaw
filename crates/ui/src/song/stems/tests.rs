@@ -67,21 +67,22 @@ fn the_place_never_cuts_audible_material() {
     let map = TempoMap::new(120.0, TimeSig::COMMON);
     let bar = 4 * PPQ;
     let at = |start: u64, audible: f64, down: f64| {
-        let place = stem_place(&map, Tick(start), audible, Some(&beats(down)));
-        (place.start.0, (place.cut * 1000.0).round())
+        stem_place(&map, Tick(start), audible, Some(&beats(down)))
+            .map(|p| (p.start.0, (p.cut * 1000.0).round()))
     };
     // Schon auf dem Takt.
-    assert_eq!(at(0, 0.0, 0.0), (0, 0.0));
-    assert_eq!(at(bar, 0.0, 4.002), (bar, 0.0));
+    assert_eq!(at(0, 0.0, 0.0), Some((0, 0.0)));
+    assert_eq!(at(bar, 0.0, 4.002), Some((bar, 0.0)));
     // Nach links ist Platz, auch für Hörbares.
-    assert_eq!(at(bar, 0.0, 0.5), (bar - PPQ, 0.0));
-    // Vor Tick 0 fällt nur Stille weg, sonst rückt es nach rechts.
-    assert_eq!(at(0, 0.5, 0.5), (0, 500.0));
-    assert_eq!(at(0, 0.2, 0.5), (3 * PPQ, 0.0));
-    // Spät einsetzender Takt.
-    assert_eq!(at(0, 0.0, 15.75), (PPQ / 2, 0.0));
-    let unsure = stem_place(&map, Tick(77), 0.0, None);
-    assert_eq!(unsure.start, Tick(77));
+    assert_eq!(at(bar, 0.0, 0.5), Some((bar - PPQ, 0.0)));
+    // Am Anfang des Songs fällt nur Stille weg, der Beginn bleibt bei 0.
+    assert_eq!(at(0, 0.5, 0.5), Some((0, 500.0)));
+    assert_eq!(at(0, 1.7, 1.7), Some((0, 1700.0)));
+    assert_eq!(at(0, 0.2, 0.5), None);
+    assert_eq!(at(0, 0.0, 15.75), None);
+    // Kurz dahinter reicht der Platz nicht: einen Takt weiter nach rechts.
+    assert_eq!(at(PPQ / 4, 0.0, 0.5), Some((3 * PPQ, 0.0)));
+    assert_eq!(stem_place(&map, Tick(77), 0.0, None), None);
 }
 
 #[test]

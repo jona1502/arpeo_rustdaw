@@ -15,7 +15,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rustdaw_model::{
-    AssetId, Clip, ClipContent, ClipId, Project, Rgb, Tick, Track, TrackId, TrackKind,
+    AssetId, Clip, ClipContent, ClipId, Project, Rgb, TempoMap, Tick, Track, TrackId, TrackKind,
 };
 
 use crate::design::HEADER_H;
@@ -24,6 +24,8 @@ use crate::history::{Commands, Edit, insert_track_in_order};
 use crate::persist::Moved;
 use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
+use crate::song::retime::nominal_ticks;
+use crate::song::warp::MAX_LOOP_SECONDS;
 use crate::song::wiring::is_placeholder;
 use crate::theme::Theme;
 use crate::timeline::edit::edge_fade_ticks;
@@ -121,6 +123,11 @@ pub struct AssetInfo {
 pub struct AssetTable {
     assets: HashMap<AssetId, AssetInfo>,
     next: u32,
+    /// Die Tempo Karte, zu der [`AssetInfo::nominal_ticks`] gehört.
+    tempo: TempoMap,
+    /// Längen, die nicht ab Tick 0 gerechnet sind (Loop Aufnahme an einer Stelle mit anderem
+    /// Tempo), mit ihrer Karte. Zurück auf dieser Karte gelten sie wieder.
+    own_nominal: HashMap<AssetId, (TempoMap, Tick)>,
 }
 
 impl AssetTable {
@@ -135,8 +142,9 @@ impl AssetTable {
         let mut used = BTreeSet::new();
         project_assets(project, &mut used);
         Self {
-            assets: HashMap::new(),
+            tempo: project.tempo_map.clone(),
             next: used.last().map_or(0, |h| h.0.saturating_add(1)),
+            ..Self::default()
         }
     }
 
@@ -152,6 +160,7 @@ impl AssetTable {
         Self {
             assets,
             next: next.0,
+            ..Self::default()
         }
     }
 
@@ -161,6 +170,26 @@ impl AssetTable {
             if let Some(m) = moved.iter().find(|m| m.from == info.path) {
                 info.path.clone_from(&m.to);
             }
+        }
+    }
+
+    /// Die Tempo Karte, zu der die Längen in Ticks gehören.
+    pub fn tempo(&self) -> &TempoMap {
+        &self.tempo
+    }
+
+    /// Stellt die Längen in Ticks auf die Tempo Karte `map` um. Gleichzeitig müssen die Offsets
+    /// der Clips folgen (siehe [`crate::song::retime`]), sie zählen als Anteil daran.
+    pub fn follow_tempo(&mut self, map: &TempoMap) {
+        if self.tempo == *map {
+            return;
+        }
+        self.tempo.clone_from(map);
+        for (id, info) in &mut self.assets {
+            info.nominal_ticks = match self.own_nominal.get(id) {
+                Some((own, ticks)) if own == map => *ticks,
+                _ => nominal_ticks(map, info.duration_seconds.max(0.0)),
+            };
         }
     }
 
@@ -185,6 +214,7 @@ impl AssetTable {
     pub fn retain_assets(&mut self, keep: &BTreeSet<AssetId>) -> usize {
         let before = self.assets.len();
         self.assets.retain(|id, _| keep.contains(id));
+        self.own_nominal.retain(|id, _| keep.contains(id));
         before - self.assets.len()
     }
 
@@ -211,6 +241,10 @@ impl AssetTable {
         info.peaks = limit_peaks(&info.peaks, MAX_ASSET_PEAKS);
         let id = AssetId(self.next);
         self.next = self.next.saturating_add(1);
+        if info.nominal_ticks != nominal_ticks(&self.tempo, info.duration_seconds.max(0.0)) {
+            let own = (self.tempo.clone(), info.nominal_ticks);
+            self.own_nominal.insert(id, own);
+        }
         self.assets.insert(id, info);
         id
     }
@@ -624,6 +658,29 @@ pub fn plan_import(
     probed: Vec<Probed>,
     target: DropTarget,
 ) -> ImportPlan {
+    plan_import_at(project, assets, theme, probed, target, |_| target.tick)
+}
+
+/// Wo eine abgelegte Datei der Dauer `seconds` beginnt: an der Maus, wenn es ein Loop ist. Ganze
+/// Songs (länger als [`MAX_LOOP_SECONDS`]) und die erste Ablage in ein leeres Projekt beginnen am
+/// Anfang des Songs. Mit Alt (`keep_track`) gilt immer die Maus.
+pub fn drop_start(first: bool, target: DropTarget, seconds: f64) -> Tick {
+    if !target.keep_track && (first || seconds > MAX_LOOP_SECONDS) {
+        Tick::ZERO
+    } else {
+        target.tick
+    }
+}
+
+/// Wie [`plan_import`], aber `start` bestimmt aus der Dauer jeder Datei, wo ihr Clip beginnt.
+pub fn plan_import_at(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    theme: &Theme,
+    probed: Vec<Probed>,
+    target: DropTarget,
+    start: impl Fn(f64) -> Tick,
+) -> ImportPlan {
     let mut report = ImportReport::default();
     if target_rejects_audio(project, target) {
         report.wrong_track = true;
@@ -721,11 +778,12 @@ pub fn plan_import(
             peaks: info.peaks,
             detail: info.detail,
         });
+        let start = start(info.duration_seconds);
         let clip = Clip {
             comp_of: None,
             id: project.next_clip_id(),
-            start: target.tick,
-            length: length_in_ticks(project, target.tick, info.duration_seconds),
+            start,
+            length: length_in_ticks(project, start, info.duration_seconds),
             offset: Tick::ZERO,
             name,
             color: None,
@@ -1080,7 +1138,7 @@ pub fn length_in_ticks(project: &Project, start: Tick, seconds: f64) -> Tick {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, FadeCurve, Fades, PPQ, TempoMap, TimeSig, TrackKind};
+    use rustdaw_model::{ClipContent, FadeCurve, Fades, PPQ, TimeSig, TrackKind};
 
     /// Leseschicht für Tests: feste Antworten je Dateiname.
     struct FakeProbe {

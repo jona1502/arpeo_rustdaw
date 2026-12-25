@@ -88,6 +88,8 @@ pub enum StemAction {
         /// Sichere Schläge der Original Datei.
         beats: Option<BeatInfo>,
     },
+    /// Der Nutzer hat sie inzwischen selbst verschoben, sie bleiben.
+    Moved,
     /// Sie haben ein anderes Tempo als das Projekt, aber nicht sicher genug für eine Dehnung.
     OtherTempo(f64),
 }
@@ -274,36 +276,44 @@ pub struct StemPlace {
     pub cut: f64,
 }
 
-/// Schiebt Material, das bei `start` beginnt und ab `audible` hörbar ist, auf die nächste
-/// Taktlinie. Ist vor Tick 0 kein Platz, fällt Stille weg, reicht die nicht, geht es einen Takt
-/// weiter nach rechts. Hörbares fällt nie weg. Unter [`SKIP_SECONDS`] bleibt alles.
+/// Schiebt Material, das bei `start` beginnt und ab `audible` hörbar ist, auf einen Taktanfang.
+///
+/// Am Anfang des Songs bleibt der Beginn bei 0: dort fällt nur Stille weg, bis der letzte
+/// Taktanfang davor auf Tick 0 liegt. Sonst rückt es auf die nächste Taktlinie, notfalls einen
+/// Takt weiter nach rechts. Hörbares fällt nie weg. `None`, wenn das nicht geht oder der Takt
+/// unbekannt ist: dann bleibt alles, wo es liegt.
 pub fn stem_place(
     map: &TempoMap,
     start: Tick,
     audible: f64,
     beats: Option<&BeatInfo>,
-) -> StemPlace {
-    let stay = StemPlace { start, cut: 0.0 };
-    let Some(down) = beats.map(|b| b.first_downbeat).filter(|d| d.is_finite()) else {
-        return stay;
-    };
+) -> Option<StemPlace> {
+    let down = beats?.first_downbeat;
+    if !down.is_finite() || down < 0.0 {
+        return None;
+    }
     let start_s = map.tick_to_seconds(start);
-    let line = nearest_bar_tick(map, map.seconds_to_tick(start_s + down));
+    let near = map.seconds_to_tick(start_s + down + SKIP_SECONDS);
+    let line = if start == Tick::ZERO {
+        map.bar_start_tick(map.tick_to_barbeat(near).bar)
+    } else {
+        nearest_bar_tick(map, near)
+    };
     let mut to = map.tick_to_seconds(line) - down;
     if (to - start_s).abs() < SKIP_SECONDS {
-        return stay;
+        return Some(StemPlace { start, cut: 0.0 });
     }
     if to + audible < -SKIP_SECONDS {
+        if start == Tick::ZERO {
+            return None;
+        }
         let next = map.bar_start_tick(map.tick_to_barbeat(line).bar.saturating_add(1));
         to = map.tick_to_seconds(next) - down;
     }
-    if to + audible < -SKIP_SECONDS {
-        return stay;
-    }
-    StemPlace {
+    (to + audible >= -SKIP_SECONDS).then(|| StemPlace {
         start: map.seconds_to_tick(to.max(0.0)),
         cut: (-to).max(0.0),
-    }
+    })
 }
 
 /// Der Platz jedes Stems und seine Datei, wenn alle noch so liegen, wie die Ablage sie angelegt
@@ -346,33 +356,46 @@ pub fn placed(
     after
 }
 
-/// Die Edits, die alle Stems beim Tempo in `map` gemeinsam auf den Takt legen, und ob sie sich
-/// dabei verschieben. Auch ohne Verschieben bekommt jeder Clip die ganze Länge seiner Datei: beim
-/// Import galt noch das alte Tempo. `None`, wenn es sie nicht mehr so gibt.
+/// Was aus dem Verschieben der Stems wurde.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StemShift {
+    /// Diese Edits legen sie gemeinsam auf den Takt.
+    Moved(Vec<ReplaceClipEdit>),
+    /// Sie liegen schon dort.
+    Fits,
+    /// Es ginge nur mit Verlust von Hörbarem.
+    Blocked,
+    /// Es gibt sie nicht mehr so, wie die Ablage sie angelegt hat.
+    Edited,
+}
+
+/// Legt alle Stems beim Tempo in `map` gemeinsam auf den Takt, noch nicht angewendet.
 pub fn place_stems(
     project: &Project,
     map: &TempoMap,
     assets: &AssetTable,
     clips: &[ClipId],
-    beats: Option<&BeatInfo>,
-) -> Option<(Vec<ReplaceClipEdit>, bool)> {
-    let stems = untouched(project, assets, clips)?;
-    let audible = shared_audible(&stems);
-    let start = stems.first()?.0.clip.start;
-    let place = stem_place(map, start, audible, beats);
-    let edits = stems
-        .into_iter()
-        .filter_map(|(before, asset)| {
-            let after = placed(map, asset, place, before.clone());
-            (after != before).then_some(ReplaceClipEdit {
-                kind: ClipEditKind::Align,
-                before: Some(before),
-                after: Some(after),
-                also: None,
-            })
-        })
-        .collect();
-    Some((edits, place != StemPlace { start, cut: 0.0 }))
+    beats: &BeatInfo,
+) -> StemShift {
+    let Some(stems) = untouched(project, assets, clips) else {
+        return StemShift::Edited;
+    };
+    let Some(start) = stems.first().map(|s| s.0.clip.start) else {
+        return StemShift::Edited;
+    };
+    let Some(place) = stem_place(map, start, shared_audible(&stems), Some(beats)) else {
+        return StemShift::Blocked;
+    };
+    if place == (StemPlace { start, cut: 0.0 }) {
+        return StemShift::Fits;
+    }
+    let edits = stems.into_iter().map(|(before, asset)| ReplaceClipEdit {
+        kind: ClipEditKind::Align,
+        after: Some(placed(map, asset, place, before.clone())),
+        before: Some(before),
+        also: None,
+    });
+    StemShift::Moved(edits.collect())
 }
 
 /// Ab wann der erste der Stems hörbar ist, in Sekunden.
@@ -381,7 +404,8 @@ pub fn shared_audible(stems: &[(ClipPlacement, &AssetInfo)]) -> f64 {
     audible.fold(f64::INFINITY, f64::min)
 }
 
-/// Der Platz gedehnter Stems: `audible` und `beats` gelten für die Original Dateien.
+/// Der Platz gedehnter Stems: `audible` und `beats` gelten für die Original Dateien. Passt kein
+/// Takt, bleibt der Beginn.
 pub fn stretched_place(
     map: &TempoMap,
     start: Tick,
@@ -390,22 +414,32 @@ pub fn stretched_place(
     ratio: f64,
 ) -> StemPlace {
     let beats = beats.map(|b| scale_beats(b, ratio));
-    stem_place(map, start, audible * ratio, beats.as_ref())
+    stem_place(map, start, audible * ratio, beats.as_ref()).unwrap_or(StemPlace { start, cut: 0.0 })
 }
 
-/// Meldung für `count` Stems, die nicht gedehnt werden. `moved`: ob sie sich verschoben haben,
-/// `None` wenn es sie nicht mehr so gibt.
-pub fn stem_message(count: usize, action: &StemAction, moved: Option<bool>, bpm: f64) -> String {
-    let what = match (action, moved) {
-        (_, None) => "inzwischen bearbeitet, nicht verschoben".to_owned(),
+/// Meldung für `count` Stems, die nicht gedehnt werden. `shift`: was aus dem Verschieben wurde,
+/// `None` ohne Versuch.
+pub fn stem_message(
+    count: usize,
+    action: &StemAction,
+    shift: Option<&StemShift>,
+    bpm: f64,
+) -> String {
+    let what = match (action, shift) {
+        (StemAction::Moved, _) | (_, Some(StemShift::Edited)) => {
+            "nicht verschoben: du hast sie schon bearbeitet".to_owned()
+        }
         (StemAction::OtherTempo(own), _) => format!(
             "nicht verschoben: sie haben {} BPM, das Projekt {} BPM",
             bpm_label(*own as f32),
             bpm_label(bpm as f32)
         ),
-        (StemAction::Align(None), _) => "nicht verschoben: Takt nicht sicher erkannt".to_owned(),
-        (_, Some(true)) => "gemeinsam ausgerichtet".to_owned(),
-        (_, Some(false)) => "schon auf dem Takt".to_owned(),
+        (_, None) => "nicht verschoben: Takt nicht sicher erkannt".to_owned(),
+        (_, Some(StemShift::Moved(_))) => "gemeinsam ausgerichtet".to_owned(),
+        (_, Some(StemShift::Fits)) => "schon auf dem Takt".to_owned(),
+        (_, Some(StemShift::Blocked)) => {
+            "nicht verschoben: vor dem ersten Takt ist schon etwas zu hören".to_owned()
+        }
     };
     format!("{count} Stems auf eigenen Spuren, {what}")
 }

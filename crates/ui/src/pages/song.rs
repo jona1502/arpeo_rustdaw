@@ -44,8 +44,8 @@ use crate::song::demo::{empty_project, loaded};
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
-    clip_audio_path, drop_log_line, plan_import, plan_new_track_clip, plan_recording, probe_files,
-    target_rejects_audio, tempo_source_path,
+    clip_audio_path, drop_log_line, drop_start, plan_import_at, plan_new_track_clip,
+    plan_recording, probe_files, target_rejects_audio, tempo_source_path,
 };
 use crate::song::inserts::{self, ChipAction, InsertEdit};
 use crate::song::lane_rows::LanesShown;
@@ -57,6 +57,7 @@ use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status
 use crate::song::plugin_choice;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::record_place::{TakeTiming, place};
+use crate::song::retime::{Retimed, Retimer};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
@@ -119,6 +120,8 @@ mod takes;
 mod tempo;
 mod transients;
 
+pub use align::ClipPlace;
+
 /// Ereignis der Song Seite an die Shell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SongEvent {
@@ -162,7 +165,7 @@ pub enum SongEvent {
     /// Die Seite hat die Tempo Karte geändert (Tempo Spur). Der Edit ist schon angewendet. Die
     /// Shell zeichnet ihn auf und gleicht das Tempo der Transportleiste (Punkt bei Tick 0) ab, die
     /// Karte selbst geht mit dem nächsten Stand des Songs an die app.
-    TempoEdit(Box<TempoEdit>),
+    TempoEdit(Box<Retimed<TempoEdit>>),
     /// Die Marker haben sich geändert. Der Edit ist schon angewendet.
     MarkerEdit(Box<MarkersEdit>),
     /// Die Akkorde haben sich geändert (Akkord Spur, ADR 0042). Schon angewendet.
@@ -362,6 +365,8 @@ pub struct SongPage {
     freezing: HashSet<TrackId>,
     /// Tempo der Transportleiste, wie es die Shell zuletzt gemeldet hat.
     tempo_bpm: f32,
+    /// Führt Audio bei einem Tempo Wechsel nach.
+    retimer: Retimer,
     /// Die Clips des letzten Audio Imports, für die Ausrichtung nach der Tempo Erkennung.
     imported: Vec<ClipId>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
@@ -499,6 +504,7 @@ impl SongPage {
             monitored: HashSet::new(),
             freezing: HashSet::new(),
             tempo_bpm: 120.0,
+            retimer: Retimer::default(),
             imported: Vec::new(),
             project,
             insert_window: SlotWindow::default(),
@@ -622,6 +628,7 @@ impl SongPage {
         cx.emit(SongEvent::Status(format!("{stem} wird gedehnt…")));
         let stretcher = self.stretcher.clone();
         let probe = self.probe.clone();
+        let place = self.clip_places(&[clip]);
         let work = async move {
             let path = stretcher.stretch(&source, ratio, algo, &file_name)?;
             let probed = probe_files(probe.as_ref(), std::slice::from_ref(&path));
@@ -630,6 +637,8 @@ impl SongPage {
         self.background_job(
             work,
             move |page, result, cx| {
+                // Wer den Clip inzwischen verschoben hat, will ihn dort haben.
+                let beats = beats.filter(|_| page.moved_since(&place).is_empty());
                 let align = beats.map(|b| (crate::song::warp::scale_beats(&b, ratio), project_bpm));
                 page.finish_stretch(clip, ratio, align, result, cx)
             },
@@ -910,7 +919,9 @@ impl SongPage {
         target: DropTarget,
         cx: &mut Context<Self>,
     ) {
-        let report = self.place_audio(probed, target, cx);
+        let first = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        let start = |seconds| drop_start(first, target, seconds);
+        let report = self.place_audio(probed, target, start, cx);
         cx.emit(SongEvent::Status(report.message()));
         if !report.file_paths.is_empty() {
             cx.emit(SongEvent::AudioImported(report.file_paths));
@@ -923,14 +934,16 @@ impl SongPage {
         &mut self,
         probed: Vec<crate::song::import::Probed>,
         target: DropTarget,
+        start: impl Fn(f64) -> Tick,
         cx: &mut Context<Self>,
     ) -> ImportReport {
-        let plan = plan_import(
+        let plan = plan_import_at(
             &mut self.project,
             &mut self.assets.borrow_mut(),
             &self.theme,
             probed,
             target,
+            start,
         );
         if let Some(edit) = plan.edit {
             self.imported = edit.entries.iter().map(|e| e.clip.id).collect();
@@ -973,6 +986,10 @@ impl SongPage {
     /// zeichnet die Seite neu.
     pub fn project_edited(&mut self, cx: &mut Context<Self>) {
         self.revision = self.revision.wrapping_add(1);
+        // Undo und Laden bringen eine Karte mit, zu der die Offsets der Clips schon passen.
+        self.assets
+            .borrow_mut()
+            .follow_tempo(&self.project.tempo_map);
         // Neue Clips können neue Dateien bringen, geänderte stehen an anderen Stellen.
         self.start_transient_jobs(cx);
         self.refresh_transient_map(cx);
@@ -2159,9 +2176,7 @@ impl SongPage {
             // Die Zeitleiste hat die Karte in ihrer Kopie schon geändert, das Projekt der Seite
             // folgt. Das Tempo bei Tick 0 gleicht die Shell mit der Transportleiste ab.
             TimelineEvent::TempoEdit(edit) => {
-                edit.apply_project(&mut self.project);
-                cx.emit(SongEvent::TempoEdit(edit.clone()));
-                self.project_edited(cx);
+                self.apply_tempo_edit((**edit).clone(), cx);
             }
             TimelineEvent::MarkerEdit(edit) => {
                 edit.apply_project(&mut self.project);

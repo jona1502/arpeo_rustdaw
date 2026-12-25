@@ -42,12 +42,12 @@ pub fn chord_label(chord: Chord, key: Option<Key>) -> String {
     theory::Chord::new(PitchClass::new(chord.root), quality_of(chord.quality)).name(flats(key))
 }
 
-/// Name der Tonart wie "C Dur" oder "A Moll".
+/// Name der Tonart wie "C Major" oder "A Minor".
 pub fn key_label(key: Key) -> String {
     let root = PitchClass::new(key.tonic).name(flats(Some(key)));
     let mode = match key.mode {
-        Mode::Major => "Dur",
-        Mode::Minor => "Moll",
+        Mode::Major => "Major",
+        Mode::Minor => "Minor",
     };
     format!("{root} {mode}")
 }

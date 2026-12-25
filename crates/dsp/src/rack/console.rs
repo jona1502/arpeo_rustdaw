@@ -251,7 +251,7 @@ mod tests {
         }
         let mut fx = Console::new(SR);
         assert_eq!(measured_latency(&mut fx), fx.latency_samples());
-        assert_eq!(fx.latency_samples(), 31);
+        assert_eq!(fx.latency_samples(), 8);
     }
 
     #[test]

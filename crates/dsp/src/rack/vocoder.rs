@@ -21,7 +21,7 @@ use std::f32::consts::PI;
 /// Regler des Effekts.
 pub const PARAMS: [Param; 10] = [
     Param::choice("Grundton", NOTES, 0),
-    Param::choice("Akkord", &["Einklang", "Dur", "Moll", "Quinte"], 1),
+    Param::choice("Akkord", &["Einklang", "Major", "Minor", "Quinte"], 1),
     Param::choice("Oktave", &["1", "2", "3", "4"], 1),
     Param::choice("Bänder", &["16", "20", "24"], 1),
     Param::log("Attack", (0.5, 100.0), 4.0, Unit::Ms),

@@ -42,16 +42,16 @@ impl Scale {
         Scale::Blues,
     ];
 
-    /// Deutscher Name für den Knopf.
+    /// Name für den Knopf.
     pub fn label(self) -> &'static str {
         match self {
             Scale::Chromatic => "Aus",
-            Scale::Major => "Dur",
-            Scale::Minor => "Moll",
-            Scale::Dorian => "Dorisch",
-            Scale::Mixolydian => "Mixolydisch",
-            Scale::PentatonicMajor => "Pent. Dur",
-            Scale::PentatonicMinor => "Pent. Moll",
+            Scale::Major => "Major",
+            Scale::Minor => "Minor",
+            Scale::Dorian => "Dorian",
+            Scale::Mixolydian => "Mixolydian",
+            Scale::PentatonicMajor => "Major Pent.",
+            Scale::PentatonicMinor => "Minor Pent.",
             Scale::Blues => "Blues",
         }
     }
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn names_are_german_and_the_root_name_has_no_octave() {
         assert_eq!(setting(1, Scale::Major).root_name(), "C#");
-        assert_eq!(Scale::Major.label(), "Dur");
+        assert_eq!(Scale::Major.label(), "Major");
         assert_eq!(Scale::Chromatic.label(), "Aus");
         assert!(Scale::ALL.iter().all(|s| !s.label().is_empty()));
     }

@@ -8,21 +8,13 @@ use crate::history::Edit;
 use crate::song::align::tempo_map_at;
 use crate::song::import::Probed;
 use crate::song::stems::{
-    StemAction, StemPlan, place_stems, placed, shared_audible, stretched_place, untouched,
+    StemAction, StemPlan, StemShift, place_stems, placed, shared_audible, stretched_place,
+    untouched,
 };
 use crate::tempo_detect::BeatInfo;
-use crate::timeline::edit::{ClipEditKind, ReplaceClipEdit};
+use crate::timeline::edit::ClipEditKind;
 use crate::timeline::group::GroupClipEdit;
 use crate::transport::bpm_label;
-
-/// Ergebnis von [`SongPage::apply_stems`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct StemOutcome {
-    /// Die angewendeten Edits.
-    pub edits: Vec<ReplaceClipEdit>,
-    /// Ob sich die Stems verschoben haben.
-    pub moved: bool,
-}
 
 /// Eine gemeinsame Dehnung, die im Hintergrund läuft.
 struct StemStretch {
@@ -31,37 +23,38 @@ struct StemStretch {
     ratio: f64,
     bpm: f64,
     beats: Option<BeatInfo>,
+    /// Wo sie lagen, als die Dehnung begann.
+    places: Vec<ClipPlace>,
 }
 
 impl SongPage {
     /// Legt die Stems beim Tempo `bpm` gemeinsam auf den Takt und wendet das an, ohne es zu
-    /// melden: die Shell zeichnet es zusammen mit dem Tempo auf. `None`, wenn es die Clips nicht
-    /// mehr so gibt, wie die Ablage sie angelegt hat.
+    /// melden: die Shell zeichnet es zusammen mit dem Tempo auf. `None`, wenn sie nach `plan`
+    /// bleiben sollen.
     pub fn apply_stems(
         &mut self,
         bpm: f64,
         plan: &StemPlan,
         cx: &mut Context<Self>,
-    ) -> Option<StemOutcome> {
-        let beats = match &plan.action {
-            StemAction::Align(beats) => beats.as_ref(),
-            StemAction::Stretch { .. } | StemAction::OtherTempo(_) => None,
+    ) -> Option<StemShift> {
+        let StemAction::Align(Some(beats)) = &plan.action else {
+            return None;
         };
         let map = tempo_map_at(&self.project, bpm);
-        let (edits, moved) = place_stems(
+        let shift = place_stems(
             &self.project,
             &map,
             &self.assets.borrow(),
             &plan.clips,
             beats,
-        )?;
-        for edit in &edits {
-            edit.apply_project(&mut self.project);
-        }
-        if !edits.is_empty() {
+        );
+        if let StemShift::Moved(edits) = &shift {
+            for edit in edits {
+                edit.apply_project(&mut self.project);
+            }
             self.project_edited(cx);
         }
-        Some(StemOutcome { edits, moved })
+        Some(shift)
     }
 
     /// Dehnt alle Stems im selben Verhältnis und legt sie danach gemeinsam auf den Takt, als ein
@@ -107,6 +100,7 @@ impl SongPage {
             ratio,
             bpm: project_bpm,
             beats,
+            places: self.clip_places(clips),
         };
         self.background_job(
             work,
@@ -128,6 +122,9 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         const CHANGED: &str = "inzwischen bearbeitet";
+        if !self.moved_since(&job.places).is_empty() {
+            return Err(CHANGED.to_owned());
+        }
         let mut infos = Vec::new();
         for file in probed {
             let info = file

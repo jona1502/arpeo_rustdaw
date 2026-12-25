@@ -39,6 +39,13 @@ pub(crate) fn mask_tracks(mask: MonitorMask) -> impl Iterator<Item = usize> {
     (0..PLAN_MIX_TRACKS).filter(move |&t| mask_has(&mask, t))
 }
 
+/// Nimmt die Spur aus der Maske.
+pub(crate) fn mask_clear(mask: &mut MonitorMask, track: usize) {
+    if let Some(word) = mask.get_mut(track / WORD_BITS) {
+        *word &= !(1u64 << (track % WORD_BITS));
+    }
+}
+
 /// Ob die Spur `track` in der Maske steht.
 pub(crate) fn mask_has(mask: &MonitorMask, track: usize) -> bool {
     let word = mask.get(track / WORD_BITS);

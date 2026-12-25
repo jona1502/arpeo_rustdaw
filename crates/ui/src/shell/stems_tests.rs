@@ -129,11 +129,14 @@ fn open(
     (shell, link, cx)
 }
 
+/// Legt die Dateien bei `tick` ab, mit Alt, wenn das nicht der Anfang ist: ohne Alt beginnen
+/// ganze Songs immer bei 0.
 fn drop_files(shell: &Entity<Shell>, names: &[&str], tick: Tick, cx: &mut VisualTestContext) {
     let paths = names.iter().map(|n| Path::new("/song").join(n)).collect();
     shell.update(cx, |shell, cx| {
         shell.song_page.update(cx, |page, cx| {
-            page.import_files(paths, DropTarget::new_track(tick), cx);
+            let target = DropTarget::new_track(tick).with_keep_track(tick > Tick::ZERO);
+            page.import_files(paths, target, cx);
         });
     });
     cx.run_until_parked();
@@ -190,7 +193,8 @@ fn stems_in_an_empty_project_move_together(cx: &mut TestAppContext) {
     // Der sicherste Taktanfang (0,3 s) liegt auf Takt 1, davor ist überall Stille.
     let (start, offset) = shared_place(&shell, &SONG, cx);
     assert_eq!(start, Tick::ZERO);
-    assert_eq!(offset, Tick((0.3 * 2.0 * PPQ as f64) as u64));
+    // 0,3 s sind bei 100 BPM ein halber Schlag.
+    assert_eq!(offset, Tick(PPQ / 2));
     assert_eq!(bpm(&link), Some(100.0));
     let text = status(&shell, cx);
     assert!(
@@ -222,9 +226,11 @@ fn nothing_audible_is_cut_when_the_beat_starts_late(cx: &mut TestAppContext) {
     ];
     let (shell, _, cx) = open(song.to_vec(), cx);
     drop_files(&shell, &names(&song), Tick::ZERO, cx);
-    // 0,1 s nach links geht nicht ohne Verlust, also einen Takt weniger 0,1 s nach rechts.
+    // 0,1 s nach links geht nicht ohne Verlust, und der Anfang bleibt bei 0.
     let place = shared_place(&shell, &song, cx);
-    assert_eq!(place, (Tick((1.9 * 2.0 * PPQ as f64) as u64), Tick::ZERO));
+    assert_eq!(place, (Tick::ZERO, Tick::ZERO));
+    let text = status(&shell, cx);
+    assert!(text.contains("schon etwas zu hören"), "{text}");
 }
 
 #[gpui::test]

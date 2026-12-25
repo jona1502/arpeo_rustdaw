@@ -212,8 +212,8 @@ mod tests {
         for (a, b) in input.iter().zip(&out[fx.latency_samples()..]) {
             assert!((a - b).abs() < 1e-6);
         }
-        assert_eq!(measured_latency(&mut PassiveEq::new(SR)), 31);
-        assert_eq!(fx.latency_samples(), 31);
+        assert_eq!(measured_latency(&mut PassiveEq::new(SR)), 8);
+        assert_eq!(fx.latency_samples(), 8);
     }
 
     #[test]

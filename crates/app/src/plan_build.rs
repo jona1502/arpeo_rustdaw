@@ -34,9 +34,13 @@
 //!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
+use std::time::Instant;
+
 use crate::clip_loader::Source;
+use crate::play_heads::{HeadPlan, PlayHeads};
 use rustdaw_engine::{
-    AudioRegion, FadeShape, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade, TempoTable,
+    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade,
+    TempoTable,
 };
 use rustdaw_model::{AssetId, Clip, ClipContent, Note, PPQ, Project, Tick, Track, TrackKind};
 
@@ -81,7 +85,22 @@ pub fn build_plan(
     sample_rate: u32,
     project: &Project,
     assets: &[AssetTiming],
+    audio: impl FnMut(AssetId) -> Option<Source>,
+) -> Plan {
+    let mut heads = PlayHeads::default();
+    let heads = heads.begin(None, Instant::now());
+    build_live_plan(id, sample_rate, project, assets, audio, heads)
+}
+
+/// Wie [`build_plan`] für eine Engine, die gerade spielt: verschobene Ströme bekommen mit `heads`
+/// ein Stück ihrer Datei ab der Spielposition mit (siehe [`crate::play_heads`]).
+pub fn build_live_plan(
+    id: u32,
+    sample_rate: u32,
+    project: &Project,
+    assets: &[AssetTiming],
     mut audio: impl FnMut(AssetId) -> Option<Source>,
+    mut heads: HeadPlan<'_>,
 ) -> Plan {
     // Ein gewähltes Scratch Pad spielt seine Abschnitte statt der Zeitleiste (ADR 0039).
     let played = crate::pad_plan::played(project);
@@ -128,7 +147,9 @@ pub fn build_plan(
                     ..
                 } => (*asset, *gain_db, *fades),
                 ClipContent::Midi { notes } => {
-                    push_notes(&mut plan, index, clip, notes);
+                    if !is_frozen_midi(track) {
+                        push_notes(&mut plan, index, clip, notes);
+                    }
                     continue;
                 }
             };
@@ -151,12 +172,24 @@ pub fn build_plan(
                 .loop_range
                 .and_then(|lp| head_span(sample_rate, (start, len, offset), lp))
                 .and_then(|(from, n)| source.read_head(from, n).map(|(l, r)| (from, l, r)));
+            let now = match &source {
+                Source::Memory(_) => None,
+                Source::Stream(_) => {
+                    heads.span(&plan.tempo, sample_rate, asset, (start, len, offset))
+                }
+            };
+            let now = now.and_then(|(from, n)| {
+                let (l, r) = heads.read(|| source.read_head(from, n))?;
+                Some((from, l, r))
+            });
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
             let Some((source, mut cell)) = source.open(offset) else {
                 continue;
             };
-            if let (Some(cell), Some((from, l, r))) = (cell.as_mut(), head) {
-                cell.set_head(from, l, r);
+            if let Some(cell) = cell.as_mut() {
+                for (from, l, r) in head.into_iter().chain(now) {
+                    cell.set_head(from, l, r);
+                }
             }
             plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
@@ -171,6 +204,7 @@ pub fn build_plan(
             });
         }
     }
+    plan.guides = guides(project, sample_rate, &plan.tempo);
     plan.song_end = project
         .tracks
         .iter()
@@ -276,20 +310,46 @@ pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SE
     out
 }
 
+/// Ob die MIDI Spur eingefroren ist: dann klingt ihre Datei, und die Noten geben nur noch die
+/// Melodie für andere vor (`rustdaw_ui::song::freeze::apply`).
+fn is_frozen_midi(track: &Track) -> bool {
+    let audio = |c: &Clip| matches!(c.content, ClipContent::Audio { .. });
+    track.kind == TrackKind::Midi && track.clips.iter().any(audio)
+}
+
+/// Die Noten jeder MIDI Spur als Leitmelodie (ADR 0075), auch wenn die Spur stumm ist.
+pub fn guides(project: &Project, sample_rate: u32, tempo: &TempoTable) -> Vec<Guide> {
+    let midi = |t: &&Track| t.kind == TrackKind::Midi;
+    (project.tracks.iter().filter(midi))
+        .map(|t| {
+            let mut notes = Vec::new();
+            for clip in &t.clips {
+                if let ClipContent::Midi { notes: list } = &clip.content {
+                    let spans = list.iter().filter_map(|n| note_span(tempo, clip, n));
+                    notes.extend(spans);
+                }
+            }
+            Guide::new(t.id.0, sample_rate, notes)
+        })
+        .collect()
+}
+
+/// Beginn und Ende einer Note in Samples samt Tonhöhe, am Clip Ende abgeschnitten.
+fn note_span(tempo: &TempoTable, clip: &Clip, n: &Note) -> Option<(u64, u64, u8)> {
+    if n.start >= clip.length {
+        return None;
+    }
+    let end = n.start.saturating_add(n.length).min(clip.length);
+    let at = |t: Tick| tempo.tick_to_sample(clip.start.saturating_add(t).0);
+    (end > n.start).then(|| (at(n.start), at(end), n.pitch))
+}
+
 /// Hängt Ein und Aus jeder Note von `clip` an, am Clip Ende abgeschnitten.
 fn push_notes(plan: &mut Plan, track: usize, clip: &Clip, notes: &[Note]) {
     for n in notes {
-        if n.start >= clip.length {
+        let Some((on, off, _)) = note_span(&plan.tempo, clip, n) else {
             continue;
-        }
-        let end = n.start.saturating_add(n.length).min(clip.length);
-        if end <= n.start {
-            continue;
-        }
-        let on = plan
-            .tempo
-            .tick_to_sample(clip.start.saturating_add(n.start).0);
-        let off = plan.tempo.tick_to_sample(clip.start.saturating_add(end).0);
+        };
         let velocity = (f32::from(n.velocity) / 127.0).min(1.0);
         plan.notes.push(NoteEvent {
             sample: on,

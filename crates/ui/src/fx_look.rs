@@ -223,7 +223,7 @@ const LOOKS: &[(&str, Look)] = &[
                 ),
                 (
                     "Stimme",
-                    &["Formant", "Transponieren", "Stimmung", "Stimmlage"],
+                    &["Formant", "Transponieren", "Feinstimmung", "Stimmlage"],
                 ),
                 (OUTPUT, &["Mix"]),
             ],
@@ -234,7 +234,13 @@ const LOOKS: &[(&str, Look)] = &[
                     ("Natürlich", "Humanize"),
                     ("Vibrato", "Vibrato"),
                 ],
-                noted: &["Transponieren", "Formant", "Vib. Tiefe", "Stimmung", "Mix"],
+                noted: &[
+                    "Transponieren",
+                    "Formant",
+                    "Vib. Tiefe",
+                    "Feinstimmung",
+                    "Mix",
+                ],
             }),
             narrow: false,
         },
@@ -547,6 +553,15 @@ const LOOKS: &[(&str, Look)] = &[
 const CENT_NAMES: [&str; 4] = ["Toleranz", "Vib. Tiefe", "Feinstimmung", "Cent"];
 const SEMITONE_NAMES: [&str; 3] = ["Formant", "Transponieren", "Halbtöne"];
 
+/// In welcher Reihenfolge eine Liste die `count` Einträge der Wahl `name` zeigt. Projekte speichern
+/// ihre Nummern, deshalb stehen sie bei der Stimmlage von Tune nicht nach der Höhe.
+pub fn shown_order(name: &str, count: usize) -> Vec<usize> {
+    match (name, count) {
+        ("Stimmlage", 5) => vec![1, 0, 3, 4, 2],
+        _ => (0..count).collect(),
+    }
+}
+
 /// Bereich und Darstellung des Reglers `name`, mit Einheit, wenn nur die Tabelle keine nennt.
 pub fn shown_spec(name: &str, spec: KnobSpec) -> KnobSpec {
     let unit = match spec.unit {
@@ -685,6 +700,8 @@ pub struct SimplePlan {
     noted: Vec<(usize, &'static str, f32)>,
     /// Ob über den Reglern eine flache Zeile steht.
     pub head: bool,
+    /// Ob darunter eine zweite für das Ziel von Tune steht.
+    pub goal: bool,
     /// Ob dazwischen der Balken der Absenkung steht.
     pub reduction: bool,
 }
@@ -709,7 +726,8 @@ impl SimplePlan {
         (!knobs.is_empty()).then_some(Self {
             knobs,
             noted,
-            head: head.is_some() || look.display == Display::Tune,
+            head: head.is_some(),
+            goal: look.display == Display::Tune,
             reduction,
         })
     }
@@ -727,7 +745,8 @@ impl SimplePlan {
     pub fn size(&self) -> (f32, f32) {
         let width = STARS * STAR_W + 2.0 * PAD + 2.0;
         let part = |on: bool, height: f32| if on { height + GAP } else { 0.0 };
-        let top = part(self.head, SIMPLE_ROW_H) + part(self.reduction, REDUCTION_H);
+        let head = part(self.head, SIMPLE_ROW_H) + part(self.goal, SIMPLE_ROW_H);
+        let top = head + part(self.reduction, REDUCTION_H);
         let content = top + KNOB_STAR_H + 2.0 * STAR_PAD + GAP;
         let height = EFFECT_TITLE_H + 2.0 * PAD + content + FOOTER_H + 2.0;
         (width, height)
@@ -1132,8 +1151,8 @@ mod tests {
     #[test]
     fn descriptions_name_only_knobs_that_exist() {
         for (name, look) in LOOKS {
-            // Tune wartet noch auf seine neue Tabelle, andere kommen erst.
-            let Some(kind) = FxKind::from_name(name).filter(|_| *name != "Tune") else {
+            // Manche kommen erst.
+            let Some(kind) = FxKind::from_name(name) else {
                 continue;
             };
             let known = |n: &str| {
@@ -1306,9 +1325,21 @@ mod tests {
             assert!(hart.1.contains(name), "{name} wirkt in Hart nicht");
         }
         let (small, full) = (simple.size(), plan.size());
-        assert!(small.0 < full.0 && small.1 < 300.0 && small.1 < full.1);
+        assert!(small.0 < full.0 && small.1 < 350.0 && small.1 < full.1);
         assert!(Plan::new(look, &[], false).simple.is_none());
         assert!(Plan::of(FxKind::Limiter).simple.is_none());
+    }
+
+    #[test]
+    fn the_voices_are_listed_from_low_to_high() {
+        let kind = FxKind::from_name("Tune").unwrap();
+        let param = (0..kind.param_count()).filter_map(|i| kind.param(i));
+        let param = param.into_iter().find(|p| p.name == "Stimmlage").unwrap();
+        let labels = labels(&param);
+        let shown = shown_order(param.name, labels.len());
+        let shown: Vec<_> = shown.into_iter().map(|i| labels[i]).collect();
+        assert_eq!(shown, ["Auto", "Bass", "Tenor", "Alt", "Sopran"]);
+        assert_eq!(shown_order("Detektor", 3), [0, 1, 2]);
     }
 
     #[test]
@@ -1358,8 +1389,8 @@ mod tests {
     fn choices_that_do_not_fit_become_a_list_that_shows_its_labels() {
         assert_eq!(Field::of(&["An", "Aus"]), Field::Segments(70.0));
         assert_eq!(
-            Field::of(&["Chromatisch", "Dur", "Moll"]),
-            Field::List(121.0)
+            Field::of(&["Chromatic", "Major", "Minor"]),
+            Field::List(107.0)
         );
         for (name, kind, _) in plans() {
             for param in (0..kind.param_count()).filter_map(|i| kind.param(i)) {

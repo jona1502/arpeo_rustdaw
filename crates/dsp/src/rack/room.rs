@@ -67,8 +67,9 @@ const HOP: usize = 4;
 /// Spruenge, die die ersten beiden Stufen fuellen, und Spruenge je Partition der dritten.
 const SHORT_HOPS: usize = 32;
 const LONG_HOPS: usize = 16;
-/// Spruenge je Rechenschritt. Ein Viertel davon hielte schon mit dem Signal Schritt.
-const HOPS_PER_STEP: usize = 4;
+/// Stuecke Arbeit an der Raumantwort je kleinster Partition. Ein Viertel davon hielte schon mit dem
+/// Signal Schritt.
+const ADVANCES: usize = 16;
 /// Schall in Metern je Sekunde.
 const SOUND: f32 = 343.0;
 /// Zahl der Reflexionen, nach denen nur noch Rauschen klingt.
@@ -97,13 +98,163 @@ pub(super) mod conv {
 
     /// Schritte am Rand eines Stuecks: zwei FFT hin, vier zurueck. Dazwischen liegen die Produkte.
     const EDGE_STEPS: usize = 6;
-    /// Rechenschritte, ueber die ein Filterwechsel mindestens blendet.
+    /// Rechenschritte, ueber die ein Filterwechsel mindestens blendet, wenn nichts anderes gilt.
     const FADE_STEPS: usize = 8;
 
     /// Groesste Zweierpotenz an Samples, die in `secs` passt, mindestens 16.
     pub fn block_len(sr: f32, secs: f32) -> usize {
         let len = (sr * secs) as usize;
         (len / 2 + 1).next_power_of_two().max(16)
+    }
+
+    /// So viele kurze FFT ersetzen eine lange.
+    const WAYS: usize = 8;
+    /// Stuecke, in denen die kurzen Spektren zum langen werden oder umgekehrt.
+    const MIXES: usize = 4;
+    /// Rechenstuecke je langer FFT.
+    const PIECES: usize = WAYS + MIXES;
+    /// So viele Bins nehmen die Drehfaktoren aus einer Zeile der Tafel.
+    const ROW: usize = 32;
+    /// Ab dieser Laenge rechnet eine Stufe ihre FFT in Stuecken, wenn sie genug Schritte hat.
+    const LONG: usize = 32_768;
+
+    /// Lange reelle FFT, zerlegt in kurze ueber jedes achte Sample. Jedes Stueck ist schnell fertig,
+    /// so verteilt sich die Rechnung auf viele Bloecke. Rechnet nur die tiefen Bins, die gebraucht
+    /// werden.
+    struct Split {
+        len: usize,
+        forward: Arc<dyn RealToComplex<f32>>,
+        inverse: Arc<dyn ComplexToReal<f32>>,
+        /// Je kurzer FFT die Drehfaktoren jedes [`ROW`]ten Bins und die der Bins dazwischen, ihr
+        /// Produkt ergibt jeden.
+        coarse: Vec<[Complex32; WAYS]>,
+        fine: [[Complex32; ROW]; WAYS],
+        /// Spektren der kurzen FFT nacheinander.
+        subs: Vec<Complex32>,
+        time: Vec<f32>,
+        scratch: Vec<Complex32>,
+    }
+
+    impl Split {
+        fn new(planner: &mut RealFftPlanner<f32>, len: usize) -> Self {
+            let short = len / WAYS;
+            let forward = planner.plan_fft_forward(short);
+            let inverse = planner.plan_fft_inverse(short);
+            let scratch = forward.get_scratch_len().max(inverse.get_scratch_len());
+            let turn = |i: usize| {
+                let (sin, cos) = (-std::f64::consts::TAU * i as f64 / len as f64).sin_cos();
+                Complex32::new(cos as f32, sin as f32)
+            };
+            Self {
+                len,
+                forward,
+                inverse,
+                coarse: (0..=len / 2 / ROW)
+                    .map(|i| std::array::from_fn(|way| turn(way * i * ROW % len)))
+                    .collect(),
+                fine: std::array::from_fn(|way| std::array::from_fn(|i| turn(way * i))),
+                subs: prefaulted_line(WAYS * (short / 2 + 1)),
+                time: prefaulted_line(short),
+                scratch: prefaulted_line(scratch),
+            }
+        }
+
+        /// Stueck `piece` von [`PIECES`] des Spektrums `out` von `x`, dahinter gilt 0.
+        fn analyse(&mut self, piece: usize, x: &[f32], gain: f32, out: &mut [Complex32]) {
+            if piece < WAYS {
+                self.time.fill(0.0);
+                for (t, x) in self.time.iter_mut().zip(x.iter().skip(piece).step_by(WAYS)) {
+                    *t = x * gain;
+                }
+                let bins = self.len / WAYS / 2 + 1;
+                let sub = &mut self.subs[piece * bins..(piece + 1) * bins];
+                let done =
+                    self.forward
+                        .process_with_scratch(&mut self.time, sub, &mut self.scratch);
+                if done.is_err() {
+                    sub.fill(Complex32::default());
+                }
+                return;
+            }
+            let (short, bins) = (self.len / WAYS, self.len / WAYS / 2 + 1);
+            for row in share(out.len(), piece - WAYS) {
+                let first = row * ROW;
+                let end = (first + ROW).min(out.len());
+                let mut sum = [Complex32::default(); ROW];
+                for way in 0..WAYS {
+                    let sub = &self.subs[way * bins..(way + 1) * bins];
+                    let x: [Complex32; ROW] = std::array::from_fn(|i| {
+                        let q = (first + i) % short;
+                        if q < bins {
+                            sub[q]
+                        } else {
+                            sub[short - q].conj()
+                        }
+                    });
+                    let base = self.coarse[row][way];
+                    for ((sum, x), turn) in sum.iter_mut().zip(x).zip(&self.fine[way]) {
+                        *sum += x * (base * turn);
+                    }
+                }
+                out[first..end].copy_from_slice(&sum[..end - first]);
+            }
+        }
+
+        /// Stueck `piece` von [`PIECES`] des Wegs zurueck. `out` ist die zweite Haelfte der Zeit.
+        fn synthesise(&mut self, piece: usize, spec: &[Complex32], out: &mut [f32]) {
+            let (short, bins) = (self.len / WAYS, self.len / WAYS / 2 + 1);
+            if piece < MIXES {
+                if piece == 0 {
+                    self.subs.fill(Complex32::default());
+                }
+                for row in share(spec.len(), piece) {
+                    let first = row * ROW;
+                    let end = (first + ROW).min(spec.len());
+                    for way in 0..WAYS {
+                        let base = self.coarse[row][way];
+                        let mut y = [Complex32::default(); ROW];
+                        let turns = spec[first..end].iter().zip(&self.fine[way]);
+                        for (y, (x, turn)) in y.iter_mut().zip(turns) {
+                            *y = x * (base * turn).conj();
+                        }
+                        let sub = &mut self.subs[way * bins..(way + 1) * bins];
+                        for (k, y) in (first..end).zip(y) {
+                            // Diese beiden Bins haben kein Spiegelbild.
+                            let single = k == 0 || 2 * k == self.len;
+                            let q = k % short;
+                            if q < bins {
+                                sub[q] += y;
+                            }
+                            let mirrored = (short - q) % short;
+                            if mirrored < bins && !single {
+                                sub[mirrored] += y.conj();
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            let way = piece - MIXES;
+            let sub = &mut self.subs[way * bins..(way + 1) * bins];
+            sub[0].im = 0.0;
+            sub[bins - 1].im = 0.0;
+            let done = self
+                .inverse
+                .process_with_scratch(sub, &mut self.time, &mut self.scratch);
+            if done.is_err() {
+                self.time.fill(0.0);
+            }
+            let late = &self.time[short / 2..];
+            for (o, t) in out.iter_mut().skip(way).step_by(WAYS).zip(late) {
+                *o = *t;
+            }
+        }
+    }
+
+    /// Zeilen zu [`ROW`] Bins des Stuecks `piece` von [`MIXES`].
+    fn share(bins: usize, piece: usize) -> std::ops::Range<usize> {
+        let rows = bins.div_ceil(ROW);
+        rows * piece / MIXES..rows * (piece + 1) / MIXES
     }
 
     /// Ein Teil der Antwort in gleich grossen Partitionen.
@@ -133,6 +284,8 @@ pub(super) mod conv {
         /// Anteil des neuen Satzes am Anfang und Ende des Stuecks.
         work_mix: [f32; 2],
         play_mix: [f32; 2],
+        /// Nur in grossen Stufen: die FFT in Stuecken.
+        split: Option<Split>,
     }
 
     /// Gemeinsamer Arbeitsspeicher der FFT.
@@ -157,6 +310,9 @@ pub(super) mod conv {
         count: usize,
         front: usize,
         next: Option<usize>,
+        fade_steps: usize,
+        /// Fuer neue Partitionen grosser Stufen.
+        loader: Option<Split>,
     }
 
     impl Level {
@@ -166,6 +322,7 @@ pub(super) mod conv {
             scale: usize,
             parts: usize,
             top: f32,
+            long: usize,
         ) -> Self {
             let parts = parts.max(1);
             let bins = ((top * 2.0 * size as f32).ceil() as usize + 1).min(size + 1);
@@ -190,6 +347,8 @@ pub(super) mod conv {
                 play: blocks(),
                 work_mix: [0.0; 2],
                 play_mix: [0.0; 2],
+                split: (2 * size >= long && 2 * scale > EDGE_STEPS * PIECES)
+                    .then(|| Split::new(planner, 2 * size)),
             }
         }
 
@@ -207,9 +366,9 @@ pub(super) mod conv {
         }
 
         /// Beginnt ein neues Stueck.
-        fn start(&mut self, piece: usize, next: Option<usize>) {
+        fn start(&mut self, piece: usize, next: Option<usize>, fade_steps: usize) {
             self.piece = piece;
-            let len = (FADE_STEPS / self.scale).max(1);
+            let len = (fade_steps / self.scale).max(1);
             if self.fade == Some(len) {
                 self.slot = 1 - self.slot;
                 self.fade = None;
@@ -293,6 +452,35 @@ pub(super) mod conv {
             }
         }
 
+        /// Schritt `step` von `2 * scale` einer Stufe mit FFT in Stuecken: Analyse beider Seiten,
+        /// Produkte, dann beide Seiten beider Saetze zurueck.
+        fn run_split(&mut self, step: usize, input: &[Line; 2]) {
+            let products = 2 * self.scale - EDGE_STEPS * PIECES;
+            let Some(split) = &mut self.split else {
+                return;
+            };
+            if let Some(step) = step.checked_sub(2 * PIECES + products) {
+                let (part, piece) = (step / PIECES, step % PIECES);
+                let (side, layer) = (part % 2, part / 2);
+                if layer == 0 || self.work_mix[1] > 0.0 {
+                    split.synthesise(piece, &self.sums[layer][side], &mut self.work[layer][side]);
+                }
+            } else if let Some(step) = step.checked_sub(2 * PIECES) {
+                self.multiply(step, products);
+            } else {
+                let (side, piece) = (step / PIECES, step % PIECES);
+                let end = ((self.piece + 1) * self.size) as u64;
+                let len = 2 * self.size;
+                let at = self.piece % self.parts * self.bins;
+                split.analyse(
+                    piece,
+                    input[side].window(end.wrapping_sub(len as u64), len),
+                    1.0,
+                    &mut self.history[side][at..at + self.bins],
+                );
+            }
+        }
+
         /// Schritt `step` von `scale` des laufenden Stuecks.
         fn run(&mut self, step: usize, input: &[Line; 2], bench: &mut Bench) {
             if self.scale <= EDGE_STEPS {
@@ -318,18 +506,27 @@ pub(super) mod conv {
         /// zwei ihrer Partitionen nach dem Block. Oberhalb von `top` (Anteil der Abtastrate) wird
         /// nicht gerechnet.
         pub fn new(block: usize, levels: &[(usize, usize)], top: f32) -> Self {
+            Self::with_long(block, levels, top, LONG)
+        }
+
+        /// Wie [`Self::new`], ab `long` Punkten rechnet eine FFT in Stuecken.
+        pub fn with_long(block: usize, levels: &[(usize, usize)], top: f32, long: usize) -> Self {
             let mut planner = RealFftPlanner::new();
             let levels: Vec<Level> = levels
                 .iter()
-                .map(|&(scale, parts)| Level::new(&mut planner, block * scale, scale, parts, top))
+                .map(|&(scale, parts)| {
+                    Level::new(&mut planner, block * scale, scale, parts, top, long)
+                })
                 .collect();
             let largest = levels.iter().map(|l| l.size).max().unwrap_or(block);
             let scratch = levels.iter().map(|l| {
                 let forward = l.forward.get_scratch_len();
                 forward.max(l.inverse.get_scratch_len())
             });
+            let split = levels.iter().find(|l| l.split.is_some());
             Self {
                 block,
+                loader: split.map(|l| Split::new(&mut planner, 2 * l.size)),
                 input: [0, 1].map(|_| Line::new(4 * largest)),
                 out: [0, 1].map(|_| prefaulted_line(block)),
                 bench: Bench {
@@ -342,6 +539,27 @@ pub(super) mod conv {
                 count: 0,
                 front: 0,
                 next: None,
+                fade_steps: FADE_STEPS,
+            }
+        }
+
+        /// Laesst einen Filterwechsel ueber `steps` Rechenschritte blenden.
+        pub fn with_fade(mut self, steps: usize) -> Self {
+            self.fade_steps = steps;
+            self
+        }
+
+        /// Loescht den Klang, der klingende Satz bleibt geladen. Nur, wenn
+        /// [`Convolver::is_idle`] gilt.
+        pub fn silence(&mut self) {
+            let (front, loaded) = (self.front, self.levels.iter().map(|l| l.loaded[self.front]));
+            let mut kept = [0; 4];
+            kept.iter_mut().zip(loaded).for_each(|(k, n)| *k = n);
+            self.reset();
+            self.front = front;
+            for (level, n) in self.levels.iter_mut().zip(kept) {
+                level.slot = front;
+                level.loaded[front] = n;
             }
         }
 
@@ -367,6 +585,7 @@ pub(super) mod conv {
                 line.put(at, x);
                 *y = out[self.pos];
             }
+            self.run_later();
             self.pos += 1;
             let full = self.pos == self.block;
             if full {
@@ -376,9 +595,38 @@ pub(super) mod conv {
             (y, full)
         }
 
+        /// Rechnet die Stufen, die erst mit dem naechsten Block fertig sein muessen. Jede kommt an
+        /// einer anderen Stelle des Blocks dran, damit sich die Arbeit verteilt.
+        fn run_later(&mut self) {
+            let quarter = [1, 2, 3].map(|q| q * self.block / 4);
+            let Some(at) = quarter.iter().position(|q| *q == self.pos) else {
+                return;
+            };
+            for level in self.levels.iter_mut().filter(|l| l.scale > 1) {
+                if self.count < level.scale {
+                    continue;
+                }
+                let step = self.count % level.scale;
+                if level.split.is_none() {
+                    if at == 0 {
+                        level.run(step, &self.input, &mut self.bench);
+                    }
+                } else if at > 0 {
+                    level.run_split(2 * step + at - 1, &self.input);
+                }
+            }
+        }
+
         /// Kein Wechsel im Gang, der zweite Satz ist frei.
         pub fn is_idle(&self) -> bool {
             self.next.is_none()
+        }
+
+        /// Laenge der groessten FFT, die auf einmal gerechnet wird.
+        #[cfg(test)]
+        pub fn longest_fft(&self) -> usize {
+            let longest = |l: &Level| l.split.as_ref().map_or(2 * l.size, |s| s.time.len());
+            self.levels.iter().map(longest).max().unwrap_or(0)
         }
 
         /// Der klingende Satz.
@@ -398,17 +646,34 @@ pub(super) mod conv {
         }
 
         /// Laedt eine Partition der Antwort, zuerst links, dann rechts, in der Reihenfolge der
-        /// Zeit.
-        pub fn load(&mut self, slot: usize, level: usize, part: usize, side: usize, x: &[f32]) {
+        /// Zeit. Grosse brauchen mehrere Aufrufe mit `piece` ab 0. Wahr, wenn sie fertig ist.
+        pub fn load(
+            &mut self,
+            (slot, level, part): (usize, usize, usize),
+            side: usize,
+            x: &[f32],
+            piece: usize,
+        ) -> bool {
             let Some(level) = self.levels.get_mut(level) else {
-                return;
+                return true;
             };
             if part >= level.parts || x.len() != level.size {
-                return;
+                return true;
+            }
+            let scale = 0.5 / level.size as f32;
+            if let (Some(split), Some(_)) = (&mut self.loader, &level.split) {
+                let at = part * level.bins..(part + 1) * level.bins;
+                split.analyse(piece, x, scale, &mut level.filters[slot][side][at]);
+                if piece + 1 < PIECES {
+                    return false;
+                }
+                if side == 1 {
+                    level.loaded[slot] = part + 1;
+                }
+                return true;
             }
             let bench = &mut self.bench;
             let time = &mut bench.time[..2 * level.size];
-            let scale = 0.5 / level.size as f32;
             for (t, x) in time.iter_mut().zip(x) {
                 *t = x * scale;
             }
@@ -426,6 +691,7 @@ pub(super) mod conv {
             if side == 1 {
                 level.loaded[slot] = part + 1;
             }
+            true
         }
 
         /// Der neue Satz ist in dieser Stufe fertig, sie darf ueberblenden.
@@ -444,12 +710,12 @@ pub(super) mod conv {
                     level.publish();
                 }
                 if step == 0 && piece > 0 {
-                    level.start(piece - 1, self.next);
-                }
-                if piece > 0 {
-                    level.run(step, &self.input, &mut self.bench);
+                    level.start(piece - 1, self.next, self.fade_steps);
                 }
                 if level.scale == 1 {
+                    if piece > 0 {
+                        level.run(step, &self.input, &mut self.bench);
+                    }
                     level.publish();
                 }
             }
@@ -631,10 +897,20 @@ struct Writer {
     /// Naechster Auftrag, zwei je Sprung, und das Ende.
     job: usize,
     jobs: usize,
+    /// Fertige Partition, die noch in die Faltung muss.
+    load: Option<Load>,
     max_hops: usize,
     /// Verstaerkung der Reflexionen und Zeit, ab der nur noch Rauschen klingt.
     gain: f32,
     mixed: f32,
+}
+
+/// Stufe, Partition und wie viele Stuecke davon schon geladen sind.
+#[derive(Clone, Copy)]
+struct Load {
+    level: usize,
+    part: usize,
+    piece: usize,
 }
 
 fn long_parts(sr: f32, block: usize) -> usize {
@@ -670,6 +946,7 @@ impl Writer {
             settings: None,
             job: 0,
             jobs: 0,
+            load: None,
             max_hops: SHORT_HOPS + LONG_HOPS * long_parts(sr, block),
             gain: 0.0,
             mixed: 1.0,
@@ -677,7 +954,7 @@ impl Writer {
     }
 
     fn is_busy(&self) -> bool {
-        self.job < self.jobs
+        self.job < self.jobs || self.load.is_some()
     }
 
     fn start(&mut self, slot: usize, settings: Spec, model: &Model) {
@@ -794,11 +1071,26 @@ impl Writer {
         }
     }
 
-    /// Der naechste Sprung eines Kanals samt den Partitionen, die er vollendet.
+    /// Ein kleines Stueck Arbeit: der naechste Sprung eines Kanals oder ein Teil der Partition, die
+    /// er vollendet hat.
     fn advance(&mut self, models: &[Model; 4], conv: &mut Convolver) {
         let (Some(settings), true) = (self.settings, self.is_busy()) else {
             return;
         };
+        if let Some(load) = &mut self.load {
+            // Die Partition gehoert zum vorigen Sprung.
+            let (hop, side) = ((self.job - 1) / 2, (self.job - 1) % 2);
+            let len = SCALES[load.level] * self.block;
+            let to = (self.slot, load.level, load.part);
+            let x = &self.parts[side][..len];
+            let done = conv.load(to, side, x, load.piece);
+            load.piece += 1;
+            if done {
+                self.load = None;
+                self.finish_levels(hop, side, conv);
+            }
+            return;
+        }
         let (hop, side) = (self.job / 2, self.job % 2);
         let model = models.get(settings.room).unwrap_or(&models[0]);
         self.write_hop(hop, side, model, settings);
@@ -808,7 +1100,7 @@ impl Writer {
             for (i, x) in self.hop.chunks_exact(self.block).enumerate() {
                 // Der allererste Block ist leer, dort steht noch keine Reflexion.
                 if let Some(part) = (hop * HOP + i).checked_sub(1) {
-                    conv.load(self.slot, 0, part, side, x);
+                    conv.load((self.slot, 0, part), side, x, 0);
                 }
             }
         } else {
@@ -818,22 +1110,32 @@ impl Writer {
                 (2, SHORT_HOPS, LONG_HOPS)
             };
             let (part, at) = ((hop - first) / count, (hop - first) % count);
-            let parts = &mut self.parts[side];
-            parts[at * len..(at + 1) * len].copy_from_slice(&self.hop);
+            self.parts[side][at * len..(at + 1) * len].copy_from_slice(&self.hop);
             if at + 1 == count {
-                conv.load(self.slot, level, part, side, &parts[..count * len]);
+                self.load = Some(Load {
+                    level,
+                    part,
+                    piece: 0,
+                });
+                return;
             }
         }
-        if side == 1 {
-            if hop + 1 == HOP {
-                conv.finish(0);
-            }
-            if hop + 1 == SHORT_HOPS {
-                conv.finish(1);
-            }
-            if !self.is_busy() {
-                conv.finish(2);
-            }
+        self.finish_levels(hop, side, conv);
+    }
+
+    /// Meldet die Stufen, die mit dem Sprung `hop` vollstaendig sind.
+    fn finish_levels(&self, hop: usize, side: usize, conv: &mut Convolver) {
+        if side == 0 {
+            return;
+        }
+        if hop + 1 == HOP {
+            conv.finish(0);
+        }
+        if hop + 1 == SHORT_HOPS {
+            conv.finish(1);
+        }
+        if !self.is_busy() {
+            conv.finish(2);
         }
     }
 }
@@ -847,6 +1149,9 @@ pub struct Room {
     models: [Model; 4],
     conv: Convolver,
     writer: Writer,
+    /// Stelle im Block und Samples je Stueck Arbeit an der Raumantwort.
+    pos: usize,
+    pace: usize,
     cut: [Biquad; 2],
     predelay: [Line; 2],
     now: u64,
@@ -882,6 +1187,8 @@ impl Room {
             models: SHAPES.each_ref().map(Model::new),
             conv: Convolver::new(block, &levels, TOP_HZ / sr),
             writer: Writer::new(sr, block),
+            pos: 0,
+            pace: (block / ADVANCES).max(1),
             cut: [0, 1].map(|_| Biquad::new(sr, FilterKind::HighPass, values[5], BUTTER2_Q, 0.0)),
             predelay: [0, 1].map(|_| Line::new((MAX_PREDELAY_MS * 0.001 * sr) as usize + 2)),
             now: 0,
@@ -961,8 +1268,8 @@ impl Room {
         out
     }
 
-    /// Nach jedem Block: ein Stueck der Raumantwort und ein Schritt der Faltung.
-    fn step(&mut self) {
+    /// Beginnt eine neue Raumantwort, wenn sich Werte geaendert haben und die vorige klingt.
+    fn begin(&mut self) {
         let wanted = self.wanted();
         if !self.writer.is_busy() && self.conv.is_idle() && self.writer.settings != Some(wanted) {
             // Die erste Antwort nach dem Start klingt schon, waehrend sie waechst.
@@ -973,10 +1280,6 @@ impl Room {
             let model = self.models.get(wanted.room).unwrap_or(&self.models[0]);
             self.writer.start(slot, wanted, model);
         }
-        for _ in 0..2 * HOPS_PER_STEP {
-            self.writer.advance(&self.models, &mut self.conv);
-        }
-        self.conv.step();
     }
 }
 
@@ -990,6 +1293,9 @@ impl Effect for Room {
         self.conv.reset();
         self.writer.settings = None;
         self.writer.jobs = 0;
+        self.writer.job = 0;
+        self.writer.load = None;
+        self.pos = 0;
     }
 
     /// Baut den Effekt neu und allokiert, also nicht im Audio Thread aufrufen.
@@ -1008,9 +1314,17 @@ impl Effect for Room {
             let input = [*l, *r].map(|x| sanitize(x).clamp(-INPUT_LIMIT, INPUT_LIMIT));
             let [a, b] = self.delayed(input);
             let feed = [a * FEED.0 + b * FEED.1, b * FEED.0 + a * FEED.1];
+            if self.pos == 0 {
+                self.begin();
+            }
+            if self.pos.is_multiple_of(self.pace) {
+                self.writer.advance(&self.models, &mut self.conv);
+            }
+            self.pos += 1;
             let (hall, full) = self.conv.tick(feed);
             if full {
-                self.step();
+                self.pos = 0;
+                self.conv.step();
             }
             let mid = 0.5 * (hall[0] + hall[1]);
             let side = 0.5 * (hall[0] - hall[1]) * self.width.tick();
@@ -1135,17 +1449,28 @@ mod tests {
 
     #[test]
     fn partitions_add_up_to_the_plain_convolution_and_swap_filters() {
+        // Die groesste FFT am Stueck, dann in Stuecken.
+        for long in [usize::MAX, 2_048] {
+            adds_up(long);
+        }
+    }
+
+    fn adds_up(long: usize) {
         const BLOCK: usize = 16;
         let levels = [(1, 15), (8, 14), (64, 2)];
         let answers = [noise(4_080, 1), noise(4_080, 2)];
-        let mut conv = Convolver::new(BLOCK, &levels, 0.5);
+        let mut conv = Convolver::with_long(BLOCK, &levels, 0.5, long);
         let fill = |conv: &mut Convolver, slot: usize, h: &[f32]| {
             let mut at = 0;
             for (level, (scale, parts)) in levels.into_iter().enumerate() {
                 for part in 0..parts {
                     let next = at + scale * BLOCK;
                     for side in 0..2 {
-                        conv.load(slot, level, part, side, &h[at..next]);
+                        let mut piece = 0;
+                        let to = (slot, level, part);
+                        while !conv.load(to, side, &h[at..next], piece) {
+                            piece += 1;
+                        }
                     }
                     at = next;
                 }
@@ -1179,6 +1504,15 @@ mod tests {
                     assert!((is - goal).abs() < 2e-3, "{side} {at}: {is} statt {goal}");
                 }
             }
+        }
+    }
+
+    /// Eine grosse FFT am Stueck braucht laenger, als ein Block von 64 Samples dauert.
+    #[test]
+    fn no_step_computes_a_long_fft() {
+        for sr in [44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let longest = Room::new(sr).conv.longest_fft();
+            assert!(longest <= 16_384, "{sr}: {longest}");
         }
     }
 
