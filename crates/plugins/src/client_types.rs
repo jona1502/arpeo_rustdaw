@@ -123,13 +123,13 @@ pub enum DryReason {
     Busy,
     /// Das Plugin meldete einen Fehler für diesen Block.
     PluginError,
-    /// Eine jüngere Hälfte hat übernommen, siehe [`PluginControl::audio`].
+    /// Eine jüngere Hälfte hat übernommen, siehe [`crate::client::PluginControl::audio`].
     Superseded,
     /// Puffer leer, ungleich lang oder größer als `max_frames`.
     BadBlock,
 }
 
-/// Ergebnis von [`PluginAudio::process`].
+/// Ergebnis von [`crate::client::PluginAudio::process`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Processed {
     /// Der Ausgang kommt vom Plugin.
