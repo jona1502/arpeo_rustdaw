@@ -178,8 +178,10 @@ pub fn build_live_plan(
                     heads.span(&plan.tempo, sample_rate, asset, (start, len, offset))
                 }
             };
-            let now =
-                now.and_then(|(from, n)| source.read_head(from, n).map(|(l, r)| (from, l, r)));
+            let now = now.and_then(|(from, n)| {
+                let (l, r) = heads.read(|| source.read_head(from, n))?;
+                Some((from, l, r))
+            });
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
             let Some((source, mut cell)) = source.open(offset) else {
                 continue;

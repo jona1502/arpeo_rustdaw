@@ -17,11 +17,15 @@ pub const PLAY_HEAD_MS: u64 = 500;
 const BEFORE_MS: u64 = 30;
 /// Köpfe je Plan. Bei 48 kHz sind das höchstens rund 3 MB.
 pub const MAX_PLAY_HEADS: usize = 16;
-/// Länger darf das Lesen aller Köpfe den Plan nicht aufhalten.
+/// Ist so viel Zeit mit Lesen vergangen, gibt es keine weiteren Köpfe. Keine harte Grenze: ein
+/// angefangener wird fertig gelesen.
 const BUDGET: Duration = Duration::from_millis(40);
-/// Erst nach dieser Zeit steht der Strom eines neuen Bereichs sicher. Ein Plan, der vorher kommt,
-/// bringt den Kopf noch einmal mit (schnelles Verschieben, übersprungene Pläne).
-const SETTLED: Duration = Duration::from_millis(200);
+/// So lange nach einem Kopf braucht der Bereich in jedem neuen Plan wieder einen: der Strom wartet
+/// an dessen Ende, und Köpfe wandern nicht mit. Länger als [`PLAY_HEAD_MS`].
+const SETTLED: Duration = Duration::from_millis(700);
+const _: () = assert!(SETTLED.as_millis() as u64 > PLAY_HEAD_MS + 100);
+/// Eine ältere Position taugt nicht mehr (etwa wenn der Plan erst nach dem Laden entsteht).
+const POSITION_AGE: Duration = Duration::from_millis(250);
 
 /// Ein gestreamter Bereich, wie die Engine ihn wiedererkennt: Datei, Beginn und Offset in Samples.
 type Placed = (AssetId, u64, u64);
@@ -29,7 +33,7 @@ type Placed = (AssetId, u64, u64);
 /// Merkt sich über die Pläne hinweg, welche Ströme schon an ihrer Stelle laufen.
 #[derive(Debug, Default)]
 pub struct PlayHeads {
-    /// Bereiche des letzten Plans, seit wann sie dort liegen.
+    /// Bereiche des letzten Plans und wann sie dorthin kamen oder zuletzt einen Kopf bekamen.
     placed: HashMap<Placed, Instant>,
 }
 
@@ -43,6 +47,7 @@ impl PlayHeads {
             playing,
             now,
             left: MAX_PLAY_HEADS,
+            spent: Duration::ZERO,
         }
     }
 
@@ -59,6 +64,7 @@ pub struct HeadPlan<'a> {
     playing: Option<(Tick, Instant)>,
     now: Instant,
     left: usize,
+    spent: Duration,
 }
 
 impl HeadPlan<'_> {
@@ -78,8 +84,8 @@ impl HeadPlan<'_> {
         let (tick, at) = self.playing?;
         if self.now.saturating_duration_since(since) >= SETTLED
             || self.left == 0
-            || at.elapsed() > SETTLED + BUDGET
-            || self.now.elapsed() > BUDGET
+            || at.elapsed() > POSITION_AGE
+            || self.spent >= BUDGET
         {
             return None;
         }
@@ -94,7 +100,16 @@ impl HeadPlan<'_> {
             return None;
         }
         self.left -= 1;
+        self.placed.insert(key, self.now);
         Some((offset + (from - start), (to - from) as usize))
+    }
+
+    /// Liest einen Kopf mit `read` und zählt die Zeit dafür.
+    pub fn read<T>(&mut self, read: impl FnOnce() -> T) -> T {
+        let begin = Instant::now();
+        let out = read();
+        self.spent += begin.elapsed();
+        out
     }
 }
 

@@ -49,8 +49,8 @@ pub struct StreamCell {
     heads: Vec<Head>,
     /// Was beim Plan Tausch schon aus dem Strom gelesen ist, siehe [`StreamCell::hand_over`].
     rest: Box<Rest>,
-    /// Frame der Quelle hinter dem zuletzt gelieferten.
-    next: u64,
+    /// Frame der Quelle hinter dem zuletzt gelieferten, `None` nach einem Sprung.
+    next: Option<u64>,
 }
 
 /// Frames einer Ueberblendung.
@@ -141,7 +141,7 @@ impl StreamCell {
             id: audio.stream_id()?,
             key,
             heads: Vec::new(),
-            next: 0,
+            next: None,
             rest: Box::new(Rest {
                 start: 0,
                 len: 0,
@@ -197,7 +197,11 @@ impl StreamCell {
     /// Fuellt `rest` ab dem naechsten Frame auf eine Ueberblendung auf, soweit der Strom dort
     /// steht. Nur Ring und feste Puffer.
     fn read_rest(&mut self) {
-        let (next, rest, st) = (self.next, &mut *self.rest, &mut *self.inner);
+        let (rest, st) = (&mut *self.rest, &mut *self.inner);
+        let Some(next) = self.next else {
+            rest.len = 0;
+            return;
+        };
         rest.drop_before(next);
         if !Self::in_sync(st, next + rest.len as u64) {
             return;
@@ -246,8 +250,8 @@ impl StreamCell {
     /// die Wiedergabe dort ankommt. Deckt der Kopf `src` ab, geht der Strom hinter den Kopf. Tut
     /// nichts, wenn er schon dort steht oder die Suche dorthin aussteht. Nur Atomics (Suche ohne
     /// Wecken), kein Lesen, keine Allokation.
-    /// Mit `running` laeuft der Bereich gerade durch `src`: ein Strom, der schon knapp davor
-    /// wartet (siehe [`StreamCell::fetch`]), bleibt dort, eine neue Suche dauerte nur laenger.
+    /// Mit `running` laeuft der Bereich gerade durch `src`: ein Strom, der schon dort oder knapp
+    /// davor steht (siehe [`StreamCell::fetch`]), bleibt dort, eine neue Suche dauerte nur laenger.
     pub(crate) fn preseek(&mut self, src: u64, running: bool) {
         let target = Self::head_at(&self.heads, src).map_or(src, Head::end);
         let st = &mut *self.inner;
@@ -256,11 +260,12 @@ impl StreamCell {
         } else {
             st.pending
         };
-        if at.is_some_and(|at| at == target || (running && at > src && at - src <= SEEK_MARGIN)) {
+        if at.is_some_and(|at| at == target || (running && at >= src && at - src <= SEEK_MARGIN)) {
             return;
         }
         st.source.seek(target);
         st.pending = Some(target);
+        self.next = None;
     }
 
     /// Holt hoechstens `count` Frames (`count <= NOTE_BLOCK`) ab Frame `src` der Quelle. `None`
@@ -283,7 +288,7 @@ impl StreamCell {
     /// wird nie gesucht, so verliert der auslaufende Strom seine Quelle nicht mitten im Fade.
     pub(crate) fn fetch(&mut self, src: u64, count: usize, may_seek: bool) -> Option<usize> {
         let got = self.fetch_any(src, count.min(NOTE_BLOCK), may_seek);
-        self.next = src + got.unwrap_or(0) as u64;
+        self.next = got.map(|got| src + got as u64);
         got
     }
 
