@@ -62,6 +62,8 @@ pub struct ExportDialog {
     phase: ExportPhase,
     /// Meldung eines fehlgeschlagenen Exports, bis zur nächsten Änderung.
     error: Option<String>,
+    /// Formate, die gerade nicht gehen, mit dem Grund.
+    missing: Vec<(ExportFormat, String)>,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -79,9 +81,22 @@ impl ExportDialog {
             project,
             phase: ExportPhase::Form,
             error: None,
+            missing: Vec::new(),
             theme,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Sperrt Formate mit dem Grund, das Fenster zeigt ihn darunter.
+    pub fn with_missing(mut self, missing: Vec<(ExportFormat, String)>) -> Self {
+        self.missing = missing;
+        self
+    }
+
+    /// Warum das Format gerade nicht geht.
+    pub fn missing(&self, format: ExportFormat) -> Option<&str> {
+        let entry = self.missing.iter().find(|(f, _)| *f == format);
+        entry.map(|(_, why)| why.as_str())
     }
 
     /// Die aktuellen Angaben.

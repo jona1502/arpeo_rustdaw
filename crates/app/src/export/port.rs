@@ -1,6 +1,7 @@
 //! Die Anbindung an die Oberfläche: lädt alle Dateien des Songs in den Speicher, rendert Mix und
 //! Stems in eigenen Engines und schreibt sie (ADR 0054).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,12 +45,20 @@ pub struct FileExporter {
     fallback: Option<PathBuf>,
     /// Die Plugins des Projekts.
     rack: Option<Arc<PluginRack>>,
+    /// Ordner der Programme, `None` für die des Systems (`PATH`).
+    programs: Option<OsString>,
 }
 
 impl FileExporter {
     /// Exportiert auch die Plugins in `rack`.
     pub fn with_rack(mut self, rack: Arc<PluginRack>) -> Self {
         self.rack = Some(rack);
+        self
+    }
+
+    /// Sucht das Programm für MP3 in den Ordnern `path` statt in `PATH`.
+    pub fn with_programs(mut self, path: OsString) -> Self {
+        self.programs = Some(path);
         self
     }
 
@@ -64,6 +73,7 @@ impl FileExporter {
             current,
             fallback,
             rack: None,
+            programs: None,
         }
     }
 
@@ -332,6 +342,7 @@ fn write(
         (ExportFormat::Wav, ExportDepth::Float32) => wav(WavFormat::Float32),
         (ExportFormat::Flac, ExportDepth::Pcm16) => flac(FlacDepth::Bits16),
         (ExportFormat::Flac, ExportDepth::Pcm24) => flac(FlacDepth::Bits24),
+        (ExportFormat::Mp3, _) => return Err("MP3 geht noch nicht".to_owned()),
         // Oben schon abgelehnt.
         (ExportFormat::Flac, ExportDepth::Float32) => {
             return Err("FLAC kennt kein 32 Bit Fließkomma".to_owned());

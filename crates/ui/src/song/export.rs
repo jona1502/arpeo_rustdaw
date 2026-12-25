@@ -58,17 +58,49 @@ pub enum ExportFormat {
     Wav,
     /// FLAC, verlustfrei gepackt.
     Flac,
+    /// MP3 mit fester Bitrate, über ein Programm auf dem Rechner.
+    Mp3,
+}
+
+/// Feste Bitrate eines MP3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportBitrate {
+    /// 320 kbit/s.
+    #[default]
+    K320,
+    /// 256 kbit/s.
+    K256,
+    /// 192 kbit/s.
+    K192,
+    /// 128 kbit/s.
+    K128,
+}
+
+impl ExportBitrate {
+    /// Alle Bitraten in der Reihenfolge des Fensters.
+    pub const ALL: [ExportBitrate; 4] = [Self::K320, Self::K256, Self::K192, Self::K128];
+
+    /// In kbit/s.
+    pub fn kbit(self) -> u32 {
+        match self {
+            Self::K320 => 320,
+            Self::K256 => 256,
+            Self::K192 => 192,
+            Self::K128 => 128,
+        }
+    }
 }
 
 impl ExportFormat {
     /// Alle Formate in der Reihenfolge des Fensters.
-    pub const ALL: [ExportFormat; 2] = [Self::Wav, Self::Flac];
+    pub const ALL: [ExportFormat; 3] = [Self::Wav, Self::Flac, Self::Mp3];
 
     /// Name im Fenster.
     pub fn label(self) -> &'static str {
         match self {
             Self::Wav => "WAV",
             Self::Flac => "FLAC",
+            Self::Mp3 => "MP3",
         }
     }
 
@@ -77,14 +109,25 @@ impl ExportFormat {
         match self {
             Self::Wav => "wav",
             Self::Flac => "flac",
+            Self::Mp3 => "mp3",
         }
     }
 
-    /// Die Auflösungen, die das Format kann. FLAC kennt nur Ganzzahl.
+    /// Die Auflösungen, die das Format kann. FLAC kennt nur Ganzzahl, MP3 hat stattdessen eine
+    /// Bitrate.
     pub fn depths(self) -> &'static [ExportDepth] {
         match self {
             Self::Wav => &ExportDepth::ALL,
             Self::Flac => &[ExportDepth::Pcm16, ExportDepth::Pcm24],
+            Self::Mp3 => &[],
+        }
+    }
+
+    /// Die Abtastraten, die das Format kann. MP3 endet bei 48 kHz.
+    pub fn rates(self) -> &'static [u32] {
+        match self {
+            Self::Wav | Self::Flac => &SAMPLE_RATES,
+            Self::Mp3 => &[44_100, 48_000],
         }
     }
 }
@@ -106,6 +149,8 @@ pub struct ExportSettings {
     pub format: ExportFormat,
     /// Auflösung.
     pub depth: ExportDepth,
+    /// Bitrate, wirkt nur bei MP3.
+    pub bitrate: ExportBitrate,
     /// TPDF Dither, wirkt nur bei 16 Bit.
     pub dither: bool,
     /// Ausklang der Effekte hinter dem Bereich.
@@ -126,6 +171,7 @@ impl ExportSettings {
             sample_rate,
             format: ExportFormat::default(),
             depth: ExportDepth::default(),
+            bitrate: ExportBitrate::default(),
             dither: true,
             tail: true,
             stems: false,
@@ -134,12 +180,15 @@ impl ExportSettings {
         }
     }
 
-    /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe.
+    /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe, kann es die
+    /// Abtastrate nicht, seine höchste.
     pub fn set_format(&mut self, format: ExportFormat) {
         self.format = format;
-        if !format.depths().contains(&self.depth) {
+        let depths = format.depths();
+        if !depths.is_empty() && !depths.contains(&self.depth) {
             self.depth = ExportDepth::default();
         }
+        // Noch ohne Abtastrate.
     }
 
     /// Der Dateiname mit Endung.
@@ -147,7 +196,7 @@ impl ExportSettings {
         format!("{}.{}", self.file_stem(), self.format.extension())
     }
 
-    /// Der Dateiname ohne Endung: Name, Rate und Auflösung.
+    /// Der Dateiname ohne Endung: Name, Rate und Auflösung oder Bitrate.
     pub fn file_stem(&self) -> String {
         format!(
             "{} {} {}",
@@ -263,6 +312,10 @@ pub trait Exporter: Send + Sync {
     fn default_rate(&self) -> u32;
     /// Vorgeschlagener Name aus Projektname und Datum.
     fn default_name(&self, project: &str) -> String;
+    /// Warum das Format gerade nicht geht, `None` wenn es geht. MP3 braucht ein Programm.
+    fn missing(&self, _format: ExportFormat) -> Option<String> {
+        None
+    }
     /// Exportiert und liefert die geschriebenen Dateien. Nach einem Abbruch
     /// ([`ExportProgress::cancel`]) oder Fehler liegt nichts da.
     fn export(
@@ -396,6 +449,26 @@ mod tests {
         s.depth = ExportDepth::Pcm16;
         s.set_format(ExportFormat::Flac);
         assert_eq!(s.depth, ExportDepth::Pcm16);
+    }
+
+    #[test]
+    fn mp3_has_a_bitrate_instead_of_a_depth_and_ends_at_48_khz() {
+        let mut s = ExportSettings::new("/x".into(), "Lied".into(), 96_000);
+        assert_eq!(s.bitrate, ExportBitrate::K320);
+        s.depth = ExportDepth::Float32;
+        s.set_format(ExportFormat::Mp3);
+        assert_eq!(s.sample_rate, 48_000);
+        assert_eq!(s.file_name(), "Lied 48kHz 320kbit.mp3");
+        s.sample_rate = 44_100;
+        s.bitrate = ExportBitrate::K128;
+        s.set_format(ExportFormat::Mp3);
+        assert_eq!(s.file_name(), "Lied 44.1kHz 128kbit.mp3");
+        // Zurück gilt wieder die Auflösung von vorher.
+        s.set_format(ExportFormat::Wav);
+        assert_eq!(s.file_name(), "Lied 44.1kHz 32float.wav");
+        assert_eq!(ExportFormat::Flac.rates(), SAMPLE_RATES);
+        let kbit = ExportBitrate::ALL.map(ExportBitrate::kbit);
+        assert_eq!(kbit, [320, 256, 192, 128]);
     }
 
     #[test]
