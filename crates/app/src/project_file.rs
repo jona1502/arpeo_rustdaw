@@ -145,9 +145,24 @@ fn file_paths(document: &mut ProjectDocument) -> impl Iterator<Item = &mut PathB
 /// Relativ zum Projekt Ordner, wenn die Datei darin liegt, sonst absolut.
 fn stored_path(path: &Path, root: &Path) -> PathBuf {
     match path.strip_prefix(root) {
-        Ok(inside) if is_inside(inside) => inside.to_path_buf(),
+        Ok(inside) if is_inside(inside) => portable(inside),
         _ => path.to_path_buf(),
     }
+}
+
+/// Derselbe relative Pfad mit `/`, das jedes System liest. Unter Linux ist er das schon.
+fn portable(inside: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return inside.to_path_buf();
+    }
+    let mut out = std::ffi::OsString::new();
+    for part in inside {
+        if !out.is_empty() {
+            out.push("/");
+        }
+        out.push(part);
+    }
+    out.into()
 }
 
 /// Ein relativer Pfad, der den Projekt Ordner nicht verlässt.
@@ -194,7 +209,9 @@ pub fn decode(bytes: &[u8], root: &Path) -> Result<Loaded, ProjectFileError> {
     // Erst aufräumen, dann die Pfade: ein leerer eingefrorener Stand fällt vorher weg.
     repairs.extend(document.repair());
     for path in file_paths(&mut document) {
-        if !path.is_absolute() {
+        // `/srv/x.wav` aus einem Projekt von Linux ist unter Windows nicht absolut, liegt aber
+        // genauso außerhalb. Die Datei fehlt dann, das Projekt lädt trotzdem.
+        if !path.is_absolute() && !path.has_root() {
             if !is_inside(path) {
                 return Err(ProjectFileError::Damaged(format!(
                     "Pfad verlässt den Projekt Ordner: {}",

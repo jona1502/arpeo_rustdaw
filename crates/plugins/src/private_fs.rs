@@ -68,10 +68,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    // Erst das Sichern des Ordners macht das `rename` nach einem Absturz dauerhaft. Windows
-    // öffnet Ordner nicht als Datei und kennt diesen Schritt nicht.
-    #[cfg(unix)]
-    File::open(&dir)?.sync_all()?;
+    // Erst das Sichern des Ordners macht das `rename` nach einem Absturz dauerhaft.
+    sync_dir(&dir)
+}
+
+/// Sichert die Einträge des Ordners `dir` auf die Platte. Windows öffnet Ordner nicht als Datei
+/// und kennt diesen Schritt nicht, dort passiert nichts.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }
 

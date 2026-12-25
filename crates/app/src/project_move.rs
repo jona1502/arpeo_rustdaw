@@ -14,7 +14,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustdaw_plugins::private_fs::{create_private_dir_all, create_private_file};
+use rustdaw_plugins::private_fs::{create_private_dir_all, create_private_file, sync_dir};
 
 /// Eine Datei, die von `from` nach `to` gebracht wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl Transfer {
                 Ok(()) => {
                     self.created.push(to.clone());
                     self.done(from, &to);
-                    File::open(dir)?.sync_all()?;
+                    sync_dir(dir)?;
                     return Ok(to);
                 }
                 // Inzwischen angelegt: beim nächsten Namen weiter.
