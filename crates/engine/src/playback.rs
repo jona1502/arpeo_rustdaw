@@ -244,6 +244,7 @@ impl Playback {
         self.notes.release_all(&mut self.mixer);
         let mut new = new;
         hand_over_streams(self.plan.as_deref_mut(), &mut new);
+        self.notes.take_samples(&mut new);
         let old = self.plan.replace(new);
         self.notes.instruments_changed();
         // Andere Lanes im Feld: alle Effekt Werte neu senden.

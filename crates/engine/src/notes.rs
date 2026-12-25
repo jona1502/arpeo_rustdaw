@@ -10,6 +10,10 @@
 //! Vorgabe aus `synth_table`. Er gilt ab dem naechsten Stueck, klingende Stimmen wechseln ohne
 //! Knacksen (`Synth::change_params`).
 //!
+//! **Sampler.** Je Spur steht neben dem Synth ein Sampler bereit, der Plan sagt, wer spielt. Wechselt
+//! das, klingt der andere kurz aus. Samples kommen und gehen mit dem Plan
+//! ([`NoteBank::take_samples`]), im Audio Thread entsteht und vergeht keines.
+//!
 //! **Zeit.** Je Stueck plant [`NoteBank::render`] alle Ereignisse in `[pos, pos + frames)` mit
 //! ihrem Versatz im Stueck ein, die Synths spielen sie sample genau.
 //!
@@ -36,6 +40,7 @@ use crate::external::{ExternalControl, ExternalNote};
 use crate::live::{LiveKind, LiveNote};
 use crate::plan::{Plan, PlanInstrument};
 use crate::plan_mix::{PLAN_MIX_TRACKS, PlanMixer};
+use rustdaw_dsp::sample_player::SamplePlayer;
 use rustdaw_dsp::synth::{Synth, SynthParams};
 use rustdaw_dsp::synth_table::synth_params;
 
@@ -45,6 +50,11 @@ pub const NOTE_VOICES: usize = 16;
 /// Groesstes Stueck, das [`NoteBank::render`] auf einmal rechnet (Laenge der Zwischenpuffer).
 pub(crate) const NOTE_BLOCK: usize = 256;
 
+/// Ob der Sampler spielt und nicht der Synth.
+fn samples(sound: &Option<PlanInstrument>) -> bool {
+    matches!(sound, Some(PlanInstrument::Sampler(_)))
+}
+
 // Jedes Instrument braucht einen Bus im Mixer.
 const _: () = assert!(PLAN_NOTE_TRACKS <= PLAN_MIX_TRACKS);
 
@@ -52,6 +62,8 @@ const _: () = assert!(PLAN_NOTE_TRACKS <= PLAN_MIX_TRACKS);
 pub(crate) struct NoteBank {
     /// Ein Instrument je Plan Spur, Index wie `Plan::tracks`.
     instruments: Box<[Synth<NOTE_VOICES>]>,
+    /// Dazu je Spur ein Sampler.
+    players: Box<[SamplePlayer<NOTE_VOICES>]>,
     /// Der Klang ohne Angabe im Plan.
     preset: SynthParams,
     /// Je Instrument der Klang aus dem Plan, den es schon hat.
@@ -84,8 +96,10 @@ impl NoteBank {
                 s
             })
             .collect();
+        let players = (0..PLAN_NOTE_TRACKS).map(|_| SamplePlayer::new(sample_rate));
         Self {
             instruments,
+            players: players.collect(),
             preset,
             sounds: vec![None; PLAN_NOTE_TRACKS].into_boxed_slice(),
             stale: false,
@@ -108,16 +122,30 @@ impl NoteBank {
         if !std::mem::replace(&mut self.stale, false) {
             return;
         }
-        let instruments = self.instruments.iter_mut().zip(self.sounds.iter_mut());
-        for (track, (synth, has)) in plan.tracks.iter().zip(instruments) {
+        let instruments = self.instruments.iter_mut().zip(self.players.iter_mut());
+        let instruments = instruments.zip(self.sounds.iter_mut());
+        for (track, ((synth, player), has)) in plan.tracks.iter().zip(instruments) {
             if *has == track.instrument {
                 continue;
+            }
+            if samples(has) != samples(&track.instrument) {
+                synth.release_all_in(self.cut_seconds);
+                player.release_all_in(self.cut_seconds);
             }
             *has = track.instrument;
             match &track.instrument {
                 Some(PlanInstrument::Synth(params)) => synth.change_params(params),
+                Some(PlanInstrument::Sampler(params)) => player.change_params(params),
                 None => synth.change_params(&self.preset),
             }
+        }
+    }
+
+    /// Nimmt die Samples aus einem neuen Plan und legt die abgeloesten hinein. Spuren, die es nicht
+    /// mehr gibt, behalten ihres, bis wieder eine an ihre Stelle kommt.
+    pub(crate) fn take_samples(&mut self, plan: &mut Plan) {
+        for (player, slot) in self.players.iter_mut().zip(plan.samples.iter_mut()) {
+            player.swap_sample(slot);
         }
     }
 
@@ -127,6 +155,9 @@ impl NoteBank {
         mixer.external_notes_off();
         for s in self.instruments.iter_mut() {
             s.release_all_in(self.cut_seconds);
+        }
+        for p in self.players.iter_mut() {
+            p.release_all_in(self.cut_seconds);
         }
         self.pending.fill(false);
         self.dropped.fill([0; 2]);
@@ -153,30 +184,44 @@ impl NoteBank {
             return; // kann nicht vorkommen, n ist hoechstens NOTE_BLOCK
         };
         let mut busy = 0;
-        for (track, (s, pending)) in self
+        for (track, ((s, player), pending)) in self
             .instruments
             .iter_mut()
+            .zip(self.players.iter_mut())
             .zip(self.pending.iter_mut())
             .enumerate()
             .take(self.span)
         {
-            if !*pending && s.active_voices() == 0 {
-                continue;
-            }
-            busy = track + 1;
-            *pending = false;
-            s.render(sl, sr);
-            let Some((bl, br)) = mixer.bus(track, n) else {
-                continue; // kann nicht vorkommen, siehe die Pruefung oben
-            };
-            for (((dl, dr), &l), &r) in bl
-                .iter_mut()
-                .zip(br.iter_mut())
-                .zip(sl.iter())
-                .zip(sr.iter())
-            {
-                *dl += l;
-                *dr += r;
+            let pending = std::mem::take(pending);
+            let sampled = matches!(self.sounds.get(track), Some(s) if samples(s));
+            for sampler in [false, true] {
+                let active = if sampler {
+                    player.active_voices()
+                } else {
+                    s.active_voices()
+                };
+                // Ereignisse hat nur, wer gerade spielt.
+                if active == 0 && !(pending && sampler == sampled) {
+                    continue;
+                }
+                busy = track + 1;
+                if sampler {
+                    player.render(sl, sr);
+                } else {
+                    s.render(sl, sr);
+                }
+                let Some((bl, br)) = mixer.bus(track, n) else {
+                    continue; // kann nicht vorkommen, siehe die Pruefung oben
+                };
+                for (((dl, dr), &l), &r) in bl
+                    .iter_mut()
+                    .zip(br.iter_mut())
+                    .zip(sl.iter())
+                    .zip(sr.iter())
+                {
+                    *dl += l;
+                    *dr += r;
+                }
             }
         }
         // Was jetzt noch klingt, schaut das naechste Stueck wieder an, der Rest ist fertig.
@@ -218,6 +263,9 @@ impl NoteBank {
                     self.dropped.get_mut(e.track),
                 ) {
                     s.release_all_in(self.cut_seconds);
+                    if let Some(p) = self.players.get_mut(e.track) {
+                        p.release_all_in(self.cut_seconds);
+                    }
                     *dropped = [0; 2];
                 }
             }
@@ -266,9 +314,11 @@ impl NoteBank {
                 return;
             }
         }
-        let (true, Some(s), Some(pending), Some(dropped)) = (
+        let sampled = matches!(self.sounds.get(track), Some(s) if samples(s));
+        let (true, Some(s), Some(player), Some(pending), Some(dropped)) = (
             audible,
             self.instruments.get_mut(track),
+            self.players.get_mut(track),
             self.pending.get_mut(track),
             self.dropped.get_mut(track),
         ) else {
@@ -279,13 +329,20 @@ impl NoteBank {
             return; // kann nicht vorkommen, `half` ist 0 oder 1
         };
         if on {
-            if !s.note_on(pitch, velocity, offset) {
+            let taken = if sampled {
+                player.note_on(pitch, velocity, offset)
+            } else {
+                s.note_on(pitch, velocity, offset)
+            };
+            if !taken {
                 *bits |= bit;
                 return;
             }
         } else if *bits & bit != 0 {
             *bits &= !bit;
             return;
+        } else if sampled {
+            player.note_off(pitch, offset);
         } else {
             s.note_off(pitch, offset);
         }

@@ -217,6 +217,9 @@ pub fn freeze_blocker(
             return Some(format!("Clip „{}“ hat keine Datei", c.name));
         }
     }
+    if t.sample().is_some_and(|asset| !has_file(asset)) {
+        return Some("Der Sampler hat keine Datei".to_owned());
+    }
     for slot in &t.inserts {
         if let Slot::Plugin {
             name,
@@ -255,16 +258,7 @@ pub fn apply(
     let mut next_asset = assets
         .iter()
         .map(|a| a.id.0)
-        .chain(
-            project
-                .tracks
-                .iter()
-                .flat_map(|t| &t.clips)
-                .filter_map(|c| match c.content {
-                    ClipContent::Audio { asset, .. } => Some(asset.0),
-                    ClipContent::Midi { .. } => None,
-                }),
-        )
+        .chain(project.tracks.iter().flat_map(|t| t.assets()).map(|a| a.0))
         .max()
         .map_or(0, |m| m.saturating_add(1));
     let mut next_clip = project

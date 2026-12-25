@@ -287,7 +287,7 @@ impl Voice {
 }
 
 /// Verzerrung mit gleicher Spitze: 0 und 1 bleiben, dazwischen wird es lauter und runder.
-fn shape(x: f32, drive: f32) -> f32 {
+pub(crate) fn shape(x: f32, drive: f32) -> f32 {
     let k = drive * DRIVE_MAX;
     if k < 1e-3 {
         x

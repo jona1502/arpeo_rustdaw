@@ -19,6 +19,7 @@ fn kind_and_values_survive_the_file() {
     track.instrument = Some(Instrument {
         kind: InstrumentKind::Synth,
         values: vec![2.0, 0.1, -12.5],
+        ..Instrument::default()
     });
     let text = serde_json::to_string(&track).expect("schreiben");
     assert!(
@@ -59,4 +60,30 @@ fn values_that_are_no_numbers_are_treated_like_insert_values() {
     assert_eq!(doc.check(), Ok(()));
     let instrument = doc.project.tracks[0].instrument.as_ref().expect("bleibt");
     assert_eq!(instrument.values, [1.0, 0.0]);
+}
+
+#[test]
+fn a_sampler_names_its_file_and_the_file_counts_as_used() {
+    let mut track = track();
+    track.instrument = Some(Instrument {
+        kind: InstrumentKind::Sampler,
+        values: Vec::new(),
+        sample: Some(AssetId(7)),
+    });
+    let text = serde_json::to_string(&track).expect("schreiben");
+    assert!(
+        text.contains(r#""kind":"sampler","values":[],"sample":7"#),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<Track>(&text).expect("lesen"), track);
+    assert_eq!(track.assets().collect::<Vec<_>>(), [AssetId(7)]);
+    let mut doc = ProjectDocument::default();
+    doc.project.tracks.push(track);
+    assert_eq!(doc.next_asset_id(), AssetId(8));
+    doc.project.tracks[0]
+        .instrument
+        .as_mut()
+        .expect("Sampler")
+        .sample = Some(AssetId(u32::MAX));
+    assert!(doc.check().is_err(), "Kennung zu groß");
 }

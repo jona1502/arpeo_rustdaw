@@ -336,6 +336,11 @@ mod port {
                     loader.request(asset, &source.path);
                 }
             }
+            if let Some(asset) = crate::plan_build::sampler_asset(track) {
+                let source = request.assets.iter().find(|a| a.id == asset);
+                let source = source.ok_or("Der Sampler hat keine Datei")?;
+                loader.request(asset, &source.path);
+            }
             loader.wait_idle(LOAD_TIMEOUT);
             for (asset, state) in loader.states() {
                 match state {
@@ -672,10 +677,50 @@ mod tests {
         p.tracks[0].instrument = Some(Instrument {
             kind: InstrumentKind::Synth,
             values,
+            ..Instrument::default()
         });
         let own = render(&p);
         assert_ne!(own.left[..4_800], plain.left[..4_800]);
         assert!(own.left.len() > plain.left.len() + SR as usize, "Ausklang");
+    }
+
+    #[test]
+    fn a_sampler_plays_its_file_into_the_rendered_track() {
+        use rustdaw_model::{Instrument, InstrumentKind, TrackKind};
+        let mut p = project(120.0);
+        p.tracks[0].kind = TrackKind::Midi;
+        add_midi_clip(
+            &mut p,
+            0,
+            (0, 3_840, 0),
+            &[(0, 960, 60, 127), (1_920, 960, 72, 127)],
+        );
+        p.tracks[0].instrument = Some(Instrument {
+            kind: InstrumentKind::Sampler,
+            values: Vec::new(),
+            sample: Some(AssetId(1)),
+        });
+        let render = |p: &Project| {
+            let ins = (&[][..], None);
+            render_track(p, TrackId(0), SR, &[], ins, source, &|_| {}).unwrap()
+        };
+        let out = render(&p);
+        let up = |x: &[f32]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        // Links steht ein Ton mit 220 Hz: beim Grundton so, eine Oktave höher doppelt so schnell.
+        assert!((219..=221).contains(&up(&out.left[..SR as usize])));
+        p.tracks[0].clips[0].content = rustdaw_model::ClipContent::Midi {
+            notes: vec![rustdaw_model::Note {
+                start: rustdaw_model::Tick(0),
+                length: rustdaw_model::Tick(960),
+                pitch: 72,
+                velocity: 127,
+            }],
+        };
+        let out = render(&p);
+        assert!((438..=442).contains(&up(&out.left[..SR as usize])));
+        // Ohne Datei bleibt die Spur still, der Synth springt nicht ein.
+        p.tracks[0].instrument.as_mut().unwrap().sample = Some(AssetId(5));
+        assert!(render(&p).left.iter().all(|x| x.abs() < 1e-7));
     }
 
     #[test]

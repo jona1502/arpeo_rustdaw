@@ -615,11 +615,7 @@ fn check_ids(doc: &ProjectDocument) -> Result<(), ProjectError> {
         ProjectError::DuplicateTakeGroup,
     )?;
     unique(takes().map(|t| t.id), |i| i.0, ProjectError::DuplicateTake)?;
-    let clip_assets = clips().filter_map(|c| match c.content {
-        ClipContent::Audio { asset, .. } => Some(asset),
-        ClipContent::Midi { .. } => None,
-    });
-    for asset in clip_assets.chain(takes().map(|t| t.asset)) {
+    for asset in p.tracks.iter().flat_map(|t| t.assets()) {
         if asset.0 > MAX_ID {
             return Err(ProjectError::IdTooLarge(asset.0));
         }

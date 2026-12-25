@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::AutoLane;
-use crate::clip::Clip;
+use crate::clip::{Clip, ClipContent};
 use crate::frozen::FrozenTrack;
-use crate::id::TrackId;
+use crate::id::{AssetId, TrackId};
 use crate::input::InputChannels;
 use crate::instrument::Instrument;
 use crate::serde_util::{db, slots};
@@ -213,6 +213,29 @@ impl Track {
         }
     }
 
+    /// Alle Dateien der Datei Tabelle, die die Spur braucht: Audio Clips, Takes und die Datei des
+    /// Samplers. Doppelte kommen mehrfach.
+    pub fn assets(&self) -> impl Iterator<Item = AssetId> + '_ {
+        let takes = self.take_groups.iter().flat_map(|g| &g.takes);
+        self.played_assets().chain(takes.map(|t| t.asset))
+    }
+
+    /// Wie [`Track::assets`], aber nur, was klingen kann: ohne die Takes, von denen spielt, was als
+    /// Clip auf der Spur liegt.
+    pub fn played_assets(&self) -> impl Iterator<Item = AssetId> + '_ {
+        let clips = self.clips.iter().filter_map(|c| match c.content {
+            ClipContent::Audio { asset, .. } => Some(asset),
+            ClipContent::Midi { .. } => None,
+        });
+        clips.chain(self.sample())
+    }
+
+    /// Die Datei des Samplers, `None` ohne.
+    #[must_use]
+    pub fn sample(&self) -> Option<AssetId> {
+        self.instrument.as_ref()?.sample
+    }
+
     /// Die Clips, die den Bereich `[start, end)` berühren. Clips ohne Länge werden nie
     /// geliefert, ebenso keine Clips bei einem leeren Bereich (`start >= end`). Ein Clip, der
     /// genau am Rand endet oder beginnt, liegt außerhalb.
@@ -226,8 +249,7 @@ impl Track {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clip::ClipContent;
-    use crate::id::{AssetId, ClipId};
+    use crate::id::ClipId;
 
     fn clip(id: u32, start: u64, length: u64) -> Clip {
         Clip {

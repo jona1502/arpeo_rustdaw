@@ -2525,3 +2525,60 @@ fn external_instruments_neither_allocate_nor_free() {
     assert!(sum > 0.0);
     unmeasured(|| tx.reclaim());
 }
+
+/// Sampler mit Noten, Werten im Betrieb und Plaenen, die ein anderes Sample bringen.
+#[test]
+fn samplers_neither_allocate_nor_free() {
+    use rustdaw_dsp::player_table::player_params;
+    use rustdaw_dsp::sample_player::Sample;
+    use rustdaw_engine::{PlanInstrument, PlanTrackValue};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let files: Vec<_> = (1..4)
+        .map(|k| {
+            let x: Vec<f32> = (0..9_000)
+                .map(|i| (i as f32 * 0.02 * k as f32).sin())
+                .collect();
+            std::sync::Arc::new(Sample::new(&x, &x, 1.0, x.len()))
+        })
+        .collect();
+    let next = |id: u32| {
+        let mut p = note_plan(id);
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            let mode = (i % 3) as f32;
+            t.instrument = Some(PlanInstrument::Sampler(player_params(&[mode])));
+            // Mal ein neues, mal dasselbe, mal keines.
+            let file = files.get((id as usize + i) % 5).cloned();
+            p.samples.push(file);
+        }
+        p
+    };
+    unmeasured(|| tx.set_plan(next(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut out = vec![0.0f32; 2 * 700];
+    engine.render(&mut out);
+    let (mut allocated, mut freed, mut sum) = (0, 0, 0.0);
+    for i in 0..300u32 {
+        unmeasured(|| {
+            if i % 3 == 0 {
+                tx.set_plan(next(i / 2 + 2)).unwrap();
+            }
+            let x = (i % 7) as f32 / 7.0;
+            let knobs = player_params(&[(i % 3) as f32, 50.0, 0.0, x * 0.5, 1.0 - x * 0.4]);
+            let sampler = Some(PlanInstrument::Sampler(knobs));
+            let value = PlanTrackValue::Instrument(sampler.filter(|_| i % 5 > 0));
+            let track = (i % 4) as usize;
+            tx.send(Command::SetPlanTrack { track, value }).unwrap();
+        });
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut out);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += out.iter().map(|s| s.abs()).sum::<f32>();
+        unmeasured(|| tx.reclaim());
+    }
+    assert_eq!(allocated, 0);
+    assert_eq!(freed, 0);
+    assert!(sum > 0.0, "die Sampler klingen");
+}

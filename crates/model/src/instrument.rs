@@ -1,5 +1,6 @@
 //! Eingebautes Instrument einer MIDI Spur (ADR 0077).
 
+use crate::id::AssetId;
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 
 /// Art des eingebauten Instruments.
@@ -9,6 +10,8 @@ pub enum InstrumentKind {
     /// Subtraktiver Synth.
     #[default]
     Synth,
+    /// Eine Datei der Datei Tabelle, die den Noten folgt.
+    Sampler,
     /// Eine Art aus einer neueren Fassung. [`crate::ProjectDocument::repair`] entfernt sie, die
     /// Spur klingt dann mit der Vorgabe.
     Unknown,
@@ -23,8 +26,12 @@ impl<'de> Deserialize<'de> for InstrumentKind {
             Other(IgnoredAny),
         }
         Ok(match Raw::deserialize(deserializer)? {
-            Raw::Name(name) if name == "synth" => Self::Synth,
-            Raw::Name(_) | Raw::Other(_) => Self::Unknown,
+            Raw::Name(name) => match name.as_str() {
+                "synth" => Self::Synth,
+                "sampler" => Self::Sampler,
+                _ => Self::Unknown,
+            },
+            Raw::Other(_) => Self::Unknown,
         })
     }
 }
@@ -38,6 +45,9 @@ pub struct Instrument {
     /// Werte in der Reihenfolge seiner Reglertabelle. Fehlen hinten welche, gilt ihre Vorgabe.
     #[serde(default)]
     pub values: Vec<f32>,
+    /// Die Datei des Samplers in der Datei Tabelle, ohne sie schweigt er.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<AssetId>,
 }
 
 #[cfg(test)]

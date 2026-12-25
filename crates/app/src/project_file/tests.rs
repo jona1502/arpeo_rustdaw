@@ -183,6 +183,7 @@ fn random_document(seed: u64) -> ProjectDocument {
             t.instrument = Some(Instrument {
                 kind: InstrumentKind::Synth,
                 values: (0..r.below(40)).map(|_| r.float(-1e4, 1e4)).collect(),
+                ..Instrument::default()
             });
         }
         t.inserts = std::array::from_fn(|_| random_slot(r));

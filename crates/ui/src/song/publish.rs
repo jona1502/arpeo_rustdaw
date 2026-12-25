@@ -256,11 +256,7 @@ pub fn build_snapshot(
     let used: BTreeSet<AssetId> = project
         .tracks
         .iter()
-        .flat_map(|t| &t.clips)
-        .filter_map(|c| match c.content {
-            ClipContent::Audio { asset, .. } => Some(asset),
-            ClipContent::Midi { .. } => None,
-        })
+        .flat_map(|t| t.played_assets())
         .collect();
     let assets = used
         .into_iter()

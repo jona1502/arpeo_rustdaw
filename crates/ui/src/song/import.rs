@@ -256,13 +256,9 @@ pub fn clip_assets(clip: &Clip, out: &mut BTreeSet<AssetId>) {
     }
 }
 
-/// Trägt die Audio Dateien aller Clips und Takes der Spur in `out` ein.
+/// Trägt die Audio Dateien der Spur in `out` ein: Clips, Takes und die des Samplers.
 pub fn track_assets(track: &Track, out: &mut BTreeSet<AssetId>) {
-    for clip in &track.clips {
-        clip_assets(clip, out);
-    }
-    let takes = track.take_groups.iter().flat_map(|g| &g.takes);
-    out.extend(takes.map(|t| t.asset));
+    out.extend(track.assets());
 }
 
 /// Trägt die Audio Dateien aller Clips des Projekts in `out` ein.

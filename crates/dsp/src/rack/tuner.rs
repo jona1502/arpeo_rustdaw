@@ -49,6 +49,9 @@ mod melody;
 pub(super) mod probe;
 pub(super) mod track;
 
+/// Vorschlag fuer den Grundton einer Datei.
+pub mod steady;
+
 use super::cue::Cue;
 use super::{Param, PitchKey, PitchReading, PitchTone, RackEffect, Unit};
 use crate::effect::Effect;

@@ -13,7 +13,7 @@
 //! [`plan_track_ids`] liefert dazu die `TrackId` je Index, für die Pegel der Clip Spuren.
 
 use crate::insert_params::kind_from_name;
-use crate::plan_build::{plan_instrument, plan_sends};
+use crate::plan_build::{plan_instrument, plan_sends, sampler_asset};
 use rustdaw_engine::{InsertKind, PlanTrackValue};
 use rustdaw_model::{AutoLane, AutoTarget, Project, Slot, TrackId};
 
@@ -49,7 +49,10 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
         // Live Werte, Sends ohne Wirkung brauchen nichts).
         t.sends = o.sends;
         // Der Klang des Instruments ist ein Live Wert, die Noten laufen dabei weiter.
-        t.instrument.clone_from(&o.instrument);
+        // Eine andere Datei kommt nur mit einem neuen Plan.
+        if sampler_asset(t) == sampler_asset(o) {
+            t.instrument.clone_from(&o.instrument);
+        }
     }
     // Was man nicht hört (Marker, Eingangswahl, Einfrieren, Takes), braucht keinen Plan.
     rest.adopt_silent(old);
@@ -205,6 +208,7 @@ mod tests {
         let saw = Instrument {
             kind: InstrumentKind::Synth,
             values: vec![2.0],
+            ..Instrument::default()
         };
         new.tracks[2].instrument = Some(saw.clone());
         let plan = build_plan(1, 48_000, &new, &[], |_| None);
@@ -223,6 +227,31 @@ mod tests {
         new.tracks[2].instrument = None;
         new.tracks[0].instrument = Some(saw);
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
+    }
+
+    #[test]
+    fn another_file_for_the_sampler_needs_a_plan_its_knobs_do_not() {
+        use rustdaw_model::{AssetId, Instrument, InstrumentKind};
+        let mut old = project();
+        old.tracks[2].kind = TrackKind::Midi;
+        old.tracks[2].instrument = Some(Instrument {
+            kind: InstrumentKind::Sampler,
+            values: vec![0.0],
+            sample: Some(AssetId(1)),
+        });
+        let mut new = old.clone();
+        let instrument = |p: &mut Project| p.tracks[2].instrument.clone().unwrap();
+        let mut turned = instrument(&mut new);
+        turned.values = vec![1.0];
+        new.tracks[2].instrument = Some(turned);
+        assert!(matches!(
+            mix_changes(&old, &new).as_deref(),
+            Some([(2, PlanTrackValue::Instrument(Some(_)))])
+        ));
+        let mut other = instrument(&mut old);
+        other.sample = Some(AssetId(2));
+        new.tracks[2].instrument = Some(other);
+        assert_eq!(mix_changes(&old, &new), None);
     }
 
     #[test]

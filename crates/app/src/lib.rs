@@ -81,6 +81,8 @@ pub mod record_port;
 #[cfg(feature = "audio")]
 pub mod rt_priority;
 pub mod running;
+/// Samples für den Sampler einer Spur.
+pub mod sampler_source;
 #[cfg(feature = "gui")]
 pub mod song_port;
 pub mod spectrum_port;

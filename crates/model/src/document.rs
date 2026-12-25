@@ -8,7 +8,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::base64;
-use crate::clip::ClipContent;
 use crate::id::{AssetId, TrackId};
 use crate::project::Project;
 use crate::serde_util::db;
@@ -130,29 +129,12 @@ pub struct ProjectDocument {
 }
 
 impl ProjectDocument {
-    /// Die erste freie [`AssetId`]: über allen Einträgen der Tabelle, allen Clips und Takes.
+    /// Die erste freie [`AssetId`]: über allen Einträgen der Tabelle, allen Clips, Takes und
+    /// Samplern.
     #[must_use]
     pub fn next_asset_id(&self) -> AssetId {
-        let clips = self
-            .project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .filter_map(|c| match c.content {
-                ClipContent::Audio { asset, .. } => Some(asset),
-                ClipContent::Midi { .. } => None,
-            });
-        let takes = self
-            .project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.take_groups)
-            .flat_map(|g| &g.takes)
-            .map(|t| t.asset);
-        let highest = clips
-            .chain(takes)
-            .chain(self.assets.iter().map(|a| a.id))
-            .max();
+        let used = self.project.tracks.iter().flat_map(|t| t.assets());
+        let highest = used.chain(self.assets.iter().map(|a| a.id)).max();
         AssetId(highest.map_or(0, |a| a.0.saturating_add(1)))
     }
 }

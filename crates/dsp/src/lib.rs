@@ -40,11 +40,15 @@ pub mod limiter;
 pub mod osc;
 /// Phaser aus 4 bis 12 Allpass Stufen mit Rueckkopplung und LFO.
 pub mod phaser;
+/// Reglertabelle des Samplers, so wie das Projekt seine Werte speichert.
+pub mod player_table;
 /// Studio Effekte mit gemeinsamer Reglertabelle.
 pub mod rack;
 /// Algorithmischer Stereo Hall.
 pub mod reverb;
-/// Sampler Instrument mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.
+/// Sampler einer Spur: eine Datei folgt den Noten, bandbegrenzt in jeder Tonhoehe.
+pub mod sample_player;
+/// Sampler des Testmusters mit Tonhoehe, Huellkurve, One Shot, Gate und Loop.
 pub mod sampler;
 /// Vorgerechnete Klangquellen wie Drum Samples.
 pub mod samples;

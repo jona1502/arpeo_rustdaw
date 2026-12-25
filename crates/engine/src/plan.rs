@@ -24,6 +24,7 @@ use crate::graph::{Edge, Graph, GraphError, NodeId, Ports};
 use crate::guide::Guide;
 use crate::insert::{INSERT_SLOTS, InsertKind};
 use crate::plan_mix::PLAN_MIX_TRACKS;
+use rustdaw_dsp::sample_player::{PlayerParams, Sample};
 use rustdaw_dsp::synth::SynthParams;
 use rustdaw_model::{ParamDescriptor, PointCurve};
 
@@ -385,6 +386,8 @@ pub struct PlanTap {
 pub enum PlanInstrument {
     /// Subtraktiver Synth.
     Synth(SynthParams),
+    /// Sampler, sein Sample steht in [`Plan::samples`]. Ohne eines schweigt die Spur.
+    Sampler(PlayerParams),
 }
 
 /// Startwerte einer Plan Spur.
@@ -774,6 +777,9 @@ pub struct Plan {
     /// Noten der Spuren fuer Effekte, die ihnen folgen (ADR 0075), unabhaengig von Mute und
     /// Instrument. Nach Kennung sortiert, je Kennung einer (sorgt [`Plan::normalize`] fuer).
     pub guides: Vec<Guide>,
+    /// Samples der Sampler, Index wie [`Plan::tracks`], fehlende Eintraege sind `None`. Beim Tausch
+    /// nimmt die Engine sie heraus und legt die alten hinein, so gibt sie der Aufraeumer frei.
+    pub samples: Vec<Option<Arc<Sample>>>,
 }
 
 impl Plan {
