@@ -452,7 +452,7 @@ fn every_slot_menu_opens_the_list(cx: &mut TestAppContext) {
             s.song_page
                 .update(cx, |page, cx| page.open_insert_menu(track, slot, at, cx))
         });
-        t.click("insert-menu-chains");
+        t.click(["insert-menu-chains", "effect-menu-chains"][slot]);
         assert_eq!(owner(&t), Some(t.owner), "Spurliste {slot}");
         t.keys("escape");
     }
@@ -460,7 +460,7 @@ fn every_slot_menu_opens_the_list(cx: &mut TestAppContext) {
         s.song_page
             .update(cx, |page, cx| page.open_master_menu(0, at, cx))
     });
-    t.click("master-menu-chains");
+    t.click("effect-menu-chains");
     assert_eq!(owner(&t), Some(InsertOwner::Master));
     t.keys("escape");
 
@@ -469,17 +469,21 @@ fn every_slot_menu_opens_the_list(cx: &mut TestAppContext) {
         s.mixer
             .update(cx, |mixer, cx| mixer.open_slot_menu(None, 0, at, cx))
     });
-    t.click("mixer-insert-menu-chains");
+    t.click("effect-menu-chains");
     assert_eq!(owner(&t), Some(InsertOwner::Master));
     t.keys("escape");
 
-    t.act(|s, cx| s.toggle_full_mixer(cx));
-    t.act(|s, cx| {
-        s.full_mixer
-            .update(cx, |mixer, cx| mixer.open_insert_menu(track, 0, at, cx))
-    });
-    t.click("full-mixer-menu-0");
-    assert_eq!(owner(&t), Some(t.owner), "Vollbild Mixer");
+    for (slot, chains) in [(0, "full-mixer-menu-0"), (1, "effect-menu-chains")] {
+        t.act(|s, cx| s.toggle_full_mixer(cx));
+        t.act(|s, cx| {
+            s.full_mixer
+                .update(cx, |mixer, cx| mixer.open_insert_menu(track, slot, at, cx))
+        });
+        t.click(chains);
+        assert_eq!(owner(&t), Some(t.owner), "Vollbild Mixer {slot}");
+        t.keys("escape");
+        t.act(|s, cx| s.toggle_full_mixer(cx));
+    }
 }
 
 #[test]

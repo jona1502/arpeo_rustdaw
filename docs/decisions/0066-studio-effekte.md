@@ -35,3 +35,14 @@ Zu den 13 eingebauten Effekten kommen 35 weitere, damit ein Song ohne gekaufte P
 * Eine Hallminderung ist erprobt und verworfen: Fünf Verfahren blieben bei einer Stimme mit 0,8 s Hall unter 2 dB Gewinn, und einige schadeten trockenem Ausklingen.
 * Geprüft ist der Klang mit Messungen an künstlichen Signalen. Ein Hörtest mit echten Aufnahmen steht aus, die Vorgaben können sich danach noch ändern.
 * Offen: Hall aus Raumaufnahmen, Zeiten im Takt. Die Anzeige der Absenkung kam mit ADR 0067, eigene Presets mit ADR 0068.
+
+## Nachtrag: Ordner in der Auswahl
+
+Mit 48 eingebauten Effekten und den Plugins des Systems war die Auswahl eine lange Liste ohne Ordnung.
+
+* **Eine Quelle.** `song::effect_folders` rechnet ohne gpui aus Suchtext und offenem Ordner die sichtbaren Zeilen. Spurliste, Master, Mixer, Vollbild Mixer und Fenster der Spur zeichnen sie mit demselben `EffectMenu`, der Browser mit seinen eigenen, ziehbaren Zeilen.
+* **Ordner.** Jeder Effekt in `EFFECTS` nennt seinen `Folder`, ohne ihn baut das Programm nicht. Leere Ordner fehlen, "Messen" wartet auf seinen ersten Effekt. Gefundene Plugins stehen in "Eigene Plugins", ab 13 Stück aus mindestens zwei Firmen nach Hersteller.
+* **Reihenfolge.** Ordner und Inhalt nach dem gezeigten Kurznamen, ohne Groß und Klein, Umlaute wie ihr Grundbuchstabe. Index und Projektdatei bleiben, sortiert wird nur die Anzeige.
+* **Bedienung.** Ein Klick klappt einen Ordner auf und den anderen zu. Tippen sucht sofort in Kurzname, Beschreibung, Hersteller und Ordner, Eingabe nimmt den ersten Treffer. Pfeile gehen durch die Zeilen, Escape leert erst die Suche und schließt dann.
+* **Fenster nach dem Einsetzen.** Wer einen Effekt wählt, zieht oder im Browser doppelklickt, sieht gleich sein Fenster in der zuletzt gewählten Ansicht. Ein Plugin öffnet sein eigenes Fenster, sobald es geladen ist, ohne eigenes das von Arpeo. Undo, Redo, Laden, Kopieren, Verschieben und Ketten öffnen nichts.
+* **Doppelklick im Browser.** Er setzt den Effekt in den ersten freien Platz der gewählten Spur.

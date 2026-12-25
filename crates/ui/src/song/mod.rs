@@ -14,6 +14,8 @@ pub mod comp_actions;
 pub mod comp_edit;
 pub mod comp_guard;
 pub mod demo;
+pub mod effect_folders;
+pub mod effect_menu;
 pub mod export;
 pub mod freeze;
 pub mod import;

@@ -121,7 +121,7 @@ mod tests {
     use crate::history::History;
     use crate::mixer::full::filter::Rows;
     use crate::mixer::full::rows::{InsertRow, insert_rows_of};
-    use crate::mixer::{InsertChoice, slot_menu_of};
+    use crate::mixer::{SlotMenu, slot_menu_of};
     use crate::song::inserts::EFFECTS;
 
     fn plugin(name: &str, bypass: bool) -> Slot {
@@ -193,8 +193,9 @@ mod tests {
             ]
         );
         assert_eq!(insert_rows_of(&p.master_inserts, Rows::All).len(), 10);
-        assert_eq!(slot_menu_of(&p.master_inserts, 1), [InsertChoice::Remove]);
-        assert_eq!(slot_menu_of(&p.master_inserts, 0).len(), EFFECTS.len());
-        assert!(slot_menu_of(&p.master_inserts, 10).is_empty());
+        let menu = |slot| slot_menu_of(&p.master_inserts, slot);
+        assert_eq!(menu(1), Some(SlotMenu::Taken));
+        assert_eq!(menu(0), Some(SlotMenu::Free { instruments: false }));
+        assert_eq!(menu(10), None);
     }
 }
