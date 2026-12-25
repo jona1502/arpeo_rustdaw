@@ -6,6 +6,7 @@ use rustdaw_model::TempoMap;
 use super::*;
 use crate::song::align::tempo_map_at;
 use crate::song::retime::{Retime, Retimed};
+use crate::timeline::tempolane::set_point_bpm;
 
 impl SongPage {
     /// Ob die Tempo Spur an ist.
@@ -49,6 +50,33 @@ impl SongPage {
         let audio = self.retime(after)?;
         self.project_edited(cx);
         Some(audio)
+    }
+
+    /// Der Punkt der Karte, dessen Tempo bei `at` gilt.
+    pub fn tempo_point(&self, at: Tick) -> Tick {
+        let points = self.project.tempo_map.tempo_points();
+        let point = points.iter().rev().find(|p| p.tick <= at);
+        point.map_or(Tick::ZERO, |p| p.tick)
+    }
+
+    /// Setzt das Tempo des Wechsels, der bei `at` gilt. `None` ohne Änderung und vor dem ersten
+    /// Wechsel, dort gilt [`SongPage::change_tempo`].
+    pub fn change_tempo_point(
+        &mut self,
+        at: Tick,
+        bpm: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Retimed<TempoEdit>> {
+        let point = self.tempo_point(at);
+        if point == Tick::ZERO {
+            return None;
+        }
+        let before = self.project.tempo_map.clone();
+        let after = set_point_bpm(&before, point, f64::from(bpm))?;
+        let audio = self.retime(after.clone());
+        self.project_edited(cx);
+        let edit = TempoEdit { before, after };
+        Some(Retimed { audio, edit })
     }
 
     /// Wechselt auf die Karte `after` und führt das Audio nach.

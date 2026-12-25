@@ -21,19 +21,24 @@ use super::volume_slider::{self, VolumeProps};
 use crate::assets::{Icon, icon};
 use crate::bpm_ask::BpmAnswer;
 use crate::design::{
-    FONT_CHIP, FONT_SMALL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL, TRANSPORT_BUTTON,
-    TRANSPORT_H,
+    CHIP_RADIUS, FONT_CHIP, FONT_SMALL, FONT_TIME, FONT_TITLE, FONT_TRACK, ICON_XL,
+    TRANSPORT_BUTTON, TRANSPORT_H,
 };
 use crate::dock::{DockLayout, DockSide};
 use crate::pages::{Page, switcher};
-use crate::shell::Shell;
+use crate::palette::OpenCommandPalette;
+use crate::shell::bpm_entry::BpmEntry;
+use crate::shell::{Redo, Shell, Undo};
 use crate::theme::{Color, Theme};
 use crate::timeline::viewport::Snap;
 use crate::transport::{BPM_STEP, BPM_STEP_FAST, TransportState};
+use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
 
 /// Beschriftung unter Play, solange es auf ladende Audio Quellen wartet.
 pub const PLAY_WAITING_LABEL: &str = "Lädt…";
+/// Mindestbreite des Felds zum Eintippen des Tempos, damit die Leiste beim Tippen kaum springt.
+const BPM_INPUT_W: f32 = 72.0;
 
 /// Was die Transportleiste pro Bild braucht, aus der Shell zusammengestellt.
 pub struct TransportBarProps<'a> {
@@ -59,6 +64,8 @@ pub struct TransportBarProps<'a> {
     pub snap: Snap,
     /// Gemerkte Antwort auf "BPM automatisch erkennen?", für das Auto BPM Popup.
     pub bpm_answer: Option<BpmAnswer>,
+    /// Das Tempo wird gerade eingetippt.
+    pub bpm_entry: Option<&'a BpmEntry>,
     /// Schmale Fenster: Dock Knöpfe nur mit Icon, kürzerer Lautstärkeregler.
     pub compact: bool,
     /// Ob der Vollbild Mixer offen ist, der Knopf Mixer leuchtet dann im Akzent.
@@ -74,6 +81,39 @@ pub fn shown_bpm(engine: f32, at_playhead: f32, playhead: Tick) -> f32 {
     } else {
         at_playhead
     }
+}
+
+/// Das Eingabefeld für das Tempo, in gleicher Schrift und Größe wie die Zahl. Vor dem ersten
+/// Tippen ist der Text markiert.
+fn bpm_input(entry: &BpmEntry, t: &Theme, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    let text = if entry.fresh {
+        div()
+            .bg(Hsla::from(t.accent))
+            .text_color(Hsla::from(t.on_accent))
+            .child(entry.text.clone())
+    } else {
+        typed(entry.text.clone())
+    };
+    div()
+        .id("tr-bpm-input")
+        .debug_selector(|| "tr-bpm-input".into())
+        // Leertaste und Tab gehören der Eingabe, siehe `global_key_bindings`.
+        .key_context("ArrangeInput")
+        .track_focus(&entry.focus)
+        .flex()
+        .items_center()
+        .min_w(px(BPM_INPUT_W))
+        .px(px(4.0))
+        .rounded(px(CHIP_RADIUS))
+        .bg(Hsla::from(t.control))
+        .text_size(px(FONT_TITLE))
+        .font_features(tabular_nums())
+        .child(text)
+        .on_key_down(cx.listener(|shell, event, window, cx| shell.on_bpm_key(event, window, cx)))
+        .on_action(cx.listener(|_, _: &Undo, _, _| {}))
+        .on_action(cx.listener(|_, _: &Redo, _, _| {}))
+        .on_action(cx.listener(|_, _: &OpenCommandPalette, _, _| {}))
+        .on_mouse_down_out(cx.listener(|shell, _, window, cx| shell.leave_bpm_entry(window, cx)))
 }
 
 /// Zeichnet die Transportleiste.
@@ -182,10 +222,13 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         }))
         .child(position);
 
-    // Tempo ändert sich nur per Mausrad: das geht über `nudge_bpm` und damit über
-    // `SetTempoEdit`, ist also rückgängig zu machen.
+    // Ein Klick macht das Tempo zum Eingabefeld, das Mausrad ändert es in Schritten. Beides ist
+    // ein Edit, also rückgängig zu machen.
     let tempo = div()
         .id("tr-bpm")
+        .debug_selector(|| "tr-bpm".into())
+        .cursor_text()
+        .on_click(cx.listener(|shell, _, window, cx| shell.open_bpm_entry(window, cx)))
         .flex()
         .flex_none()
         .items_center()
@@ -215,16 +258,18 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
                 .text_color(Hsla::from(t.text))
                 .child("BPM"),
         )
-        .child(
-            div()
+        .child(match props.bpm_entry {
+            Some(entry) => bpm_input(entry, &t, cx).into_any_element(),
+            None => div()
                 .text_size(px(FONT_TITLE))
                 .font_features(tabular_nums())
                 .child(bpm_text(shown_bpm(
                     props.transport.bpm,
                     props.bpm_at_playhead,
                     props.playhead,
-                ))),
-        );
+                )))
+                .into_any_element(),
+        });
     let tempo = anchored_below(
         tempo,
         panel_if(chrome.popup, TransportPopup::AutoBpm, || {

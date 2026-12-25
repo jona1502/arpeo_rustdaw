@@ -129,7 +129,7 @@ fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> Stateful<Div> {
 }
 
 /// Popup zu Auto BPM: der Schalter, die gemerkte Antwort auf "BPM automatisch erkennen?" (falls
-/// es eine gibt) mit einem Knopf zum Zurücksetzen. Eine Tempo Erkennung gibt es noch nicht.
+/// es eine gibt) mit einem Knopf zum Zurücksetzen.
 pub fn auto_bpm_panel(
     on: bool,
     remembered: Option<BpmAnswer>,
@@ -145,7 +145,10 @@ pub fn auto_bpm_panel(
                 },
             )),
         )
-        .child(note("Noch ohne Erkennung, nur Anzeige.".to_owned(), t));
+        .child(note(
+            "Erkennt das Tempo beim Import. Dein eigenes gilt immer.".to_owned(),
+            t,
+        ));
     if let Some(label) = remembered_label(remembered) {
         panel = panel
             .child(separator(t))
