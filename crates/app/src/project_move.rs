@@ -9,13 +9,12 @@
 //! die neu angelegten Ziele wieder weg und alles ist wie vorher. Läuft nie im Audio Thread.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustdaw_plugins::private_fs::create_private_dir_all;
+use rustdaw_plugins::private_fs::{create_private_dir_all, create_private_file};
 
 /// Eine Datei, die von `from` nach `to` gebracht wurde.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,11 +153,7 @@ fn copy_verified(from: &Path, to: &Path) -> io::Result<()> {
     let part = PathBuf::from(part);
     let result = (|| {
         let mut source = File::open(from)?;
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)?;
+        let mut out = create_private_file(&part)?;
         io::copy(&mut source, &mut out)?;
         out.sync_all()?;
         if !same_content(from, &part)? {
@@ -224,8 +219,13 @@ pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
     if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
         return Ok(false);
     }
-    if (ma.dev(), ma.ino()) == (mb.dev(), mb.ino()) {
-        return Ok(true);
+    // Nur eine Abkürzung für zwei Namen derselben Datei, ohne sie entscheidet der Inhalt.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (ma.dev(), ma.ino()) == (mb.dev(), mb.ino()) {
+            return Ok(true);
+        }
     }
     let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
     let (mut xa, mut xb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);

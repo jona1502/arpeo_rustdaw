@@ -4,7 +4,6 @@
 //! `-2`, `-3` vor der Endung. Aufgeräumt wird nur, was genau so heißt und eine gewöhnliche Datei
 //! ist, alles andere im Ordner bleibt. Keine Sicherung überschreibt eine andere.
 
-use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,7 +94,6 @@ pub fn prune(dir: &Path, project: &str, keep: usize) -> usize {
 /// Schreibt `bytes` als neue Sicherung von `project` nach `dir`, erst in eine Nebendatei: eine
 /// Sicherung ist ganz da oder gar nicht.
 pub fn write(dir: &Path, project: &str, unix_secs: u64, bytes: &[u8]) -> io::Result<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
     rustdaw_plugins::private_fs::create_private_dir_all(dir)?;
     // Eigener Name je Aufruf: Speichern und Autosave können gleichzeitig schreiben.
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -104,11 +102,7 @@ pub fn write(dir: &Path, project: &str, unix_secs: u64, bytes: &[u8]) -> io::Res
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&part)?;
+    let mut file = rustdaw_plugins::private_fs::create_private_file(&part)?;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.sync_all())

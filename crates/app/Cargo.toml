@@ -45,4 +45,6 @@ serde_json.workspace = true
 symphonia = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 midir = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 audio_thread_priority = { workspace = true, optional = true }

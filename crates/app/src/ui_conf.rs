@@ -1262,6 +1262,7 @@ mod tests {
         assert!(load(&path).conf.theme.is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_makes_the_file_0600_and_the_new_folder_0700() {
         use std::os::unix::fs::PermissionsExt;

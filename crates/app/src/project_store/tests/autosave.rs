@@ -190,6 +190,7 @@ fn a_half_written_backup_stays_out_of_the_move() {
     assert!(!t.path("Song/Backup/.backup-1.part").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_backup_that_cannot_be_written_costs_no_older_one() {
     let t = Tmp::new("backup-fails");
