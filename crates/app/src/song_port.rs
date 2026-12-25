@@ -690,12 +690,15 @@ mod tests {
         let from = 2 * 480 * 100;
         assert!(memory[from..].iter().any(|v| v.abs() > 0.01));
         // Braucht der Lese Thread auf einem vollen Rechner länger, spielt die Engine langsamer.
-        let bad = [2, 10, 40].map(Duration::from_millis).map(|pace| {
-            let stream = play(0.0, pace);
-            let bad = memory.iter().zip(&stream).position(|(a, b)| a != b);
-            bad.map(|i| i / 2 / 480)
+        // Noch langsamer geht nicht: der letzte Edit käme dann nach der Frist der Köpfe.
+        let mut bad = Vec::new();
+        let joined = [2, 10].into_iter().any(|ms| {
+            let stream = play(0.0, Duration::from_millis(ms));
+            let first = memory.iter().zip(&stream).position(|(a, b)| a != b);
+            bad.push(first.map(|i| i / 2 / 480));
+            first.is_none()
         });
-        assert!(bad.contains(&None), "erster Block mit Abweichung: {bad:?}");
+        assert!(joined, "erster Block mit Abweichung: {bad:?}");
     }
 
     #[test]
