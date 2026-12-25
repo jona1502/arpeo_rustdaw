@@ -169,6 +169,8 @@ const LATENCY_SECS: f32 = 0.02;
 const ROAM: f32 = 0.45;
 /// Zu Beginn einer Note bleibt so viel davon, voll wird es nach dieser Zeit. Vibrato beginnt spaeter.
 const ROAM_YOUNG: (f32, f32) = (0.1, 0.1);
+/// In dieser Zeit wird er zur naechsten Note wieder eng.
+const NARROW_SECS: f32 = 0.02;
 /// Kennt "Natuerlich" die Note aus der Melodie, dauert der Wechsel diesen Teil von "Uebergang". Er
 /// beginnt um die Haelfte davon vor der Note, hoechstens um so viele Sekunden.
 const GUIDED_CHANGE: f32 = 0.5;
@@ -364,6 +366,8 @@ pub struct Tuner {
     path: Option<f32>,
     /// Wo der laufende Wechsel auf diesem Weg begann, und vor wie vielen Sekunden.
     turned: (f32, f32),
+    /// Spielraum um den Weg in Halbtoenen.
+    roam: f32,
     /// Noten in Benutzung, Bit 0 ist C.
     notes: u16,
     /// Die letzten Tonhoehen, der mittlere Wert zaehlt.
@@ -438,6 +442,7 @@ impl Tuner {
             guide: Guide::default(),
             path: None,
             turned: (0.0, 0.0),
+            roam: 0.0,
             notes: SCALE_BITS[0],
             heard: [0.0; 3],
             centre: (0.0, 0.0),
@@ -574,7 +579,7 @@ impl Tuner {
             self.centre = (pitch + self.shift, pitch + self.shift);
         }
         if new {
-            (self.turn, self.apart) = (0.0, 0.0);
+            (self.turn, self.apart, self.roam) = (0.0, 0.0, 0.0);
         }
         self.sung = 0.0;
         let Some(note) = self.melody.note() else {
@@ -662,7 +667,10 @@ impl Tuner {
             // Auch nach einem Sprung der Stimme stimmt die alte Korrektur nicht mehr.
             let young = since.min(self.guide.tone());
             let (least, secs) = ROAM_YOUNG;
-            let free = least + (ROAM - least) * ease(young / secs) + tolerance;
+            let free = least + (ROAM - least) * ease(young / secs);
+            // Enger wird er in Ruhe, sonst springt die Korrektur einer Stimme mit Vibrato.
+            self.roam = free.max(self.roam - (ROAM - least) * hop / NARROW_SECS);
+            let free = self.roam + tolerance;
             self.shift = self.shift.clamp(path - free - pitch, path + free - pitch);
         }
         // Ausschlag um die Mitte des korrigierten Tons.

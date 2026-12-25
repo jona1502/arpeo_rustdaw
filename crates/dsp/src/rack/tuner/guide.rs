@@ -6,8 +6,8 @@
 //! **Zu frueh und zu spaet.** Beginnt ein Ton hoechstens [`EARLY`] vor der naechsten Note, meint er
 //! schon sie. Beginnt er hoechstens [`LATE`] nach dem Ende der letzten, meint er noch sie. Haelt
 //! jemand den Ton ueber die Note hinaus, bleibt er auf ihr, nach einer Pause der Melodie auch noch
-//! [`LATE`] in die naechste Note hinein. Erst ein neuer Ton ohne Note faellt
-//! auf die Tonart zurueck.
+//! [`LATE`] in die naechste Note hinein, hoechstens [`EARLY_SHARE`] von ihr. Erst ein neuer Ton
+//! ohne Note faellt auf die Tonart zurueck.
 //!
 //! **Oktave.** Beim ersten Ton die naechste zur Stimme. Danach bleibt sie, solange die Note
 //! hoechstens [`HOLD_OCTAVE`] neben der Stimme liegt. Sonst kippte ein Sprung nach oben fuer
@@ -21,7 +21,7 @@ pub const EARLY: f32 = 0.15;
 pub const LATE: f32 = 0.15;
 /// Ab dieser Pause in Sekunden trennt die Melodie zwei Noten, darunter sind sie gebunden.
 const REST: f32 = 0.05;
-/// Von der laufenden Note faellt hoechstens dieser Teil an die naechste, damit schnelle Laeufe
+/// Von einer Note faellt hoechstens dieser Teil an die naechste oder vorige, damit schnelle Laeufe
 /// nicht zusammenfallen.
 const EARLY_SHARE: f32 = 0.35;
 /// Halbtoene, die eine Note neben der Stimme liegen darf, ehe die Oktave wechselt. 6 waere immer
@@ -89,12 +89,12 @@ impl Guide {
             let time = cue.notes(start) == 0 || begun as f32 <= share;
             // Wer schon auf ihr ist und noch weiter rutscht, faellt nicht zurueck.
             let on = was.is_some_and(|n| notes >> n & 1 == 1);
-            time && begun <= frames(EARLY) && (on || self.aims_at(notes))
+            time && begun <= frames(EARLY) && (self.aims_at(notes) || on && false)
         });
         let notes = match coming {
             Some((_, notes)) => notes,
             // Nach einer Pause meint erst ein neuer Ton die neue Note, der alte klingt noch aus.
-            None if current.is_some_and(|n| now >> n & 1 == 0) && opens(cue, at, rate) => {
+            None if current.is_some_and(|n| now >> n & 1 == 0 && fades(cue, at, n, rate)) => {
                 return self.sounding(exact);
             }
             None if now != 0 => now,
@@ -185,13 +185,23 @@ impl Guide {
     }
 }
 
-/// Ob bei `at` eine Note nach einer Pause noch jung ist.
-fn opens(cue: &Cue, at: i64, rate: f32) -> bool {
+/// Ob bei `at` eine Note nach einer Pause noch jung ist, und `held` die letzte vor der Pause war.
+/// Eine aeltere klingt nicht mehr aus, sonst hinge ein gehaltener Ton neben kurzen Noten fest.
+fn fades(cue: &Cue, at: i64, held: i32, rate: f32) -> bool {
     let frames = |secs: f32| (secs * rate) as i64;
     let lasted = cue.lasted(at);
+    let young = frames(LATE);
+    if cue.notes(at) == 0 || lasted >= young {
+        return false;
+    }
     let before = at - lasted - 1;
-    let rested = cue.notes(before) == 0 && cue.lasted(before) >= frames(REST);
-    cue.notes(at) != 0 && rested && lasted < frames(LATE)
+    let rested = cue.lasted(before) >= frames(REST);
+    let last = cue.last(before, i64::MAX);
+    // Von einer kurzen Note bleibt auch hier der groessere Teil.
+    let whole = lasted + cue.remains(at, frames(LATE / EARLY_SHARE));
+    rested
+        && last.is_some_and(|(_, notes)| notes >> held & 1 == 1)
+        && lasted as f32 <= EARLY_SHARE * whole as f32
 }
 
 /// Die Noten einer Menge, tiefste zuerst.

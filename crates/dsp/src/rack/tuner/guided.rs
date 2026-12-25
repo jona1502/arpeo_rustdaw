@@ -553,13 +553,114 @@ fn melody_colour() {
 /// spaet ist. Gebundene Toene fallen nicht auf die alte Note zurueck.
 #[test]
 fn natural_reaches_the_note_of_the_melody_in_time() {
-    for early in [0.0, 0.1, -0.1] {
-        let all = [41, 53].map(|r| score(false, false, true, Miss::Cents(150.0), early, r));
-        let right = (all[0].right + all[1].right) / 2.0;
-        println!("{early:+} s: {right:.1} %");
-        assert!(right > 95.0, "{early}: {right:.1} %");
-        assert!(all.iter().all(|s| s.clicks == 0));
+    for (live, least) in [(false, 95.0), (true, 92.5)] {
+        for early in [0.0, 0.1, -0.1] {
+            let all = [41, 53].map(|r| score(false, live, true, Miss::Cents(150.0), early, r));
+            let right = (all[0].right + all[1].right) / 2.0;
+            println!("Live {live}, {early:+} s: {right:.1} %");
+            assert!(right > least, "Live {live}, {early}: {right:.1} %");
+            assert!(all.iter().all(|s| s.clicks == 0));
+        }
     }
+}
+
+/// Kurze Noten mit Pausen dazwischen, die Stimme haelt einfach durch: sie macht jede mit.
+#[test]
+fn a_held_voice_follows_short_notes_with_rests() {
+    let x = voice(SR, 2.4, |_| note_hz(52.3));
+    for (secs, rest) in [(0.1, 0.06), (0.12, 0.1), (0.1, 0.2)] {
+        let (long, gap) = ((secs * 48e3) as usize, (rest * 48e3) as usize);
+        let notes: Vec<Written> = [52, 55, 57, 53, 50, 55, 48]
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| (9_600 + i * (long + gap), 9_600 + i * (long + gap) + long, n))
+            .collect();
+        for (hard, live) in [(true, false), (true, true), (false, false), (false, true)] {
+            let y = play(&mut build(hard, live, true), &x, &steps(&notes));
+            let heard = pitches(&y);
+            for &(_, to, note) in &notes {
+                // Die letzten 20 ms der Note.
+                let end = &heard[to / 48 - 20..to / 48];
+                let on = end.iter().filter(|&&v| (v - note as f32).abs() < 0.5);
+                let on = on.count();
+                assert!(
+                    on >= 15,
+                    "Hart {hard}, Live {live}, {secs} s: {note} nur {on} ms"
+                );
+            }
+            assert_eq!(clicks(&y, &x), 0, "Hart {hard}, Live {live}");
+        }
+    }
+}
+
+/// Ein Ton klingt nach einer Pause der Melodie noch in die naechste Note hinein: er bleibt auf
+/// seiner, bis 150 ms vorbei sind.
+#[test]
+fn a_fading_tone_stays_on_its_note_after_a_rest() {
+    let x = voice(SR, 1.5, |_| note_hz(51.0));
+    let notes = [(0, 24_000, 52), (28_800, 72_000, 57)];
+    for hard in [true, false] {
+        let heard = pitches(&play(&mut build(hard, false, true), &x, &steps(&notes)));
+        let on = |ms: std::ops::Range<usize>, note: f32| {
+            heard[ms].iter().all(|v| (v - note).abs() < 0.5)
+        };
+        assert!(on(400..690, 52.0), "Hart {hard}: bleibt");
+        assert!(on(850..1_400, 57.0), "Hart {hard}: wechselt dann doch");
+    }
+}
+
+/// Wer kurz vor der naechsten Note neu ansetzt und dann von ihr weg weiter rutscht, bleibt auf ihr.
+#[test]
+fn a_tone_already_on_the_next_note_does_not_fall_back() {
+    // Hoch gesprungen (das meint die hoehere Note), dann in Schritten hinunter.
+    let x = voice(SR, 1.4, |t| {
+        note_hz(match t {
+            t if t < 0.42 => 50.0,
+            t if t < 0.46 => 53.0,
+            _ => 51.4,
+        })
+    });
+    let notes = [(0, 24_000, 52), (24_000, 67_200, 55)];
+    let heard = pitches(&play(&mut build(true, false, true), &x, &steps(&notes)));
+    let back = heard[465..1_300]
+        .iter()
+        .filter(|v| (**v - 52.0).abs() < 0.5);
+    assert!(back.count() < 10, "{:?}", &heard[430..530]);
+}
+
+/// Mit einer neuen Note wird der Spielraum enger. Die Stimme mit Vibrato springt dabei nicht, die
+/// Korrektur geht kaum groessere Schritte als bei einer ruhigen.
+#[test]
+fn a_new_note_does_not_jerk_the_vibrato() {
+    let worst = |depth: f64| {
+        let mut worst = 0.0f32;
+        for phase in 0..8 {
+            let turn = f64::from(phase) / 8.0;
+            let x = voice(SR, 1.6, |t| {
+                note_hz(52.0 + depth * (std::f64::consts::TAU * (5.5 * t + turn)).sin())
+            });
+            let steps = steps(&[(0, 48_000, 53), (48_000, x.len(), 54)]);
+            let mut fx = build(false, false, true);
+            let spans = [Span {
+                at: 0,
+                song: Some(0),
+            }];
+            let (mut l, mut r) = (x.clone(), x.clone());
+            let mut last = None;
+            for (n, (l, r)) in l.chunks_mut(48).zip(r.chunks_mut(48)).enumerate() {
+                fx.process_cued(l, r, &Cue::new(&steps, &spans, 48 * n as i64));
+                let now = fx.reading().tone.map(|t| t.cents);
+                if let (Some(a), Some(b), true) = (last, now, (900..1_200).contains(&n)) {
+                    worst = worst.max(f32::abs(b - a));
+                }
+                last = now;
+            }
+        }
+        worst
+    };
+    let (calm, sung) = (worst(0.0), worst(0.4));
+    println!("groesster Schritt der Korrektur: {sung:.1} Cent, ruhig {calm:.1}");
+    assert!(sung < calm + 10.0, "{sung:.1} statt {calm:.1} Cent");
 }
 
 /// Das Vibrato der Stimme bleibt neben der Melodie so gross wie auf ihr.
