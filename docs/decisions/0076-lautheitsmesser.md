@@ -41,7 +41,7 @@ Wer einen Song herausgibt, muss seinen wirklichen größten Pegel und seine Laut
 
 ### Zurücksetzen
 
-* Start aus dem Stop und Sprung beginnen eine neue Messung, Stop lässt die Werte stehen, wie beim Master.
+* Start aus dem Stop und ein Sprung in der Wiedergabe beginnen eine neue Messung. Stop lässt die Werte stehen, auch wenn er den Kopf an den Start zurückholt. Dasselbe gilt für die Anzeige am Master, dort löschte dieser Sprung bisher die Werte.
 * "Werte behalten" schaltet das ab. Der Knopf "Zurücksetzen" gilt immer. Steht "Werte behalten" bei einem Messer auf dem Master, behält auch der Master Kanal seine Werte, es ist dieselbe Messung.
 
 ### Ganzen Song messen
@@ -50,7 +50,20 @@ Wer einen Song herausgibt, muss seinen wirklichen größten Pegel und seine Laut
 * Das Ergebnis nennt den größten True Peak, seine Stelle und Integrated. Ändert sich danach das Projekt, ein Regler oder der Master, steht "vor der letzten Änderung" daneben.
 * Auch auf einer Spur misst der Knopf den ganzen Mix.
 
-MESSUNG
+## Messung
+
+Künstliche Signale, Abweichung vom Sollwert:
+
+| Rate | LUFS, Schlagzeug | True Peak, Schlagzeug | True Peak, Prüftöne |
+| --- | --- | --- | --- |
+| 44,1 kHz | +0,004 LU | -0,014 bis +0,005 dB | -0,033 bis +0,015 dB |
+| 48 kHz | 0,000 LU | +0,002 bis +0,004 dB | -0,033 bis +0,015 dB |
+| 96 kHz | -0,001 LU | +0,002 bis +0,003 dB | -0,033 bis +0,015 dB |
+| 192 kHz | +0,004 LU | -0,001 bis 0,000 dB | -0,033 bis +0,015 dB |
+
+* "Schlagzeug" ist ein Signal aus Schlägen, Rauschen und Pausen. Der Sollwert kommt aus einer eigenen Rechnung nach BS.1770 und einer 16fach dichten Suche nach der Spitze. Die Prüftöne liegen bei einem Viertel bis einem Achtel der Rate und verfehlen die Spitze mit ihren Abtastwerten um bis zu 3 dB.
+* Die nachgebildeten Fälle aus EBU Tech 3341 (Lautheit ±0,1 LU, True Peak +0,2/-0,4 dB) und 3342 (Spanne ±1 LU) bestehen. Nicht nachgebildet sind die Fälle mit fünf Kanälen und mit echten Aufnahmen. Die Größe der Stücke ändert nichts am Ergebnis.
+* Derselbe Song über die Anzeige am Master, über "Ganzen Song messen" und aus der exportierten Datei: LUFS auf 0,1 LU, True Peak auf 0,02 dB, die Stelle auf 20 ms gleich.
 
 ## Folgen
 
@@ -61,3 +74,5 @@ MESSUNG
 * In einer Schleife zeigt der Verlauf die Lautheit des letzten Durchgangs und die größte Spitze aller Durchgänge.
 * Integrated ist auf 0,1 LU genau (Histogramm), dafür kostet eine lange Sitzung keinen Speicher.
 * Die Messung des Songs hält den ganzen Mix im Speicher, wie der Export. Eine Datei mit 16 oder 24 Bit kappt, was über 0 dBFS liegt, etwa bei einer Master Lautstärke über 0 dB. Der Messer zeigt den Wert davor.
+* Nach Stop laufen Ausklang und Blende noch in die Messung. Integrated kann dabei um bis zu 0,1 LU sinken, nach nur wenigen Sekunden Wiedergabe auch mehr.
+* Dicht unter der halben Rate liest auch die vierfache Abtastung zu wenig, bei weißem Rauschen rund 0,5 dB, bei einem Ton von 20 kHz und 44,1 kHz im schlimmsten Fall ebenso.
