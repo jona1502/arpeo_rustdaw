@@ -17,7 +17,7 @@
 
 use rustdaw_engine::{Command, Engine, INSERT_SLOTS, InsertKind, InsertTarget, command_queue};
 use rustdaw_io::AudioBuffer;
-use rustdaw_model::{AssetId, Project, Slot, TrackId};
+use rustdaw_model::{AssetId, AutoLane, AutoTarget, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
 use crate::plan_build::{AssetTiming, build_plan, guides};
@@ -80,6 +80,27 @@ pub fn insert_settings(
     Ok(out)
 }
 
+/// Die Automation, die in die Datei gehört, für die Kopie `track` der Spur: nur die Regler ihrer
+/// Effekte. Pegel, Pan, Stumm und Sends liegen hinter der Datei und wirken weiter live, hier
+/// ersetzten sie sonst den Render Pegel und zählten doppelt.
+fn insert_lanes(lanes: &[AutoLane], copy: TrackId) -> Vec<AutoLane> {
+    lanes
+        .iter()
+        .filter_map(|lane| {
+            let AutoTarget::Insert { slot, param, .. } = lane.target else {
+                return None;
+            };
+            let mut lane = lane.clone();
+            lane.target = AutoTarget::Insert {
+                track: copy,
+                slot,
+                param,
+            };
+            Some(lane)
+        })
+        .collect()
+}
+
 /// Rendert die Spur `track` des Projekts vor Fader und Pan, ab Tick 0 bis zum Ende der Clips und
 /// dem Ausklang der Inserts, bei der Rate `sample_rate`. `audio` liefert die Puffer der
 /// Audio Clips (im Speicher, nie als Strom), `rack` die Plugins, `progress` bekommt Werte von 0 bis 1.
@@ -102,11 +123,14 @@ pub fn render_track(
     left.sends = Default::default();
     left.mute = false;
     left.solo = false;
+    left.lanes = insert_lanes(&source.lanes, left.id);
     let mut right = left.clone();
     right.id = TrackId(left.id.0.wrapping_add(1));
+    right.lanes = insert_lanes(&source.lanes, right.id);
     let mut sub = project.clone();
     sub.tracks = vec![left, right];
     sub.master_inserts = std::array::from_fn(|_| Slot::Empty);
+    sub.master_lanes.clear();
     sub.loop_range = None;
     // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
     sub.active_pad = None;
@@ -577,12 +601,8 @@ mod tests {
     #[test]
     fn automation_sounds_the_same_frozen_and_live() {
         let track = TrackId(0);
-        let volume = lane(
-            1,
-            AutoTarget::TrackVolume(track),
-            &[(0, -24.0), (5_000, -3.0)],
-        );
-        let pan = lane(2, AutoTarget::TrackPan(track), &[(0, -0.8), (5_000, 0.8)]);
+        let volume = lane(1, AutoTarget::TrackVolume(track), &[(0, 0.3), (5_000, 0.8)]);
+        let pan = lane(2, AutoTarget::TrackPan(track), &[(0, 0.1), (5_000, 0.9)]);
         let mute = lane(3, AutoTarget::TrackMute(track), &[(0, 0.0), (3_000, 1.0)]);
         let mix = AutoTarget::Insert {
             track,
@@ -590,7 +610,7 @@ mod tests {
             param: ParamId(2),
         };
         let mix = lane(4, mix, &[(0, 0.0), (5_000, 1.0)]);
-        let master = lane(5, AutoTarget::MasterVolume, &[(0, -12.0), (5_000, 0.0)]);
+        let master = lane(5, AutoTarget::MasterVolume, &[(0, 0.4), (5_000, 0.8)]);
         let cases = [
             ("Pegel", vec![volume.clone()], vec![]),
             ("Pan", vec![pan], vec![]),

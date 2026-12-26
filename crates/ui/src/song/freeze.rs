@@ -17,8 +17,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustdaw_model::{
-    AssetId, Clip, ClipContent, ClipId, Fades, INSERT_SLOTS, Project, Slot, Tick, Track, TrackId,
-    TrackKind,
+    AssetId, AutoLane, AutoMode, AutoTarget, Clip, ClipContent, ClipId, Fades, INSERT_SLOTS,
+    Project, Slot, Tick, Track, TrackId, TrackKind,
 };
 
 use crate::fx_params::FxKind;
@@ -164,9 +164,18 @@ impl FrozenTracks {
 /// `None` für eine Spur, die es nicht gibt.
 pub fn track_hash(project: &Project, track: TrackId, leads: &Leads) -> Option<u64> {
     let t = project.track(track)?;
-    let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, project.tempo_map);
+    let mut text = format!(
+        "{FORMAT}|{:?}|{:?}|{:?}",
+        t.kind, t.inserts, project.tempo_map
+    );
     for c in &t.clips {
         text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
+    }
+    // Regler der Effekte stecken in der Datei, die Automation des Mixers wirkt live.
+    let baked =
+        |l: &&AutoLane| l.mode != AutoMode::Off && matches!(l.target, AutoTarget::Insert { .. });
+    for lane in t.lanes.iter().filter(baked) {
+        text.push_str(&format!("|{:?}", (lane.target, &lane.points)));
     }
     for (slot, source) in leads.of(t) {
         let notes = melody(project, source);
@@ -176,6 +185,10 @@ pub fn track_hash(project: &Project, track: TrackId, leads: &Leads) -> Option<u6
     }
     Some(fnv1a(text.as_bytes()))
 }
+
+/// Stand der Rechnung, geht in jeden Hash ein. Eine Datei aus einem älteren Stand klingt nicht wie
+/// die Spur, sie läuft dann live, bis sie neu eingefroren wird. 2: ohne Automation des Mixers.
+const FORMAT: u32 = 2;
 
 /// FNV 1a, 64 Bit: stabil über Läufe, anders als der `DefaultHasher`.
 fn fnv1a(bytes: &[u8]) -> u64 {
