@@ -62,12 +62,9 @@ pub fn over_limit(notes: &[Note], limit: Option<Tick>) -> usize {
 
 /// Hinweis, dass `count` Noten vor dem nächsten Clip keinen Platz haben.
 pub fn room_hint(count: usize) -> String {
-    let what = if count == 1 {
-        "1 Note passt".to_owned()
-    } else {
-        format!("{count} Noten passen")
-    };
-    format!("{what} nicht ganz vor den nächsten Clip der Spur")
+    let what = if count == 1 { "Note" } else { "Noten" };
+    // Das Wichtigste zuerst, in einem schmalen Fenster ist die Meldung gekürzt.
+    format!("Kein Platz vor dem nächsten Clip: {count} {what}")
 }
 
 /// Ob der Zeiger den Griff am Clipende trifft. `x` ab dem linken Rand des Rasters, `y` ab dem
@@ -183,8 +180,8 @@ mod tests {
         let notes = [note(0, 100), note(100, 101), note(300, 10)];
         assert_eq!(over_limit(&notes, Some(Tick(200))), 2);
         assert_eq!(over_limit(&notes, None), 0);
-        assert!(room_hint(1).starts_with("1 Note passt"));
-        assert!(room_hint(2).starts_with("2 Noten passen"));
+        assert!(room_hint(1).ends_with("nächsten Clip: 1 Note"));
+        assert!(room_hint(2).ends_with("2 Noten"));
     }
 
     #[test]
