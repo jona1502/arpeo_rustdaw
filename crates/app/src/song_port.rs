@@ -647,6 +647,8 @@ mod tests {
             });
             snapshot
         };
+        // Wie lange der letzte Edit nach dem Verschieben kam, in Wanduhr Zeit.
+        let gap = std::cell::Cell::new(Duration::ZERO);
         let play = |stream_seconds: f64, pace: Duration| {
             let mut loader = ClipLoader::new(48_000, DEFAULT_WORKERS).unwrap();
             loader.set_stream_threshold(stream_seconds);
@@ -672,9 +674,14 @@ mod tests {
             };
             render(&mut engine, 100, true);
             // Eine Sekunde ist gespielt (Tick 1920), der Clip rückt schnell zweimal weiter.
+            let mut moved = Instant::now();
             for (revision, start, tick) in [(2, 480, 1_920), (3, 240, 1_920), (4, 240, 2_650)] {
+                if revision == 3 {
+                    moved = Instant::now();
+                }
                 o.receive(at(revision, start, Some(tick)));
                 assert!(tx.set_plan(o.next_plan().expect("Plan")).is_ok());
+                gap.set(moved.elapsed());
                 // Schneller als der Lese Thread: hier hilft nur das Stück im Speicher.
                 render(&mut engine, 8, false);
                 if revision == 3 {
@@ -690,15 +697,30 @@ mod tests {
         let from = 2 * 480 * 100;
         assert!(memory[from..].iter().any(|v| v.abs() > 0.01));
         // Braucht der Lese Thread auf einem vollen Rechner länger, spielt die Engine langsamer.
-        // Noch langsamer geht nicht: der letzte Edit käme dann nach der Frist der Köpfe.
+        // Steht der Test so lange, dass der letzte Edit nach der Frist der Köpfe kommt, sagt der
+        // Lauf nichts aus und wird wiederholt.
         let mut bad = Vec::new();
-        let joined = [2, 10].into_iter().any(|ms| {
-            let stream = play(0.0, Duration::from_millis(ms));
+        let mut late = 0;
+        let joined = loop {
+            let pace = if bad.len() % 2 == 0 { 2 } else { 10 };
+            let stream = play(0.0, Duration::from_millis(pace));
             let first = memory.iter().zip(&stream).position(|(a, b)| a != b);
+            if first.is_none() {
+                break true;
+            }
+            if gap.get() > Duration::from_millis(600) && late < 10 {
+                late += 1;
+                continue;
+            }
             bad.push(first.map(|i| i / 2 / 480));
-            first.is_none()
-        });
-        assert!(joined, "erster Block mit Abweichung: {bad:?}");
+            if bad.len() == 2 {
+                break false;
+            }
+        };
+        assert!(
+            joined,
+            "erster Block mit Abweichung: {bad:?}, zu spät: {late}"
+        );
     }
 
     #[test]

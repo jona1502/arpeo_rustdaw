@@ -1452,6 +1452,12 @@ mod tests {
 
     // Hängender Stream
 
+    /// Die Antwort auf den Neustart. Der Thread dafür kann schon fertig sein, bevor der Aufruf
+    /// zurückkehrt, der ihn startet, dann steht sie in `got`.
+    fn answer(c: &AudioController, got: Vec<AudioEvent>) -> Vec<AudioEvent> {
+        if got.is_empty() { wait(c) } else { got }
+    }
+
     #[test]
     fn a_stalled_stream_is_restarted_with_the_running_selection() {
         let (c, _core, _old) = controller(None);
@@ -1464,7 +1470,7 @@ mod tests {
         assert!(got.is_empty(), "noch keine Frist um");
         c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
         // "Intern" gibt es nicht: der Neustart scheitert und sagt es, ohne Fenster Fehler.
-        let events = wait(&c);
+        let events = answer(&c, got);
         let [AudioEvent::Notice(message)] = events.as_slice() else {
             panic!("{events:?}");
         };
@@ -1481,8 +1487,7 @@ mod tests {
         c.poll_at(t0, &mut |e| got.push(e));
         assert!(got.is_empty(), "noch keine Frist um");
         c.poll_at(t0 + crate::bridge::STALL_TIMEOUT, &mut |e| got.push(e));
-        assert!(c.state.borrow().apply.is_some(), "Neustart unterwegs");
-        let events = wait(&c);
+        let events = answer(&c, got);
         assert!(
             matches!(events.as_slice(), [AudioEvent::Notice(m)] if m.contains("Intern")),
             "{events:?}"
