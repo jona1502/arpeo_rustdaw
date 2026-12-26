@@ -1709,12 +1709,14 @@ fn input_monitoring_neither_allocates_nor_frees_in_push_or_render() {
     engine.render(&mut small);
     let (before, freed) = (allocs(), frees());
     // Mal zu viel, mal zu wenig Eingang: Ueberlauf, Drift Verwerfen und Halten kommen vor.
-    for i in 0..300 {
+    for i in 0..300u16 {
         input.push(&block, 2);
         if i % 3 == 0 {
             input.push(&block, 2);
             input.push(&block, 1);
         }
+        // Ein anderer Eingang der Spur mitten im Lauf.
+        ctl.set_source(1, i % 4, i % 2);
         engine.render(&mut small);
         if i % 5 == 0 {
             engine.render(&mut large);
