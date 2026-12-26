@@ -254,7 +254,13 @@ impl Shell {
     ) {
         self.export.job = None;
         let text = match result {
-            Ok(files) => exported_message(&files),
+            Ok(files) => {
+                let done = exported_message(&files);
+                match lowered_message(progress.stems_lowered()) {
+                    Some(lowered) => format!("{lowered}. {done}"),
+                    None => done,
+                }
+            }
             Err(_) if progress.is_cancelled() => "Export abgebrochen".to_owned(),
             Err(e) => {
                 if let Some((dialog, _)) = &self.export.dialog {
@@ -269,6 +275,14 @@ impl Shell {
         self.status = Some((text.into(), Instant::now()));
         cx.notify();
     }
+}
+
+/// Hinweis, wenn alle Stems um `db` leiser geschrieben wurden.
+fn lowered_message(db: f32) -> Option<String> {
+    let db = (db > 0.0).then(|| format!("{db:.1}").replace('.', ","))?;
+    Some(format!(
+        "Alle Stems {db} dB leiser, damit nichts übersteuert"
+    ))
 }
 
 /// Meldung nach dem Export: die erste Datei und wie viele dazukamen.
