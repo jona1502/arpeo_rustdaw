@@ -366,6 +366,81 @@ fn only_stems_with_tail_have_one_length_and_no_song_beside_them() {
     assert!(run(&r).unwrap_err().contains("Keine Spur"));
 }
 
+/// Übersteuert ein Stem, werden alle um dasselbe leiser: nichts wird abgeschnitten, und das
+/// Verhältnis bleibt. Der Song daneben und 32 Bit Fließkomma behalten ihren Pegel.
+#[test]
+fn one_loud_stem_lowers_all_stems_by_the_same_amount() {
+    let dir = tmp("loud");
+    let mut r = request(&dir, tone);
+    with_stems(&mut r);
+    r.settings.dry = true;
+    let mut p = (*r.project).clone();
+    // Aus 0,3 wird knapp 1,2, die zweite Spur bleibt bei 0,15.
+    if let ClipContent::Audio { gain_db, .. } = &mut p.tracks[0].clips[0].content {
+        *gain_db = 12.0;
+    }
+    r.project = Arc::new(p);
+    let export = |r: &ExportRequest| {
+        let progress = ExportProgress::new();
+        let files = FileExporter::new(None).export(r, &progress).unwrap();
+        let files: Vec<AudioBuffer> = files.iter().map(|f| read(f)).collect();
+        (files, progress.stems_lowered())
+    };
+    let peak = |b: &AudioBuffer| b.left.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let (float, lowered) = export(&r);
+    assert_eq!(lowered, 0.0);
+    assert!((peak(&float[1]) - 1.194).abs() < 0.01, "{}", peak(&float[1]));
+
+    let ceiling = 10f32.powf(-0.1 / 20.0);
+    let factor = ceiling / peak(&float[1]);
+    for (format, depth, tail) in [
+        (ExportFormat::Wav, ExportDepth::Pcm16, true),
+        (ExportFormat::Wav, ExportDepth::Pcm24, false),
+        (ExportFormat::Flac, ExportDepth::Pcm24, false),
+    ] {
+        r.settings.format = format;
+        r.settings.depth = depth;
+        r.settings.tail = tail;
+        let (got, lowered) = export(&r);
+        let db = -20.0 * factor.log10();
+        assert!((lowered - db).abs() < 0.01, "{lowered} statt {db}");
+        for (k, by) in [(0, 1.0), (1, factor), (2, factor)] {
+            for (a, b) in float[k].left.iter().zip(&got[k].left) {
+                assert!((a * by - b).abs() < 1e-4, "Datei {k}: {a} {b}");
+            }
+        }
+        assert!((peak(&got[1]) - ceiling).abs() < 1e-4);
+    }
+
+    // Ein einzelner Stem und ein Stem mit Effekten.
+    r.settings.content = ExportContent::Stems;
+    r.settings.stem_tracks.truncate(1);
+    let (got, _) = export(&r);
+    assert!((peak(&got[0]) - ceiling).abs() < 1e-4);
+    r.settings.dry = false;
+    r.master_gain = 2.0;
+    let (got, lowered) = export(&r);
+    assert!(lowered > 0.0);
+    assert!((peak(&got[0]) - ceiling).abs() < 1e-4);
+}
+
+/// Was gerade noch passt, bleibt, wie es ist.
+#[test]
+fn stems_that_fit_keep_their_level() {
+    let dir = tmp("fits");
+    let mut r = request(&dir, |i| if i % 100 < 50 { 1.0 } else { -1.0 });
+    with_stems(&mut r);
+    r.settings.depth = ExportDepth::Pcm24;
+    r.settings.dry = true;
+    let progress = ExportProgress::new();
+    let files = FileExporter::new(None).export(&r, &progress).unwrap();
+    assert_eq!(progress.stems_lowered(), 0.0);
+    let peak = read(&files[1]).left[1_000..40_000]
+        .iter()
+        .fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!((peak - 1.0).abs() < 1e-3, "{peak}");
+}
+
 /// Ohne Effekte steht in der Datei der Clip, wie er importiert wurde.
 #[test]
 fn dry_stems_hold_the_clip_without_fader_and_effects() {
