@@ -89,7 +89,7 @@ impl Guide {
             let time = cue.notes(start) == 0 || begun as f32 <= share;
             // Wer schon auf ihr ist und noch weiter rutscht, faellt nicht zurueck.
             let on = was.is_some_and(|n| notes >> n & 1 == 1);
-            time && begun <= frames(EARLY) && (self.aims_at(notes) || on && false)
+            time && begun <= frames(EARLY) && (on || self.aims_at(notes))
         });
         let notes = match coming {
             Some((_, notes)) => notes,
