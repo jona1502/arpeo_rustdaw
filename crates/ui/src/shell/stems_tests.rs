@@ -397,3 +397,32 @@ fn stems_moved_during_the_detection_stay_as_they_are(cx: &mut TestAppContext) {
     let text = status(&shell, cx);
     assert!(text.contains("schon bearbeitet"), "{text}");
 }
+
+/// Ein selbst gewähltes Tempo gilt: niemand dehnt oder verschiebt die Stems, auch nicht in einem
+/// Projekt, das schon Audio hat.
+#[gpui::test]
+fn with_an_own_tempo_stems_stay_untouched(cx: &mut TestAppContext) {
+    let song = [
+        file("drums_100bpm.wav", 180.0, 0.3, Some((100.0, 0.3, 0.95))),
+        file("vocals_100bpm.wav", 180.0, 21.0, Some((131.0, 21.7, 0.8))),
+    ];
+    for with_audio in [false, true] {
+        let mut files = song.to_vec();
+        files.push(LOOP);
+        let (shell, link, cx) = open(files, &mut *cx);
+        if with_audio {
+            drop_files(&shell, &[LOOP.name], Tick::ZERO, cx);
+        }
+        shell.update(cx, |shell, cx| shell.set_own_tempo(Tick::ZERO, 120.0, cx));
+        drop_files(&shell, &names(&song), Tick::ZERO, cx);
+        let place = shared_place(&shell, &song, cx);
+        assert_eq!(place, (Tick::ZERO, Tick::ZERO), "Audio: {with_audio}");
+        for f in &song {
+            let (_, path) = clip(&shell, f.name.trim_end_matches(".wav"), cx);
+            assert_eq!(path, format!("/song/{}", f.name));
+        }
+        assert_ne!(bpm(&link), Some(100.0));
+        let text = status(&shell, cx);
+        assert!(text.contains("ein Tempo 120 BPM"), "{text}");
+    }
+}
