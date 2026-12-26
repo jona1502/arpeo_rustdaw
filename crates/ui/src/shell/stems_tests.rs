@@ -143,6 +143,11 @@ fn drop_files(shell: &Entity<Shell>, names: &[&str], tick: Tick, cx: &mut Visual
     cx.run_until_parked();
 }
 
+/// Der Pfad einer abgelegten Datei, mit den Trennern des Systems.
+fn song_path(name: &str) -> String {
+    Path::new("/song").join(name).display().to_string()
+}
+
 /// Legt die Dateien ab, ohne auf das Ergebnis zu warten.
 fn drop_at(shell: &Entity<Shell>, names: &[&str], target: DropTarget, cx: &mut VisualTestContext) {
     let paths = names.iter().map(|n| Path::new("/song").join(n)).collect();
@@ -311,7 +316,7 @@ fn stems_are_stretched_together_in_one_step(cx: &mut TestAppContext) {
     );
     for f in &song {
         let (_, path) = clip(&shell, f.name.trim_end_matches(".wav"), cx);
-        assert_eq!(path, format!("/song/{}", f.name));
+        assert_eq!(path, song_path(f.name));
     }
 }
 
@@ -331,7 +336,7 @@ fn one_failed_stretch_leaves_all_stems(cx: &mut TestAppContext) {
         (Tick(16 * PPQ), Tick::ZERO)
     );
     let (_, path) = clip(&shell, "drums_100bpm", cx);
-    assert_eq!(path, "/song/drums_100bpm.wav");
+    assert_eq!(path, song_path("drums_100bpm.wav"));
     let text = status(&shell, cx);
     assert!(text.contains("defekt"), "{text}");
 }
@@ -430,7 +435,7 @@ fn with_an_own_tempo_stems_stay_untouched(cx: &mut TestAppContext) {
         assert_eq!(place, (Tick::ZERO, Tick::ZERO), "Audio: {with_audio}");
         for f in &song {
             let (_, path) = clip(&shell, f.name.trim_end_matches(".wav"), cx);
-            assert_eq!(path, format!("/song/{}", f.name));
+            assert_eq!(path, song_path(f.name));
         }
         assert_ne!(bpm(&link), Some(100.0));
         let text = status(&shell, cx);
@@ -473,7 +478,7 @@ fn a_loop_of_another_tempo_is_not_a_stem_of_two_pads(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let bar = Tick(16 * PPQ);
         for pad in ["padA", "padB"] {
-            let want = (bar, Tick::ZERO, format!("/song/{pad}.wav"));
+            let want = (bar, Tick::ZERO, song_path(&format!("{pad}.wav")));
             assert_eq!(place(&shell, pad, cx), want);
         }
         let ratio = 100.0 / 120.0;
@@ -534,7 +539,7 @@ fn another_tempo_during_the_stretch_leaves_the_stems(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     for name in ["drums_100bpm", "bass_100bpm"] {
-        assert_eq!(place(&shell, name, cx).2, format!("/song/{name}.wav"));
+        assert_eq!(place(&shell, name, cx).2, song_path(&format!("{name}.wav")));
     }
     let text = status(&shell, cx);
     assert!(text.contains("Tempo inzwischen geändert"), "{text}");
@@ -627,7 +632,7 @@ fn eight_stems_share_one_shift_and_one_stretch(cx: &mut TestAppContext) {
         for f in &song {
             let (_, path) = clip(&shell, f.name.trim_end_matches(".wav"), cx);
             let want = if ratio == 1.0 {
-                format!("/song/{}", f.name)
+                song_path(f.name)
             } else {
                 format!("{ratio}|{}", f.name)
             };
