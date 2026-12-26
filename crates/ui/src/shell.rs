@@ -761,6 +761,9 @@ impl ShellState {
     }
 }
 
+pub(crate) mod bpm_entry;
+#[cfg(test)]
+mod bpm_entry_tests;
 mod chains;
 #[cfg(test)]
 mod clip_place_tests;
@@ -927,6 +930,10 @@ pub struct Shell {
     prefs: Rc<dyn Preferences>,
     /// Das offene Fenster "BPM automatisch erkennen?" samt Abo, `None` wenn geschlossen.
     bpm_dialog: Option<(Entity<BpmDialog>, Subscription)>,
+    /// Das Tempo wird gerade in der Transportleiste eingetippt.
+    bpm_entry: Option<bpm_entry::BpmEntry>,
+    /// Vom Nutzer selbst gewähltes Tempo, es gilt vor Auto BPM.
+    own_tempo: Option<bpm_entry::OwnTempo>,
     /// Die Dateien, nach denen gefragt werden soll. Das Fenster öffnet beim nächsten Zeichnen
     /// (dort gibt es das Fenster für den Fokus), und es gehört zu diesen Dateien.
     bpm_request: Option<Vec<PathBuf>>,
@@ -1268,6 +1275,8 @@ impl Shell {
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
             bpm_dialog: None,
+            bpm_entry: None,
+            own_tempo: None,
             bpm_request: None,
             stretch_dialog: None,
             stretch_request: None,
@@ -1815,6 +1824,14 @@ impl Shell {
         let targets = self.song_page.read(cx).imported_clips();
         if warp && self.song_page.read(cx).has_audio_besides(&targets) {
             self.warp_imported(targets, cx);
+            cx.notify();
+            return;
+        }
+        // Ein selbst gewähltes Tempo bleibt, das Audio auch: ohne Frage und ohne Erkennung.
+        if self.chrome.auto_bpm
+            && let Some(message) = self.own_tempo_message(cx)
+        {
+            self.status = Some((message.into(), Instant::now()));
             cx.notify();
             return;
         }
@@ -3756,6 +3773,7 @@ impl Shell {
         self.state.nudge_bpm(delta, |bpm| {
             page.update(cx, |page, cx| page.change_tempo(bpm, cx))
         });
+        self.keep_own_tempo(cx);
         self.forward_events(cx);
         cx.notify();
     }
@@ -4007,6 +4025,7 @@ impl Render for Shell {
                 docks: self.docks,
                 snap: self.song_page.read(cx).snap(cx),
                 bpm_answer: self.prefs.bpm_answer(),
+                bpm_entry: self.bpm_entry.as_ref(),
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
                 full_mixer: self.full_mixer_open,
             },

@@ -93,7 +93,7 @@ pub struct ChromeState {
     /// Format der Zeitanzeige, ein Klick darauf schaltet weiter.
     pub time_format: TimeFormat,
     /// Auto BPM an (Vorgabe). Bei "an" fragt die Shell nach einem Audio Import, ob das Tempo erkannt
-    /// werden soll (siehe `bpm_ask`). Eine Tempo Erkennung gibt es noch nicht.
+    /// werden soll (siehe `bpm_ask`), außer der Nutzer hat sein Tempo selbst gewählt.
     pub auto_bpm: bool,
     /// Offenes Popup der Transportleiste.
     pub popup: Option<TransportPopup>,
