@@ -736,4 +736,52 @@ mod tests {
             }
         }
     }
+
+    /// Dasselbe mit weichem Einsatz, tiefem Ton und Uebersprechen zwischen den Schlaegen: der Pegel
+    /// waechst dann von Sample zu Sample nur wenig.
+    #[test]
+    fn hits_with_a_soft_onset_stay_fast_while_the_threshold_moves() {
+        let mut found = Vec::new();
+        for hz in [50.0, 200.0, 1_000.0] {
+            for onset in [0.001, 0.003, 0.01] {
+                for floor in [0.0, 0.01, 0.02] {
+                    for ratio in [4.0, 100.0] {
+                        let input: Vec<f32> = (0..48_000)
+                            .map(|i| {
+                                let t = (i % 6_000) as f32 / SR;
+                                let level = 0.5 * 10f32.powf(-t / 0.02) * (t / onset).min(1.0);
+                                level * (TAU * hz * t).sin()
+                                    + floor * (TAU * 307.0 * i as f32 / SR).sin()
+                            })
+                            .collect();
+                        let play = |moving: bool| {
+                            let mut g = Gate::new(SR);
+                            g.set_attack_ms(0.5);
+                            g.set_hold_ms(5.0);
+                            g.set_release_ms(20.0);
+                            g.set_ratio(ratio);
+                            let (mut l, mut r) = (input.clone(), input.clone());
+                            let blocks = l.chunks_mut(64).zip(r.chunks_mut(64));
+                            for (n, (l, r)) in blocks.enumerate() {
+                                let sway = if moving { (n as f32 * 0.3).sin() } else { 0.0 };
+                                g.set_threshold_db(-30.0 + sway);
+                                g.process(l, r);
+                            }
+                            l
+                        };
+                        let (still, moving) = (play(false), play(true));
+                        for hit in 1..8 {
+                            // Die ersten 6 ms.
+                            let part = hit * 6_000..hit * 6_000 + 288;
+                            let share = rms(&moving[part.clone()]) / rms(&still[part]);
+                            if share < 0.9 {
+                                found.push((hz, onset, floor, ratio, hit, share));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{} Schlaege: {found:?}", found.len());
+    }
 }
