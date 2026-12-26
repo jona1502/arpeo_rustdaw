@@ -25,6 +25,15 @@ Der Song muss als Datei herauskommen, so wie er klingt. Der Eintrag "Exportieren
 * FLAC in 16 oder 24 Bit, mit denselben Samples (samt Dither) wie das WAV gleicher Auflösung.
 * Der FLAC Encoder ist ein eigener, kleiner in `rustdaw-io`, ohne neue Abhängigkeit (TECHSTACK.md lässt die Wahl offen): feste Vorhersager, Rice Codes, Stereo Aufteilung, MD5 und Prüfsummen nach RFC 9639. Geprüft wird bit für bit mit symphonia.
 
+### MP3
+
+* Die Encoder stehen unter der LGPL, Arpeo linkt keinen und liefert keinen mit. Ein Programm aus `PATH` packt: `lame`, sonst `ffmpeg`. Im Paket für Arch steht `lame` unter `optdepends`.
+* Es läuft als eigener Prozess und bekommt den Ton über seine Standardeingabe, 24 Bit und auf den Bereich begrenzt wie beim WAV. Der Name der Zieldatei geht als ein Argument hinein, nie über eine Shell.
+* Feste Bitrate von 320 (Vorgabe), 256, 192 oder 128 kbit/s bei 44,1 oder 48 kHz. Der Name der Datei nennt die Bitrate statt der Auflösung.
+* Fehlt das Programm, ist MP3 im Fenster zu sehen, aber gesperrt, mit dem Hinweis, welches Paket fehlt. Geprüft wird beim Öffnen des Fensters.
+* Abbrechen beendet den Prozess und wartet auf sein Ende, erst dann verschwinden die Zwischendateien. Meldet das Programm Erfolg, muss die Datei trotzdem die Länge haben, die die Bitrate verlangt.
+* Fehler nennen das Programm und seine letzten Worte. Eine volle Platte erkennt Arpeo selbst, `lame` nennt sie nicht.
+
 ### Stems
 
 * Zusätzlich eine Datei je hörbarer Spur (Mute und Solo gelten), alle so lang wie der Mix.
@@ -41,6 +50,9 @@ Der Song muss als Datei herauskommen, so wie er klingt. Der Eintrag "Exportieren
 
 ## Folgen
 
+* MP3 verändert die Spitzen. Ein lautes Testsignal mit -0,3 dBFS lag danach bei bis zu +1,6 dBFS, ein Player kann dort übersteuern. Der Export senkt nichts ab, wer sicher gehen will, lässt am Master mehr Platz.
+* `lame` macht 192 kbit/s um 0,3 dB und 128 kbit/s um 0,4 dB leiser, damit weniger übersteuert. Das bleibt so.
+* MP3 trägt keine Angaben wie Titel und Interpret, das Projekt hat dafür keine Felder.
 * Ein Export mit Stems rechnet den Song je Spur einmal, bei vielen Spuren dauert das entsprechend.
 * Ein einzelner Stem über -0,3 dBFS läuft in den Begrenzer, die Summe weicht dann vom Mix ab.
 * Lange Songs brauchen den Platz aller Dateien und des Ergebnisses im Speicher.
