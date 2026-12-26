@@ -219,6 +219,31 @@ mod tests {
     }
 
     #[test]
+    fn the_title_names_the_track_and_what_plays_it() {
+        use rustdaw_model::{PluginRef, Slot};
+        let mut p = project();
+        let title = |p: &Project| track_title(p, TrackId(0)).expect("Spur");
+        assert_eq!(title(&p), ("Keys".into(), BUILTIN_INSTRUMENT.into()));
+        let slot = |name: &str, instrument| Slot::Plugin {
+            name: name.into(),
+            bypass: false,
+            external: Some(PluginRef {
+                id: name.into(),
+                path: Default::default(),
+                instance: 1,
+                instrument,
+                cables: Default::default(),
+            }),
+        };
+        // Ein Effekt spielt keine Noten, das Instrument dahinter schon.
+        p.tracks[0].inserts[0] = slot("Hall", false);
+        assert_eq!(title(&p).1, BUILTIN_INSTRUMENT);
+        p.tracks[0].inserts[1] = slot("Surge XT", true);
+        assert_eq!(title(&p).1, "Surge XT");
+        assert_eq!(track_title(&p, TrackId(9)), None);
+    }
+
+    #[test]
     fn a_missing_clip_gives_no_ghosts() {
         let p = ghost_project();
         assert!(ghost_notes(&p, TrackId(0), ClipId(99)).is_empty());
