@@ -12,7 +12,7 @@ use rustdaw_model::ClipId;
 
 use crate::song::align::is_reliable;
 use crate::song::stretch::{bpm_from_name, stretch_ratio};
-use crate::tempo_detect::{BeatInfo, TempoDetector, file_names};
+use crate::tempo_detect::{BeatInfo, ClipBeats, TempoDetector, file_names};
 
 /// Unterschied zum Projekt Tempo, ab dem gedehnt wird (0,5 %).
 pub const TOLERANCE: f64 = 0.005;
@@ -90,6 +90,50 @@ pub fn scale_beats(beats: &BeatInfo, ratio: f64) -> BeatInfo {
     }
 }
 
+/// So viel darf ein Loop von einer ganzen Zahl von Takten abweichen, in Sekunden.
+const WHOLE_BARS_SECONDS: f64 = 0.03;
+
+/// Ob eine Datei beim Tempo `bpm` ganze Takte lang ist, auf 30 ms genau. Lange Dateien
+/// nie, ein ganzer Song passt nur zufällig.
+pub fn fills_whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> bool {
+    let bar_seconds = 60.0 / bpm * f64::from(beats_per_bar);
+    let bars = (seconds / bar_seconds).round();
+    let whole = (seconds - bars * bar_seconds).abs() <= WHOLE_BARS_SECONDS;
+    seconds <= MAX_LOOP_SECONDS && bars >= 1.0 && whole
+}
+
+/// Die Schläge einer Datei, die beim Tempo `bpm` ganze Takte lang ist: sie ist auf Takte
+/// geschnitten, also ist ihr Anfang die Eins. Welcher Schlag darin der stärkste ist, zählt dann
+/// nicht (ein Bass spielt oft nicht auf der Eins). `None` für jede andere und für lange Dateien.
+pub fn whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> Option<BeatInfo> {
+    fills_whole_bars(seconds, bpm, beats_per_bar).then(|| BeatInfo {
+        first_downbeat: 0.0,
+        first_audible: 0.0,
+        bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
+        confidence: 1.0,
+        downbeat_confidence: 1.0,
+        beat_count: (seconds * bpm / 60.0).round() as u32,
+    })
+}
+
+/// Setzt für jeden Clip in `clips`, der beim Tempo `bpm` ganze Takte lang ist, die Eins an seinen
+/// Anfang (siehe [`whole_bars`]). Ohne sichere Schläge bleibt er, wie er ist: ein One-Shot oder ein
+/// Stück Gesang liegt da, wo der Nutzer es hingelegt hat.
+pub fn start_whole_bars_on_one(
+    clips: &mut [ClipBeats],
+    targets: &[WarpTarget],
+    bpm: f64,
+    beats_per_bar: u32,
+) {
+    for clip in clips {
+        let target = targets.iter().find(|t| t.clip == clip.clip);
+        let whole = target.and_then(|t| whole_bars(t.duration_seconds, bpm, beats_per_bar));
+        if clip.beats.as_ref().is_some_and(is_reliable) {
+            clip.beats = whole.or(clip.beats);
+        }
+    }
+}
+
 /// Entscheidet für eine Datei, siehe [`WarpPlan`].
 pub fn plan_for(
     detector: &dyn TempoDetector,
@@ -125,7 +169,11 @@ pub fn plan_for(
     if name.is_none() && beats.is_none() {
         return WarpPlan::Skip(SkipReason::Unsure);
     }
-    WarpPlan::Stretch { source_bpm, beats }
+    let whole = whole_bars(target.duration_seconds, source_bpm, beats_per_bar);
+    WarpPlan::Stretch {
+        source_bpm,
+        beats: beats.map(|beats| whole.unwrap_or(beats)),
+    }
 }
 
 /// Plan für alle Dateien einer Ablage. Die Datei `except` (die, die das Projekt Tempo setzt)
@@ -212,6 +260,7 @@ mod tests {
                 bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
                 confidence: self.confidence,
                 downbeat_confidence: 0.9,
+                beat_count: 64,
             })
         }
     }
@@ -238,6 +287,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_whole_bars_begins_on_the_one() {
+        // Vier Takte bei 92 BPM.
+        let four = 4.0 * 4.0 * 60.0 / 92.0;
+        for (seconds, whole) in [
+            (four, true),
+            (four + 0.02, true),
+            (four + 0.1, false),
+            (four * 1.125, false),
+            (0.01, false),
+            // Ein ganzer Song kann zufällig passen.
+            (four * 10.0, false),
+        ] {
+            assert_eq!(whole_bars(seconds, 92.0, 4).is_some(), whole, "{seconds}");
+        }
+    }
+
+    #[test]
     fn beats_scale_with_the_stretch_ratio() {
         let b = BeatInfo {
             first_downbeat: 1.0,
@@ -245,6 +311,7 @@ mod tests {
             bar_seconds: 2.0,
             confidence: 0.8,
             downbeat_confidence: 0.7,
+            beat_count: 64,
         };
         let s = scale_beats(&b, 0.5);
         assert_eq!(s.first_downbeat, 0.5);

@@ -652,7 +652,7 @@ impl Edit for ReplaceClipEdit {
 }
 
 /// Der Clip `clip` mit Spur und Platz in der Clip Liste.
-pub(super) fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
+pub(crate) fn placement_of(project: &Project, clip: ClipId) -> Option<ClipPlacement> {
     project.tracks.iter().find_map(|t| {
         let index = t.clips.iter().position(|c| c.id == clip)?;
         Some(ClipPlacement {

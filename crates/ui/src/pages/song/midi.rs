@@ -57,12 +57,12 @@ impl SongPage {
             ..target
         };
         let report =
-            (!audio.is_empty()).then(|| self.place_audio(audio, target, |_| target.tick, cx));
+            (!audio.is_empty()).then(|| self.place_audio(audio, target, |_, _| target.tick, cx));
         let text = match &report {
             Some(report) => format!("{}, {}", plan.message, report.message()),
             None => plan.message,
         };
-        cx.emit(SongEvent::Status(text));
+        cx.emit(SongEvent::Status(self.noted(text)));
         if let Some(report) = report.filter(|r| !r.file_paths.is_empty()) {
             cx.emit(SongEvent::AudioImported(report.file_paths));
         }

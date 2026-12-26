@@ -101,3 +101,9 @@ Der Nutzer legte mit "+ Spur" eine Spur an, zog eine MP3 darauf und bekam einen 
 
 * Die erste Ablage in ein Projekt ohne Clips und jede Datei über 60 Sekunden (`MAX_LOOP_SECONDS`, ein ganzer Song) beginnen bei 0, egal wo die Maus steht. Kürzere Dateien (Loops) beginnen wie bisher am gerasteten Tick unter der Maus. Mit Alt gilt immer die Maus.
 * Liegen MIDI Dateien in derselben Ablage, beginnen beide weiter an derselben Stelle.
+
+## Nachtrag: Ordner ablegen
+
+* Ein Ordner aus dem Dateimanager oder dem Browser steht auf der Song Seite für die Audio Dateien, die direkt darin liegen, nach Namen sortiert (Zahlen nach ihrem Wert, "2" vor "10"). Unterordner, versteckte Dateien und MIDI darin bleiben außen vor. Seine Dateien kommen an seine Stelle in der Ablage, alles zusammen ist ein Undo Schritt.
+* Höchstens 64 Dateien je Ablage kommen aus Ordnern (`song::folders::MAX_FOLDER_FILES`). Was darüber hinausgeht, nennt die Statusleiste, ebenso einen Ordner ohne Audio oder einen, der sich nicht lesen lässt. Der Hinweis hängt auch an der Meldung der Tempo Erkennung, die danach kommt.
+* Gelesen wird im Hintergrund. Eine Ablage, die nur aus Audio und MIDI Endungen besteht, wird nicht auf Ordner geprüft.
