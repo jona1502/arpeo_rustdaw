@@ -1015,7 +1015,9 @@ impl MixerView {
     }
 
     fn fader_up(&mut self, id: TrackId, cx: &mut Context<Self>) {
-        if let Some(state) = self.faders.get_mut(&id) {
+        if let Some(state) = self.faders.get_mut(&id)
+            && state.is_dragging()
+        {
             state.end_drag();
             cx.notify();
         }
@@ -1053,6 +1055,15 @@ impl MixerView {
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     this.fader_down(id, event, cx);
                 }),
+            )
+            // Auch vor dem nächsten Bild losgelassen: erst das Bild meldet den Zug am Fenster an.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.fader_up(id, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.fader_up(id, cx)),
             )
             .child(rail(FADER_H, t.meter_bg))
             .child(rail(frac * FADER_H, t.accent))

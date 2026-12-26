@@ -17,7 +17,7 @@
 
 use rustdaw_engine::{Command, Engine, INSERT_SLOTS, InsertKind, InsertTarget, command_queue};
 use rustdaw_io::AudioBuffer;
-use rustdaw_model::{AssetId, Project, Slot, TrackId};
+use rustdaw_model::{AssetId, AutoLane, AutoTarget, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
 use crate::plan_build::{AssetTiming, build_plan, guides};
@@ -80,6 +80,27 @@ pub fn insert_settings(
     Ok(out)
 }
 
+/// Die Automation, die in die Datei gehört, für die Kopie `track` der Spur: nur die Regler ihrer
+/// Effekte. Pegel, Pan, Stumm und Sends liegen hinter der Datei und wirken weiter live, hier
+/// ersetzten sie sonst den Render Pegel und zählten doppelt.
+fn insert_lanes(lanes: &[AutoLane], copy: TrackId) -> Vec<AutoLane> {
+    lanes
+        .iter()
+        .filter_map(|lane| {
+            let AutoTarget::Insert { slot, param, .. } = lane.target else {
+                return None;
+            };
+            let mut lane = lane.clone();
+            lane.target = AutoTarget::Insert {
+                track: copy,
+                slot,
+                param,
+            };
+            Some(lane)
+        })
+        .collect()
+}
+
 /// Rendert die Spur `track` des Projekts vor Fader und Pan, ab Tick 0 bis zum Ende der Clips und
 /// dem Ausklang der Inserts, bei der Rate `sample_rate`. `audio` liefert die Puffer der
 /// Audio Clips (im Speicher, nie als Strom), `rack` die Plugins, `progress` bekommt Werte von 0 bis 1.
@@ -102,11 +123,14 @@ pub fn render_track(
     left.sends = Default::default();
     left.mute = false;
     left.solo = false;
+    left.lanes = insert_lanes(&source.lanes, left.id);
     let mut right = left.clone();
     right.id = TrackId(left.id.0.wrapping_add(1));
+    right.lanes = insert_lanes(&source.lanes, right.id);
     let mut sub = project.clone();
     sub.tracks = vec![left, right];
     sub.master_inserts = std::array::from_fn(|_| Slot::Empty);
+    sub.master_lanes.clear();
     sub.loop_range = None;
     // Eingefroren wird die Zeitleiste, nicht die Reihenfolge eines Pads.
     sub.active_pad = None;
@@ -389,6 +413,7 @@ mod tests {
     use crate::offline::render_aligned;
     use crate::plan_build::tests::{add_clip, add_midi_clip, project};
     use rustdaw_engine::{ClipAudio, Plan};
+    use rustdaw_model::{AutoLane, AutoPoint, AutoTarget, LaneId, ParamId, PointCurve, Tick};
     use std::sync::Arc;
 
     const SR: u32 = 48_000;
@@ -556,6 +581,70 @@ mod tests {
         let frozen = play_live(plan, &[], frames);
         let diff = max_diff(&live, &frozen);
         assert!(diff < 1e-6, "eingefroren weicht um {diff} ab");
+    }
+
+    fn lane(id: u32, target: AutoTarget, points: &[(u64, f32)]) -> AutoLane {
+        let mut lane = AutoLane::new(LaneId(id), target);
+        for &(tick, value) in points {
+            lane.insert_point(AutoPoint {
+                tick: Tick(tick),
+                value,
+                curve: PointCurve::Linear,
+            });
+        }
+        lane
+    }
+
+    /// Fader, Pan und Stumm liegen hinter der Datei und wirken live, auch als Automation. Sie
+    /// dürfen nicht zusätzlich in der Datei stecken. Regler der Effekte stecken in der Datei, auf
+    /// beiden Kanälen.
+    #[test]
+    fn automation_sounds_the_same_frozen_and_live() {
+        let track = TrackId(0);
+        let volume = lane(1, AutoTarget::TrackVolume(track), &[(0, 0.3), (5_000, 0.8)]);
+        let pan = lane(2, AutoTarget::TrackPan(track), &[(0, 0.1), (5_000, 0.9)]);
+        let mute = lane(3, AutoTarget::TrackMute(track), &[(0, 0.0), (3_000, 1.0)]);
+        let mix = AutoTarget::Insert {
+            track,
+            slot: 0,
+            param: ParamId(2),
+        };
+        let mix = lane(4, mix, &[(0, 0.0), (5_000, 1.0)]);
+        let master = lane(5, AutoTarget::MasterVolume, &[(0, 0.4), (5_000, 0.8)]);
+        let cases = [
+            ("Pegel", vec![volume.clone()], vec![]),
+            ("Pan", vec![pan], vec![]),
+            ("Stumm", vec![mute], vec![]),
+            ("Regler", vec![mix.clone()], vec![]),
+            ("Master", vec![volume, mix], vec![master]),
+        ];
+        let frames = 4 * SR as usize;
+        for (name, lanes, master_lanes) in cases {
+            let mut p = song();
+            p.tracks[0].lanes = lanes;
+            p.master_lanes = master_lanes;
+            let ins = delay_and_eq();
+            let live = play_live(build_plan(1, SR, &p, &timing(), source), &ins, frames);
+            assert!(peak(&live) > 0.01, "{name}: der Test braucht Signal");
+            let rendered = render_track(&p, track, SR, &timing(), (&ins, None), source, &|_| {})
+                .expect("Render");
+            let file = Arc::new(ClipAudio::new(
+                rendered.left.clone(),
+                rendered.right.clone(),
+            ));
+            let q = substituted(&p, rendered.left.len());
+            let q_timing = [AssetTiming {
+                id: AssetId(99),
+                duration_seconds: rendered.left.len() as f64 / f64::from(SR),
+                nominal_ticks: Tick(20_000),
+            }];
+            let plan = build_plan(2, SR, &q, &q_timing, |a| {
+                (a == AssetId(99)).then(|| Source::Memory(file.clone()))
+            });
+            let frozen = play_live(plan, &[], frames);
+            let diff = max_diff(&live, &frozen);
+            assert!(diff < 1e-5, "{name}: eingefroren weicht um {diff} ab");
+        }
     }
 
     /// Die Rauschunterdrueckung mit Staerke 0 verzoegert nur, um 1024 Frames (ADR 0055).
