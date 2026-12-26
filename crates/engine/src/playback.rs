@@ -201,6 +201,17 @@ impl Playback {
         self.moved += len as u64;
     }
 
+    /// Genaue Stelle in Ticks und wie viele Ticks ein Frame weit ist, 0, solange der Song steht
+    /// (Stop, Vorzaehler, ohne Plan).
+    pub(crate) fn song_at(&self, playing: bool) -> (f64, f64) {
+        let Some(plan) = &self.plan else {
+            return (0.0, 0.0);
+        };
+        let (tick, samples_per_tick) = plan.tempo.at_sample(self.pos);
+        let runs = playing && self.count_in_left == 0;
+        (tick, if runs { 1.0 / samples_per_tick } else { 0.0 })
+    }
+
     /// Position in Ticks des aktuellen Plans, ohne Plan `(0, 0)`.
     pub(crate) fn position(&self) -> SongPosition {
         self.plan

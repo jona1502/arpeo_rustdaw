@@ -1055,13 +1055,13 @@ impl PlanMixer {
                 seconds: pos as f64 / f64::from(plan.sample_rate.max(1)),
             }
         };
-        for chain in plan.tracks.iter().filter_map(|t| t.inserts) {
-            if let Some(chain) = self.chains.get_mut(chain) {
-                chain.set_transport(transport);
+        for (i, chain) in (0..).zip(plan.tracks.iter().map(|t| t.inserts)) {
+            if let Some(chain) = chain.and_then(|c| self.chains.get_mut(c)) {
+                chain.set_transport(transport, self.comp.arrival(i, false));
             }
         }
         if let Some(master) = master {
-            master.set_transport(transport);
+            master.set_transport(transport, self.comp.longest());
         }
     }
 

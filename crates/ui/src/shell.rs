@@ -736,6 +736,21 @@ impl ShellState {
         self.link.insert_delay(key)
     }
 
+    /// Die Messwerte des Lautheitsmessers im Platz, siehe [`EngineLink::insert_loudness`].
+    pub fn insert_loudness(&self, key: Key) -> Option<crate::loudness::LoudnessFrame> {
+        self.link.insert_loudness(key)
+    }
+
+    /// Verwirft sie, siehe [`EngineLink::reset_insert_loudness`].
+    pub fn reset_insert_loudness(&mut self, key: Key) {
+        self.link.reset_insert_loudness(key);
+    }
+
+    /// Siehe [`EngineLink::hold_loudness`].
+    pub fn hold_loudness(&mut self, on: bool) {
+        self.link.hold_loudness(on);
+    }
+
     /// Die neuen Spitzen der laufenden Aufnahme, siehe [`EngineLink::poll_live_take`].
     pub fn poll_live_take(&mut self) -> Option<crate::link::LiveTake> {
         self.link.poll_live_take()
@@ -778,6 +793,7 @@ mod insert_move;
 mod insert_open;
 #[cfg(test)]
 mod loop_record_tests;
+mod loudness;
 mod midi;
 pub(crate) mod midi_learn;
 mod pads;
@@ -945,6 +961,8 @@ pub struct Shell {
     stretch_request: Option<(ClipId, String, Option<f64>)>,
     /// "Exportieren …", siehe [`export`].
     export: export::ExportHost,
+    /// Die Fenster des Lautheitsmessers und die Messung des ganzen Songs.
+    meters: loudness::LoudnessHost,
     /// Ablage der Effekt Presets (ADR 0068).
     presets: presets::PresetHost,
     chains: chains::ChainHost,
@@ -1283,6 +1301,7 @@ impl Shell {
             stretch_dialog: None,
             stretch_request: None,
             export: export::ExportHost::default(),
+            meters: loudness::LoudnessHost::default(),
             presets: presets::PresetHost::default(),
             chains: chains::ChainHost::default(),
             midi: midi::MidiHost::default(),
@@ -1347,6 +1366,7 @@ impl Shell {
         self.effects
             .tick_reduction(|key| state.insert_reduction(key), dt, cx);
         self.sync_tune(now, dt, cx);
+        self.sync_loudness(now, dt, cx);
         self.collect_recordings(cx);
         self.poll_audio_settings(cx);
         changed |= self.project_tick(now, cx);
@@ -3066,6 +3086,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(value) = self.effects.set_param(key, kind, index, value, cx) {
+            self.meters.note_knob(kind);
             self.rec_insert(key, kind, index, value, cx);
             self.state.set_insert_param(key, kind, index, value);
         }
@@ -3103,6 +3124,7 @@ impl Shell {
             .effects
             .set_param_from_inspector(key, kind, index, value, cx);
         if let Some(value) = changed {
+            self.meters.note_knob(kind);
             self.rec_insert(key, kind, index, value, cx);
             self.state.set_insert_param(key, kind, index, value);
         }

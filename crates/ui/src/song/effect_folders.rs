@@ -426,6 +426,7 @@ mod tests {
             "EQ",
             "Hall und Echo",
             "Master",
+            "Messen",
             "Modulation",
             "Reparatur",
             "Stereo",
@@ -604,9 +605,9 @@ mod tests {
         f.leave_folder(&rows(&f));
         assert_eq!(f.selected, Some(RowId::Folder(FolderKey::top("EQ"))));
         f.leave_folder(&rows(&f));
-        assert_eq!(rows(&f).len(), 9, "zugeklappt");
+        assert_eq!(rows(&f).len(), 10, "zugeklappt");
         assert_eq!(f.activate(&rows(&f)), None);
-        assert_eq!(rows(&f).len(), 13, "Eingabe klappt auf");
+        assert_eq!(rows(&f).len(), 14, "Eingabe klappt auf");
         let mut f = Folders::default();
         f.step(&rows(&f), false);
         assert_eq!(at(&f).as_deref(), Some("Verzerrung"));

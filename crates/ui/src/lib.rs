@@ -36,6 +36,7 @@ pub mod layer;
 pub mod layout;
 pub mod link;
 pub mod live_route;
+pub mod loudness;
 pub mod master_loudness;
 pub mod meter;
 pub mod metering;

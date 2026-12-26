@@ -10,10 +10,12 @@
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
+use rustdaw_model::Tick;
+use rustdaw_ui::loudness::{LoudnessFrame, TracePoint};
 use rustdaw_ui::master_loudness::{LoudnessView, MasterLoudness};
 
 use crate::bridge::BridgeCore;
-use crate::loudness::{LoudnessReader, LoudnessReading};
+use crate::loudness::{LoudnessReader, LoudnessReading, LoudnessReport};
 
 /// Die Werte der Messung für die Oberfläche: Werte ohne Messung (`-inf`, NaN) werden `None`.
 pub fn view_of(reading: LoudnessReading) -> LoudnessView {
@@ -23,6 +25,40 @@ pub fn view_of(reading: LoudnessReading) -> LoudnessView {
         true_peak_dbtp: finite(reading.true_peak_dbtp),
         short_term_lufs: finite(reading.short_term_lufs),
         momentary_lufs: finite(reading.momentary_lufs),
+    }
+}
+
+/// Die Werte des Lautheitsmessers für sein Fenster (ADR 0076).
+pub fn frame_of(report: &LoudnessReport) -> LoudnessFrame {
+    let finite = |v: f64| v.is_finite().then_some(v as f32);
+    // Der Tick ist nie negativ, `as` rundet ab.
+    let tick = |v: f64| Tick(v as u64);
+    let r = &report.reading;
+    let integrated = finite(r.integrated_lufs);
+    LoudnessFrame {
+        integrated,
+        short: finite(r.short_term_lufs),
+        momentary: finite(r.momentary_lufs),
+        max_short: finite(r.max_short_term_lufs),
+        max_momentary: finite(r.max_momentary_lufs),
+        range: integrated.and(finite(r.range_lu)),
+        true_peak: finite(r.true_peak_dbtp),
+        peak_tick: report.peak_tick.map(tick),
+        true_peaks: r.true_peaks_dbtp.map(finite),
+        sample_peaks: r.sample_peaks_dbfs.map(finite),
+        plr: r.plr().and_then(finite),
+        psr: r.psr().and_then(finite),
+        distribution: report.distribution.to_vec(),
+        trace: report
+            .trace
+            .iter()
+            .map(|p| TracePoint {
+                momentary: p.momentary,
+                short: p.short,
+                peak: p.peak,
+                peak_tick: Tick(p.peak_tick.into()),
+            })
+            .collect(),
     }
 }
 
@@ -101,6 +137,21 @@ mod tests {
             ..reading
         };
         assert_eq!(view_of(odd), LoudnessView::NONE);
+    }
+
+    #[test]
+    fn window_and_measurement_agree_on_the_width_of_points_and_bins() {
+        assert_eq!(
+            rustdaw_ui::loudness::TRACE_TICKS,
+            crate::loudness_trace::TRACE_TICKS
+        );
+        assert_eq!(
+            rustdaw_ui::loudness::DISTRIBUTION_BINS,
+            rustdaw_analysis::DISTRIBUTION_BINS
+        );
+        let empty = frame_of(&LoudnessReport::default());
+        assert_eq!((empty.integrated, empty.range), (None, None));
+        assert!(empty.trace.is_empty() && empty.true_peak.is_none());
     }
 
     #[test]

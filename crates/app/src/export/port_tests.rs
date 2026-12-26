@@ -356,3 +356,133 @@ fn the_suggested_folder_follows_the_project() {
         "nach dem Speichern der neue Ordner"
     );
 }
+
+/// Leise Töne und ein Schlag bei 0,6 s, dessen Spitze zwischen den Abtastwerten liegt.
+fn hidden_peak(i: u32) -> f32 {
+    let quarter = std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_2 * i as f32;
+    let hit = (i as f32 / SR as f32 - 0.6).abs();
+    tone(i) * 0.5 + 0.9 * quarter.sin() * (1.0 - 50.0 * hit).max(0.0)
+}
+
+#[test]
+fn the_display_at_the_master_the_whole_song_and_the_file_agree() {
+    use crate::bridge::MasterGain;
+    use crate::loudness::{LoudnessCore, LoudnessReader};
+    use rustdaw_engine::{Command, InsertTarget, demo_engine};
+
+    let dir = tmp("loudness");
+    for (gain, clipped) in [(0.7, false), (1.0, true)] {
+        let mut r = request(&dir, hidden_peak);
+        r.master_gain = gain;
+        let mut p = (*r.project).clone();
+        // Sechs Sekunden: im ersten Takt ist der Schlag am lautesten.
+        for i in 1..6 {
+            add_clip(&mut p, 0, 1, (1_920 * i, 1_920, 0), -2.0);
+        }
+        let built_in = |name: &str| Slot::Plugin {
+            name: name.into(),
+            bypass: false,
+            external: None,
+        };
+        // Der Messer steht vor einem Effekt, zählen muss trotzdem der Ausgang.
+        p.master_inserts[0] = built_in("Loudness");
+        p.master_inserts[1] = built_in("Sat");
+        if clipped {
+            p.tracks[0].volume_db = 9.0;
+        }
+        r.project = Arc::new(p);
+
+        // Die Datei.
+        let file = read(&run(&r).unwrap()[0]);
+        let from_file = measure_buffer(&file, &|_| true).unwrap();
+        let file_peak = from_file.reading.true_peak_dbtp;
+
+        // Der ganze Song, ohne Datei.
+        let progress = ExportProgress::new();
+        let whole = FileExporter::new(None).measure(&r, &progress).unwrap();
+        assert_eq!(progress.get(), 1.0);
+
+        // Live: eine Engine mit demselben Plan, gemessen am Abgriff hinter der Lautstärke.
+        let loader = load(&r, &ExportProgress::new()).unwrap();
+        let ready = FileExporter::new(None)
+            .prepare(&r, &ExportProgress::new())
+            .unwrap();
+        let mut audio = |a| loader.source(a);
+        let plan = crate::plan_build::build_plan(1, SR, &r.project, &ready.timings, &mut audio);
+        let (mut engine, mut tx) = demo_engine(SR as f32);
+        tx.set_plan(Box::new(plan)).unwrap();
+        for i in &ready.master_inserts {
+            let kind = Some(i.kind);
+            let (target, slot) = (InsertTarget::Master, i.slot);
+            tx.send(Command::SetInsertKind { target, slot, kind })
+                .unwrap();
+            for (param, &value) in (0..).zip(&i.values) {
+                tx.send(Command::SetInsertParam {
+                    target,
+                    slot,
+                    param,
+                    value,
+                })
+                .unwrap();
+            }
+        }
+        let master = Arc::new(MasterGain::new());
+        master.set(gain);
+        let reader = LoudnessReader::new();
+        let mut core = LoudnessCore::new(&reader).behind(master);
+        core.attach(engine.take_master_tap().unwrap());
+        tx.send(Command::Play).unwrap();
+        // Bis kurz vor das Songende, danach begänne der Song von vorn.
+        let mut block = vec![0.0; 2 * 480];
+        for _ in 0..598 {
+            engine.render(&mut block);
+            core.step();
+        }
+        let live = reader.report();
+
+        let near = |got: f64, want: f64, off: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= off,
+                "{gain} {what}: {got} statt {want}"
+            );
+        };
+        let want = from_file.reading.integrated_lufs;
+        near(live.reading.integrated_lufs, want, 0.1, "live LUFS");
+        near(live.reading.true_peak_dbtp, file_peak, 0.02, "live Peak");
+        near(whole.integrated.unwrap().into(), want, 0.01, "Song LUFS");
+        near(
+            whole.true_peak.unwrap().into(),
+            file_peak,
+            0.01,
+            "Song Peak",
+        );
+        // Der Schlag bei 0,6 s ist Tick 1152, auf 20 ms genau.
+        near(live.peak_tick.unwrap(), 1_152.0, 40.0, "live Stelle");
+        near(
+            whole.peak_tick.unwrap().0 as f64,
+            1_152.0,
+            40.0,
+            "Song Stelle",
+        );
+        // Die Abtastwerte allein zeigten zu wenig.
+        assert!(file_peak > from_file.reading.sample_peaks_dbfs[0] + 1.0);
+    }
+}
+
+#[test]
+fn measuring_the_song_writes_nothing_and_stops_when_asked() {
+    let dir = tmp("measure");
+    let mut r = request(&dir, tone);
+    let exporter = FileExporter::new(None);
+    let got = exporter.measure(&r, &ExportProgress::new()).unwrap();
+    assert!(got.integrated.is_some() && got.true_peak.is_some());
+    assert!(names(&dir.join("out")).is_empty());
+    let progress = ExportProgress::new();
+    progress.cancel();
+    assert!(exporter.measure(&r, &progress).is_err());
+    let mut p = (*r.project).clone();
+    p.tracks.iter_mut().for_each(|t| t.clips.clear());
+    r.project = Arc::new(p);
+    let err = exporter.measure(&r, &ExportProgress::new()).unwrap_err();
+    assert_eq!(err, "Der Song ist leer");
+}

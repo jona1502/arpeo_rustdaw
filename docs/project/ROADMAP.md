@@ -250,7 +250,7 @@ Zuständig für alles, was man sieht und bedient.
 * [ ] Aux Spuren, Sends, VCA und Gruppen
 * [ ] Freeze und Track Commit
 * [x] Windows VST über yabridge nutzbar machen
-* [ ] Lautheit nach LUFS und True Peak Messung
+* [x] Lautheit nach LUFS und True Peak Messung
 
 ### Spur B
 * [ ] Vollständiger Mixer mit Inserts, Sends, Aux, VCA, Gruppen, Ordnern und Farben

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use rustdaw_model::{Project, Slot, TrackId};
 
 use crate::fx_params::FxKind;
+use crate::loudness::SongLoudness;
 use crate::song::freeze::SlotValues;
 use crate::song::publish::AssetSource;
 
@@ -328,6 +329,17 @@ pub trait Exporter: Send + Sync {
         request: &ExportRequest,
         progress: &ExportProgress,
     ) -> Result<Vec<PathBuf>, String>;
+
+    /// Rendert den Mix wie [`Exporter::export`], misst ihn aber nur (ADR 0076). Es entsteht keine
+    /// Datei.
+    fn measure(
+        &self,
+        request: &ExportRequest,
+        progress: &ExportProgress,
+    ) -> Result<SongLoudness, String> {
+        let _ = (request, progress);
+        Err("Messung nicht verfügbar".to_owned())
+    }
 }
 
 /// Vorgabe ohne app: exportiert nichts.

@@ -17,7 +17,7 @@ pub mod transients;
 pub use beats::{BeatGrid, track_beats};
 pub use chord_labels::{chord_label, key_label};
 pub use chords::{Chord, ChordAnalysis, ChordSegment, Key, Mode, Quality, analyze_chords};
-pub use live_loudness::{LiveLoudness, LiveReading};
+pub use live_loudness::{DISTRIBUTION_BINS, LiveLoudness, LiveReading, LiveStep};
 pub use transients::{Transient, detect_transients, estimate_tempo};
 
 /// Kürzeste Eingabe in Sekunden, für die ein Tempo erkannt wird.
