@@ -786,6 +786,8 @@ mod record;
 mod record_input_tests;
 #[cfg(test)]
 mod takes_tests;
+#[cfg(test)]
+mod title_menu_tests;
 mod tune;
 
 pub use project::FileCommand;

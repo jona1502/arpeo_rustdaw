@@ -73,6 +73,7 @@ pub fn view(
         });
         div()
             .id(menu.label())
+            .debug_selector(|| format!("title-menu-{}", menu.label()))
             .relative()
             .flex()
             .flex_none()

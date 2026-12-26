@@ -102,6 +102,7 @@ pub fn view(
     }
     let panel = div()
         .id("menu-dropdown")
+        .debug_selector(|| "menu-dropdown".into())
         .min_w(px(MIN_W))
         .py(px(4.0))
         .rounded(px(FIELD_RADIUS))
