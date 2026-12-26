@@ -134,7 +134,7 @@ impl Exporter for FileExporter {
     ) -> Result<Vec<PathBuf>, String> {
         let settings = &request.settings;
         let project = &*request.project;
-        let rate = settings.sample_rate;
+        let rate = settings.rate();
         if !settings.format.rates().contains(&rate) {
             return Err(format!("Abtastrate {rate} wird nicht angeboten"));
         }
@@ -271,8 +271,8 @@ fn folder_error(dir: &std::path::Path, e: &std::io::Error) -> String {
 /// Alle Dateien der Audio Clips ganz im Speicher, auf die Rate des Exports. Ein Strom braucht
 /// den Lese Thread und hat beim schnellen Rendern Lücken.
 fn load(request: &ExportRequest, progress: &ExportProgress) -> Result<ClipLoader, String> {
-    let mut loader = ClipLoader::new(request.settings.sample_rate, DEFAULT_WORKERS)
-        .map_err(|e| e.to_string())?;
+    let mut loader =
+        ClipLoader::new(request.settings.rate(), DEFAULT_WORKERS).map_err(|e| e.to_string())?;
     loader.set_stream_threshold(f64::INFINITY);
     for asset in used_assets(&request.project) {
         // Ohne Datei bleibt der Clip still, wie live.

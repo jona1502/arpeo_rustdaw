@@ -300,7 +300,7 @@ impl ExportDialog {
             rate = rate.child(chip(
                 ("export-rate", i),
                 rate_label(value),
-                s.sample_rate == value,
+                s.rate() == value,
                 &t,
                 cx,
                 move |s| s.sample_rate = value,

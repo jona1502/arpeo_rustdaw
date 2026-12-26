@@ -143,7 +143,7 @@ pub fn rate_label(rate: u32) -> String {
 pub struct ExportSettings {
     /// Ganzer Song oder Loop Bereich.
     pub range: ExportRange,
-    /// Abtastrate der Datei.
+    /// Gewählte Abtastrate. Was in die Datei kommt, sagt [`ExportSettings::rate`].
     pub sample_rate: u32,
     /// Dateiformat.
     pub format: ExportFormat,
@@ -180,25 +180,24 @@ impl ExportSettings {
         }
     }
 
-    /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe, kann es die
-    /// Abtastrate nicht, seine höchste.
+    /// Wechselt das Format. Kann es die Auflösung nicht, gilt die Vorgabe.
     pub fn set_format(&mut self, format: ExportFormat) {
         self.format = format;
         let depths = format.depths();
         if !depths.is_empty() && !depths.contains(&self.depth) {
             self.depth = ExportDepth::default();
         }
-        let rates = format.rates();
-        if !rates.contains(&self.sample_rate)
-            && let Some(&highest) = rates.last()
-        {
-            self.sample_rate = highest;
-        }
     }
 
-    /// Die Abtastrate der Datei.
+    /// Die Abtastrate der Datei: die gewählte, oder die höchste, die das Format kann.
     pub fn rate(&self) -> u32 {
-        self.sample_rate
+        let rates = self.format.rates();
+        let highest = rates.last().copied().unwrap_or(self.sample_rate);
+        if rates.contains(&self.sample_rate) {
+            self.sample_rate
+        } else {
+            highest
+        }
     }
 
     /// Der Dateiname mit Endung.
@@ -212,7 +211,7 @@ impl ExportSettings {
             ExportFormat::Mp3 => format!("{}kbit", self.bitrate.kbit()),
             ExportFormat::Wav | ExportFormat::Flac => self.depth.label().to_owned(),
         };
-        let rate = rate_label(self.sample_rate);
+        let rate = rate_label(self.rate());
         format!("{} {rate} {quality}", self.name.trim())
     }
 }
