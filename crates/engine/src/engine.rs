@@ -2184,6 +2184,74 @@ mod tests {
     }
 
     #[test]
+    fn play_without_a_count_in_starts_at_once_and_a_later_play_counts_again() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        tx.set_plan(counted_plan()).unwrap();
+        tx.send(Command::PlayWithoutCountIn).unwrap();
+        let mut block = vec![0.0f32; 2 * 500];
+        e.render(&mut block);
+        let motion = position.motion();
+        assert_eq!((motion.moving, motion.held, motion.from), (true, 0, 0));
+        assert_eq!(position.count_in_beat(), 0);
+        tx.send(Command::Stop).unwrap();
+        tx.send(Command::Play).unwrap();
+        e.render(&mut block);
+        assert!(!position.motion().moving, "Play zaehlt wieder ein");
+    }
+
+    #[test]
+    fn the_count_in_beat_counts_down_with_the_clicks() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let position = e.position();
+        tx.set_plan(counted_plan()).unwrap();
+        let step = |e: &mut Engine, frames: usize| {
+            e.render(&mut vec![0.0f32; 2 * frames]);
+            position.count_in_beat()
+        };
+        assert_eq!(step(&mut e, 100), 0, "im Stillstand keine Zahl");
+        tx.send(Command::Play).unwrap();
+        // Klicks auf 0 und 2000, der Song beginnt nach 4000 Frames.
+        assert_eq!(step(&mut e, 1), 2);
+        assert_eq!(step(&mut e, 1_999), 2);
+        assert_eq!(step(&mut e, 1), 1, "genau mit dem zweiten Klick");
+        assert_eq!(step(&mut e, 1_998), 1);
+        assert_eq!(step(&mut e, 1), 0, "mit dem Song keine Zahl");
+        tx.send(Command::Stop).unwrap();
+        tx.send(Command::Play).unwrap();
+        assert_eq!(step(&mut e, 500), 2);
+        tx.send(Command::Stop).unwrap();
+        assert_eq!(step(&mut e, 500), 0, "Stop bricht ab");
+    }
+
+    #[test]
+    fn the_test_pattern_waits_for_the_count_in() {
+        let (mut e, mut tx) = demo_engine(SR);
+        let mut plan = counted_plan();
+        plan.regions.clear();
+        plan.count_in.clear();
+        tx.set_plan(plan).unwrap();
+        for step in 0..STEPS {
+            tx.send(Command::SetStep {
+                track: 0,
+                step,
+                on: true,
+            })
+            .unwrap();
+        }
+        tx.send(Command::Play).unwrap();
+        let latency = e.latency_samples();
+        let mut out = vec![0.0f32; 2 * (8_000 + latency)];
+        e.render(&mut out);
+        let left: Vec<f32> = out.chunks(2).skip(latency).map(|f| f[0]).collect();
+        assert!(left[..4_000].iter().all(|x| x.abs() < 1e-6), "still");
+        assert!(
+            left[4_000..].iter().any(|x| x.abs() > 1e-3),
+            "dann spielt es"
+        );
+    }
+
+    #[test]
     fn stopping_cancels_the_count_in_and_play_counts_in_again() {
         let (mut e, mut tx) = demo_engine(SR);
         tx.set_plan(counted_plan()).unwrap();

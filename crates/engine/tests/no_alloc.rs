@@ -1803,6 +1803,8 @@ fn render_with_a_count_in_does_not_allocate() {
     let mut small = vec![0.0f32; 2 * 37];
     let mut large = vec![0.0f32; 2 * 1500];
     engine.render(&mut small);
+    let position = engine.position();
+    assert_eq!(position.count_in_beat(), 40);
     let before = allocs();
     for _ in 0..40 {
         engine.render(&mut small);

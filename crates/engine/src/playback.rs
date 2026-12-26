@@ -1001,7 +1001,7 @@ mod tests {
         p.wrap_to(0, true, &mut rx);
         assert_eq!(p.step_hold, 0, "Schleife und Songende");
         held(&mut p);
-        p.play(false, &mut rx);
+        p.play(false, true, &mut rx);
         assert_eq!(p.step_hold, 0, "Play aus dem Stand");
         held(&mut p);
         p.stop(true, &mut rx);
