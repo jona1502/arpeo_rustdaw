@@ -189,6 +189,33 @@ fn stems_offer_the_tracks_with_the_audible_ones_ticked(cx: &mut TestAppContext) 
     assert_eq!(chosen(cx), [0, 1, 2]);
 }
 
+/// Vorgewählt ist, was im Bereich klingt. Eine eigene Wahl bleibt beim Wechsel des Bereichs.
+#[gpui::test]
+fn the_range_decides_which_tracks_are_ticked(cx: &mut TestAppContext) {
+    let mut settings = ExportSettings::new("/x".into(), "Lied".into(), 48_000);
+    settings.content = ExportContent::Stems;
+    let mut tracks = tracks();
+    tracks[0].in_loop = false;
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        ExportDialog::new(settings, project(), Theme::dark(), cx).with_tracks(tracks)
+    });
+    cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+    let chosen = |cx: &mut VisualTestContext| -> Vec<u32> {
+        view.read_with(cx, |d, _| d.chosen().iter().map(|t| t.0).collect())
+    };
+    assert_eq!(chosen(cx), [0, 2]);
+    click(cx, "export-range-1");
+    assert_eq!(chosen(cx), [2]);
+    click(cx, "export-range-0");
+    assert_eq!(chosen(cx), [0, 2]);
+    click(cx, "export-range-1");
+    click(cx, "export-track-0");
+    assert_eq!(chosen(cx), [0, 2]);
+    click(cx, "export-range-0");
+    click(cx, "export-range-1");
+    assert_eq!(chosen(cx), [0, 2]);
+}
+
 /// Das längste Formular passt in ein niedriges Fenster, die Knöpfe bleiben sichtbar.
 #[gpui::test]
 fn the_buttons_stay_visible_in_a_low_window(cx: &mut TestAppContext) {

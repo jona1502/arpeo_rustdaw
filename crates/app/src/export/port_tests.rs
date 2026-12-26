@@ -7,7 +7,7 @@ use rustdaw_ui::song::export::{ExportContent, ExportFormat};
 use rustdaw_ui::song::publish::AssetSource;
 
 use super::*;
-use crate::plan_build::tests::{add_clip, project};
+use crate::plan_build::tests::{add_clip, add_midi_clip, project};
 
 const SR: u32 = 48_000;
 
@@ -514,6 +514,62 @@ fn the_choices_name_every_track_with_its_state() {
     let bus = &FileExporter::new(None).stem_choices(&r)[2];
     assert!(bus.possible(false));
     assert_eq!(bus.note(false, ExportRange::Song), Some("nicht im Solo"));
+}
+
+/// Ob eine Spur im Loop Bereich und im gewählten Scratch Pad klingt, ein Bus mit ihr.
+#[test]
+fn the_choices_tell_what_sounds_in_the_loop_and_in_the_pad() {
+    use rustdaw_model::{PadId, PadItem, ScratchPad, Section, SectionId};
+    let dir = tmp("range");
+    let mut r = request(&dir, tone);
+    let mut p = (*r.project).clone();
+    // Die zweite Spur (Tick 960 bis 1920) läuft in einen Bus, die MIDI Spur hat einen langen
+    // Clip mit einer Note am Anfang.
+    let bus = p.next_track_id();
+    p.tracks
+        .push(Track::new(bus, "Bus", Rgb(1, 1, 1), TrackKind::Bus));
+    p.tracks[1].output = Some(bus);
+    let keys = p.next_track_id();
+    p.tracks
+        .push(Track::new(keys, "Keys", Rgb(1, 1, 1), TrackKind::Midi));
+    add_midi_clip(&mut p, 3, (0, 7_680, 0), &[(0, 480, 60, 100)]);
+    let of = |p: &Project, r: &mut ExportRequest| -> Vec<(bool, bool)> {
+        r.project = Arc::new(p.clone());
+        let found = FileExporter::new(None).stem_choices(r);
+        assert!(found.iter().all(|c| c.possible(false)));
+        found.iter().map(|c| (c.in_song, c.in_loop)).collect()
+    };
+    // Die Schleife endet genau, wo die zweite Spur beginnt.
+    p.loop_range = Some((Tick(480), Tick(960)));
+    assert_eq!(
+        of(&p, &mut r),
+        [(true, true), (true, false), (true, false), (true, false)]
+    );
+    p.loop_range = Some((Tick(1_440), Tick(3_840)));
+    assert_eq!(
+        of(&p, &mut r),
+        [(true, true), (true, true), (true, true), (true, false)]
+    );
+    // Ein Pad über den zweiten Takt, dort klingt nichts mehr.
+    p.sections = vec![Section {
+        id: SectionId(1),
+        name: "Leer".into(),
+        start: Tick(3_840),
+        length: Tick(3_840),
+        color: Rgb(1, 1, 1),
+    }];
+    p.pads.push(ScratchPad {
+        id: PadId(1),
+        name: "Idee".into(),
+        items: vec![PadItem {
+            section: SectionId(1),
+            repeat: 1,
+        }],
+    });
+    p.active_pad = Some(PadId(1));
+    assert!(of(&p, &mut r).iter().all(|c| !c.0));
+    p.sections[0].start = Tick(0);
+    assert!(of(&p, &mut r).iter().all(|c| c.0));
 }
 
 #[test]

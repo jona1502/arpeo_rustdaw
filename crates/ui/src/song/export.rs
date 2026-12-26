@@ -670,6 +670,15 @@ mod tests {
         check(of(StemState::Heard, false, false), bus, only_wet);
         let frozen = (true, Some("eingefroren, mit Effekten"));
         check(of(StemState::Heard, true, true), (true, None), frozen);
+        // Außerhalb des Bereichs geht sie noch: ihr Hall kann hineinklingen.
+        let outside = StemChoice {
+            in_loop: false,
+            ..of(StemState::Heard, true, false)
+        };
+        assert!(outside.possible(false));
+        assert_eq!(outside.note(false, ExportRange::Song), None);
+        let hint = Some("im Bereich leer");
+        assert_eq!(outside.note(false, ExportRange::Loop), hint);
     }
 
     #[test]
