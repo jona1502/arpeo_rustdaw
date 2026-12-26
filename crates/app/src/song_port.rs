@@ -946,6 +946,7 @@ mod tests {
                 name: "EQ".into(),
                 bypass: false,
                 external: None,
+                sidechain: None,
             };
         }));
         let second = o.next_inserts().expect("geändert");
@@ -1035,6 +1036,7 @@ mod tests {
                 name: "Limiter".into(),
                 bypass: true,
                 external: None,
+                sidechain: None,
             };
         }));
         let slots = o.next_master().expect("geändert");
@@ -1055,6 +1057,7 @@ mod tests {
                 name: "Reverb".into(),
                 bypass: false,
                 external: None,
+                sidechain: None,
             };
         }));
         let deadline = std::time::Instant::now() + WAIT;

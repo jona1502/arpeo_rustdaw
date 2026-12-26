@@ -132,6 +132,16 @@ impl FxKind {
             .find(|name| Self::from_name(name) == Some(self))
     }
 
+    /// Ob der Effekt auf eine andere Spur hören kann (Sidechain). Ein Test in `app` vergleicht das
+    /// mit der Engine.
+    pub fn takes_key(self) -> bool {
+        match self {
+            Self::Compressor | Self::Gate => true,
+            Self::Rack(i) => crate::rack_fx::name(i) == Some("Vintage"),
+            _ => false,
+        }
+    }
+
     /// Voller Ausschlag der Anzeige der Absenkung in dB, `None` bei Arten, die nichts absenken.
     /// Ein Test in `app` vergleicht das mit `InsertFx::reduction_db` der Engine.
     pub fn reduction_range(self) -> Option<f32> {

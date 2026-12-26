@@ -5,7 +5,7 @@
 //! (das DSP gehört zu Spur A). Jede Änderung ist ein Projekt Edit mit `apply_project` und
 //! `revert_project`, den die Seite anwendet und als Ereignis meldet.
 
-use rustdaw_model::{INSERT_SLOTS, PluginCables, Project, Slot, Track, TrackId};
+use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
 use crate::mixer::full::insert_move::SlotOrder;
@@ -376,10 +376,6 @@ impl SetSlotEdit {
     }
 }
 
-fn cables(slot: &Slot) -> Option<&PluginCables> {
-    slot.external().map(|p| p.cables.as_ref())
-}
-
 fn plugin_name(slot: &Slot) -> &str {
     match slot {
         Slot::Plugin { name, .. } => name,
@@ -409,7 +405,7 @@ impl Edit for SetSlotEdit {
             (Slot::Plugin { name: plugin, .. }, Slot::Empty) => {
                 format!("{plugin} aus {name} entfernen")
             }
-            (old, new) if cables(old) != cables(new) => {
+            (old, new) if old.cables() != new.cables() => {
                 format!("{} in {name} verkabeln", plugin_name(new))
             }
             (Slot::Plugin { name: plugin, .. }, Slot::Plugin { bypass: false, .. }) => {
@@ -605,6 +601,7 @@ mod tests {
             name: name.to_string(),
             bypass,
             external: None,
+            sidechain: None,
         }
     }
 
@@ -635,6 +632,7 @@ mod tests {
             name: "X".into(),
             bypass: false,
             external: Some(reference.clone()),
+            sidechain: None,
         };
         let mut p = project_with(TrackKind::Audio, &[(1, slot)]);
         let edit = bypass_edit(&p, T, 1).expect("Edit");

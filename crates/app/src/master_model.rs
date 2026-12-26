@@ -32,16 +32,19 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p.master_inserts[3] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         p.master_inserts[9] = Slot::Plugin {
             name: "Fremdes Plugin".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         let s = master_slots(&p);
         assert_eq!(s[0], Some((InsertKind::Eq, false)));
@@ -58,6 +61,7 @@ mod tests {
                 name: effect.short.into(),
                 bypass: false,
                 external: None,
+                sidechain: None,
             };
             assert!(master_slots(&p)[0].is_some(), "{}", effect.short);
         }

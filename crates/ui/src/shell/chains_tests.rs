@@ -56,6 +56,7 @@ fn external(name: &str) -> Slot {
             instrument: false,
             cables: Default::default(),
         }),
+        sidechain: None,
     }
 }
 

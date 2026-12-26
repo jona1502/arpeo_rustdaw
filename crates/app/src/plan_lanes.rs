@@ -313,6 +313,7 @@ mod tests {
             name: name.into(),
             bypass: false,
             external: None,
+            sidechain: None,
         }
     }
 
@@ -328,6 +329,7 @@ mod tests {
                 instrument: false,
                 cables: Default::default(),
             }),
+            sidechain: None,
         }
     }
 

@@ -37,6 +37,7 @@ fn open_simple(cx: &mut TestAppContext) -> (Entity<Shell>, RecordingLink, &mut V
                     name: "Tune".into(),
                     bypass: false,
                     external: None,
+                    sidechain: None,
                 };
                 project.keys = vec![KeyChange {
                     at: Tick::ZERO,
@@ -239,6 +240,7 @@ fn undo_leaves_another_effect_in_the_slot_alone(cx: &mut TestAppContext) {
                     name: "EQ".into(),
                     bypass: false,
                     external: None,
+                    sidechain: None,
                 };
             });
         });

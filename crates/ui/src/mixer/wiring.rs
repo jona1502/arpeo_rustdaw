@@ -278,7 +278,8 @@ mod tests {
             Slot::Plugin {
                 name: EFFECTS[1].short.to_string(),
                 bypass: false,
-                external: None
+                external: None,
+                sidechain: None,
             }
         );
         let remove = MixerEvent::Insert {
@@ -298,6 +299,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         let event = MixerEvent::OpenEffect {
             track: TrackId(0),
@@ -322,7 +324,8 @@ mod tests {
             Slot::Plugin {
                 name: crate::song::inserts::EFFECTS[1].short.into(),
                 bypass: false,
-                external: None
+                external: None,
+                sidechain: None,
             }
         );
         let bypass = MixerEvent::MasterBypass { slot: 9 };
@@ -466,6 +469,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p
     }
@@ -486,7 +490,8 @@ mod tests {
             Slot::Plugin {
                 name: "EQ".into(),
                 bypass: true,
-                external: None
+                external: None,
+                sidechain: None,
             }
         );
         // Ein leerer Platz hat keinen Bypass.
@@ -606,6 +611,7 @@ mod tests {
             name: "Comp".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         let event = MixerEvent::MoveInsert {
             owner: FxOwner::Track(TrackId(0)),

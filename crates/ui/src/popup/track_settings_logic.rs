@@ -386,6 +386,7 @@ mod tests {
             name: "EQ".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         p
     }
@@ -566,7 +567,8 @@ mod tests {
             Slot::Plugin {
                 name: EFFECTS[1].short.to_string(),
                 bypass: false,
-                external: None
+                external: None,
+                sidechain: None,
             }
         );
     }

@@ -12,6 +12,7 @@ fn eq() -> Slot {
         name: "EQ".to_owned(),
         bypass: false,
         external: None,
+        sidechain: None,
     }
 }
 

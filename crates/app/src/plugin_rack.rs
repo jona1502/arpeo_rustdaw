@@ -193,6 +193,8 @@ struct Entry {
 struct Inner {
     rate: u32,
     entries: HashMap<u64, Entry>,
+    /// Plugins, die beim Rendern in eine Datei ohne ihre Kabel spielten.
+    refusals: Vec<String>,
 }
 
 /// Sucht die Datei eines Plugins, wenn sie nicht mehr dort liegt, wo das Projekt sie nennt.
@@ -355,6 +357,7 @@ impl PluginRack {
             inner: Mutex::new(Inner {
                 rate: 48_000,
                 entries: HashMap::new(),
+                refusals: Vec::new(),
             }),
         }
     }
@@ -631,6 +634,11 @@ impl PluginRack {
         self.entry(&mut inner, to).shared.lock().state = state;
     }
 
+    /// Hinweise auf Plugins, die beim Rendern ihre Kabel ablehnten, seit dem letzten Aufruf.
+    pub fn take_refusals(&self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.inner).refusals)
+    }
+
     /// Startet eine zweite Instanz zum Rendern mit `rate`, mit dem Zustand der laufenden. Der
     /// Aufrufer ist der Thread, der rendert, und muss bis zum Ende der Instanz leben.
     fn offline(
@@ -662,9 +670,18 @@ impl PluginRack {
                 .load_state(state.bytes())
                 .map_err(|e| format!("Plugin „{name}“ nimmt seinen Zustand nicht an: {e}"))?;
         }
-        if connected != Connected::default() {
-            let done = connected.apply(&mut control);
-            done.map_err(|e| format!("Plugin „{name}“: {e}"))?;
+        if connected != Connected::default()
+            && let Err(e) = connected.apply(&mut control)
+        {
+            let why = format!("Plugin „{name}“: {e}");
+            if control.is_dead() {
+                return Err(why);
+            }
+            // Wie live spielt es ohne die Kabel weiter.
+            let refusals = &mut lock(&self.inner).refusals;
+            if !refusals.contains(&why) {
+                refusals.push(why);
+            }
         }
         let latency = control.latency().map_err(|e| failed(&e))?;
         let fx = HostedFx::new(control.audio(), latency, reference.instrument, rate, true);

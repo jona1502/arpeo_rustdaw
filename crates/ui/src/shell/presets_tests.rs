@@ -81,6 +81,7 @@ fn put(project: &mut Project, effect: &str) {
         name: effect.to_owned(),
         bypass: false,
         external: None,
+        sidechain: None,
     };
 }
 
@@ -326,6 +327,7 @@ fn open_second(t: &mut Setup) -> Key {
                     name: "Limiter".to_owned(),
                     bypass: false,
                     external: None,
+                    sidechain: None,
                 };
             });
         });

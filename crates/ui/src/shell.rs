@@ -3036,6 +3036,13 @@ impl Shell {
         }
     }
 
+    /// Übernimmt den Eintrag `at` der Auswahl "Sidechain" im Fenster `key`, ein Undo Schritt.
+    pub(crate) fn pick_sidechain(&mut self, key: Key, at: usize, cx: &mut Context<Self>) {
+        if let Some(other) = self.effects.sidechain_choice(key, at, cx) {
+            self.wire_plugin(key, PluginList::Sidechain, other, cx);
+        }
+    }
+
     /// Entfernt den Effekt im Platz `key`, ein Undo Schritt. Das Fenster schließt beim nächsten
     /// Zeichnen, weil der Platz dann leer ist.
     pub(crate) fn effect_remove(&mut self, key: Key, cx: &mut Context<Self>) {

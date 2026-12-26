@@ -84,6 +84,24 @@ fn the_menu_command_exports_with_the_defaults_and_reports_the_file(cx: &mut Test
     });
 }
 
+/// Ein Hinweis steht hinter der Datei, doppelte einmal.
+#[test]
+fn notes_of_a_successful_export_follow_the_file() {
+    let progress = ExportProgress::new();
+    let file = || super::exported_message(&["/b/x.wav".into()]);
+    assert_eq!(
+        super::with_notes(file(), &progress.notes()),
+        "Exportiert: /b/x.wav"
+    );
+    for _ in 0..2 {
+        progress.note("Plugin „A“ ohne Sidechain".into());
+    }
+    assert_eq!(
+        super::with_notes(file(), &progress.notes()),
+        "Exportiert: /b/x.wav. Plugin „A“ ohne Sidechain"
+    );
+}
+
 #[gpui::test]
 fn a_failed_export_keeps_the_dialog_with_the_reason(cx: &mut TestAppContext) {
     let (shell, _, cx) = open(cx, Err("Platte voll".into()));

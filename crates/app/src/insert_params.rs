@@ -515,6 +515,21 @@ mod tests {
             }
         }
 
+        /// Eine Wahl der Spur für den Sidechain hat genau, wer in der Engine auf sie hört.
+        #[test]
+        fn effects_with_a_sidechain_are_the_same_in_ui_and_engine() {
+            use rustdaw_engine::InsertKind;
+            for effect in EFFECTS {
+                let listens = match kind_from_name(effect.short).unwrap() {
+                    InsertKind::Compressor | InsertKind::Gate => true,
+                    InsertKind::Rack(kind) => kind.takes_key(),
+                    _ => false,
+                };
+                let ui = FxKind::from_name(effect.short).unwrap();
+                assert_eq!(ui.takes_key(), listens, "{}", effect.short);
+            }
+        }
+
         /// Beide Tabellen der Studio Effekte sagen dasselbe, auch was die Automation nicht sieht.
         #[test]
         fn studio_effects_have_the_same_knobs_in_both_tables() {

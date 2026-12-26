@@ -1216,6 +1216,7 @@ mod tests {
                     name: (*plugin).to_string(),
                     bypass: false,
                     external: None,
+                    sidechain: None,
                 };
             }
             for (slot, (target, level_db)) in t.sends.iter_mut().zip(sends) {
@@ -1381,11 +1382,13 @@ mod tests {
             name: "Limiter".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         t.inserts[4] = Slot::Plugin {
             name: "Sat".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         assert_eq!(
             insert_cells(&t, SlotWindow::AE),

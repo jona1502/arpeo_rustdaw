@@ -1,22 +1,30 @@
 //! Sidechain und weitere Ausgänge eines Plugins im Effektfenster (ADR 0063): zwei Schaltflächen und
-//! die Listen dahinter, aus denen man die andere Spur wählt.
+//! die Listen dahinter, aus denen man die andere Spur wählt. Ein eingebauter Kompressor oder ein
+//! Gate hat stattdessen eine Auswahl in der Fußzeile ([`SidechainPick`]).
 
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, TextOverflow, div, prelude::FluentBuilder,
-    px,
+    AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TextOverflow, div, prelude::FluentBuilder, px,
 };
-use rustdaw_model::{PluginCables, Project, RouteError, TrackId};
+use rustdaw_model::{PluginCables, Project, RouteError, Slot, TrackId};
 
 use crate::design::FONT_CHIP;
+use crate::fx_params::FxKind;
+use crate::layer;
 use crate::plugin_instances::PluginView;
 use crate::popup::effect_logic::{InsertOwner, Key};
 use crate::popup::effect_plugin::{LIST_H, ROW_H};
+use crate::popup::fx_layout::small;
 use crate::shell::Shell;
 use crate::song::inserts::SetSlotEdit;
 use crate::theme::Theme;
+use crate::widgets::dropdown::{Dropdown, DropdownEvent};
+
+/// Breite der Auswahl "Sidechain" in Pixeln.
+const PICK_W: f32 = 180.0;
 
 /// Welche Liste das Fenster eines Plugins statt der Regler zeigt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +77,7 @@ enum Act {
 }
 
 impl Wiring {
-    /// Für das Plugin im Platz `key`, `None` am Master und bei eingebauten Effekten. Auf einer Spur
+    /// Für den Effekt im Platz `key`, `None` am Master und ohne Sidechain. Auf einer Spur
     /// aus `frozen` kommt kein Ausgang an: ihre Inserts stecken schon in der Datei.
     pub fn of(project: &Project, key: Key, frozen: &HashSet<TrackId>) -> Option<Self> {
         let InsertOwner::Track(track) = key.0 else {
@@ -79,7 +87,10 @@ impl Wiring {
         let reason = |r: Result<(), RouteError>| r.err().map(|e| e.to_string());
         let others = project.tracks.iter().filter(|t| t.id != track);
         // Ein Kabel auf die eigene Spur, etwa nach dem Verschieben, zählt als frei.
-        let mut cables = slot.external()?.cables.as_ref().clone();
+        if !can_wire(slot) {
+            return None;
+        }
+        let mut cables = slot.cables().unwrap_or_default().into_owned();
         cables.sidechain = cables.sidechain.filter(|s| *s != track);
         for target in &mut cables.outputs {
             *target = target.filter(|t| *t != track);
@@ -96,6 +107,16 @@ impl Wiring {
                 })
                 .collect(),
         })
+    }
+
+    /// Die Einträge der Auswahl "Sidechain": "Aus" und die anderen Spuren, mit dem Grund, wenn eine
+    /// nicht geht, dazu der gewählte.
+    fn sources(&self) -> (Vec<String>, Option<usize>) {
+        let others = self.others.iter().map(|o| label(o, &o.source));
+        let items = std::iter::once("Aus".to_owned()).chain(others).collect();
+        let wired = self.others.iter();
+        let mut wired = wired.map(|o| Some(o.id) == self.cables.sidechain);
+        (items, Some(wired.position(|on| on).map_or(0, |i| i + 1)))
     }
 
     fn other(&self, track: Option<TrackId>) -> Option<&Other> {
@@ -179,6 +200,97 @@ impl Wiring {
     }
 }
 
+/// Ob der Effekt Kabel kennt: jedes Plugin und die eingebauten mit Sidechain.
+fn can_wire(slot: &Slot) -> bool {
+    match slot {
+        Slot::Plugin {
+            external: None,
+            name,
+            ..
+        } => FxKind::from_name(name).is_some_and(FxKind::takes_key),
+        Slot::Plugin { .. } => true,
+        Slot::Empty => false,
+    }
+}
+
+/// Die Auswahl "Sidechain" im Fenster eines eingebauten Effekts.
+pub struct SidechainPick {
+    list: Entity<Dropdown>,
+    /// Was die Liste zeigt, `None` am Master.
+    shown: Option<Wiring>,
+    _subscription: Subscription,
+}
+
+impl SidechainPick {
+    /// Die Auswahl für den Platz `key`. Spuren bekommt sie mit [`SidechainPick::sync`].
+    pub fn new(key: Key, theme: &Theme, cx: &mut Context<Shell>) -> Self {
+        let list = cx.new(|_| {
+            Dropdown::new(Vec::new(), None, *theme)
+                .on_layer(layer::EFFECT_WINDOW)
+                .with_width(PICK_W)
+        });
+        let subscription = cx.subscribe(&list, move |shell: &mut Shell, _, event, cx| {
+            let DropdownEvent::Selected(at) = *event;
+            shell.pick_sidechain(key, at, cx);
+        });
+        Self {
+            list,
+            shown: None,
+            _subscription: subscription,
+        }
+    }
+
+    /// Zeigt die Spuren aus `wiring`.
+    pub fn sync(&mut self, wiring: Option<&Wiring>, cx: &mut Context<Shell>) {
+        if self.shown.as_ref() == wiring {
+            return;
+        }
+        self.shown = wiring.cloned();
+        self.show(cx);
+    }
+
+    fn show(&self, cx: &mut Context<Shell>) {
+        let (items, at) = self
+            .shown
+            .as_ref()
+            .map_or_else(Default::default, Wiring::sources);
+        self.list.update(cx, |l, cx| {
+            l.set_items(items, cx);
+            l.set_selected(at, cx);
+        });
+    }
+
+    /// Die Spur zum Eintrag `at`. Eine gesperrte lässt alles, wie es ist, die Liste springt zurück.
+    pub fn choice(&self, at: usize, cx: &mut Context<Shell>) -> Option<Option<TrackId>> {
+        let Some(at) = at.checked_sub(1) else {
+            return Some(None);
+        };
+        let other = self.shown.as_ref()?.others.get(at)?;
+        if other.source.is_some() {
+            self.show(cx);
+            return None;
+        }
+        Some(Some(other.id))
+    }
+
+    /// Gleicht die Farben an.
+    pub fn set_theme(&self, theme: &Theme, cx: &mut Context<Shell>) {
+        self.list.update(cx, |l, cx| l.set_theme(*theme, cx));
+    }
+
+    /// Beschriftung und Liste, `None` am Master.
+    pub fn view(&self, theme: &Theme) -> Option<AnyElement> {
+        self.shown.as_ref()?;
+        let row = div().flex().items_center().gap(px(8.0));
+        let row = row.child(small("Sidechain", theme)).child(
+            div()
+                .debug_selector(|| "effect-sidechain".into())
+                .child(self.list.clone()),
+        );
+        Some(row.into_any_element())
+    }
+}
+
 fn label(other: &Other, blocked: &Option<String>) -> String {
     match blocked {
         Some(why) => format!("{} ({why})", other.name),
@@ -198,8 +310,12 @@ pub fn cable_edit(
     let t = project.track(track)?;
     let old = t.inserts.get(slot)?;
     let mut new = old.clone();
-    let rustdaw_model::Slot::Plugin {
-        external: Some(plugin),
+    if !can_wire(old) {
+        return None;
+    }
+    let Slot::Plugin {
+        external,
+        sidechain,
         ..
     } = &mut new
     else {
@@ -210,9 +326,13 @@ pub fn cable_edit(
             if let Some(other) = other {
                 project.check_sidechain(track, other).ok()?;
             }
-            plugin.cables.sidechain = other;
+            match external {
+                Some(plugin) => plugin.cables.sidechain = other,
+                None => *sidechain = other,
+            }
         }
         PluginList::Output(i) => {
+            let plugin = external.as_mut()?;
             if let Some(other) = other {
                 project.check_plugin_output(track, other).ok()?;
             }
@@ -305,7 +425,7 @@ pub(super) fn cable_list(
 mod tests {
     use std::sync::Arc;
 
-    use rustdaw_model::{PluginRef, Rgb, Slot, Track, TrackKind};
+    use rustdaw_model::{PluginRef, Rgb, Track, TrackKind};
 
     use super::*;
     use crate::history::Edit;
@@ -336,6 +456,7 @@ mod tests {
                 instrument: false,
                 cables: Box::default(),
             }),
+            sidechain: None,
         };
         p
     }
@@ -454,6 +575,38 @@ mod tests {
         // Gelöscht: das Kabel zeigt ins Leere.
         p.tracks.remove(0);
         assert_eq!(of(&p).buttons(&view(false, 2))[0].1, "Ausgänge: 0 von 2");
+    }
+
+    #[test]
+    fn a_built_in_compressor_takes_a_source_and_undo_takes_it_back() {
+        let mut p = project();
+        for name in ["Comp", "Gate", "Vintage"] {
+            p.tracks[1].inserts[4] = Slot::built_in(name);
+            let before = p.clone();
+            let edit = cable_edit(&p, BASS, 4, PluginList::Sidechain, Some(DRUMS)).unwrap();
+            edit.apply_project(&mut p);
+            let wiring = Wiring::of(&p, KEY, &HashSet::new()).unwrap();
+            let items = ["Aus", "Drums", "Keys"].map(str::to_owned).to_vec();
+            assert_eq!(wiring.sources(), (items, Some(1)));
+            assert_eq!(edit.label(), format!("{name} in Bass verkabeln"));
+            assert_eq!(p.active_cables(&p.tracks[1]).len(), 1);
+            // Im Kreis geht es nicht, einen weiteren Ausgang gibt es nicht.
+            p.tracks[2].output = None;
+            p.tracks[1].output = Some(KEYS);
+            assert_eq!(
+                cable_edit(&p, BASS, 4, PluginList::Sidechain, Some(KEYS)),
+                None
+            );
+            assert_eq!(
+                cable_edit(&p, BASS, 4, PluginList::Output(0), Some(DRUMS)),
+                None
+            );
+            let sources = Wiring::of(&p, KEY, &HashSet::new()).unwrap().sources().0;
+            assert!(sources[2].starts_with("Keys ("), "{sources:?}");
+            p.tracks[1].output = None;
+            edit.revert_project(&mut p);
+            assert_eq!(p, before);
+        }
     }
 
     #[test]

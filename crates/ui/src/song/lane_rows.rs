@@ -289,6 +289,7 @@ mod tests {
             name: "Limiter".to_owned(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p.tracks.push(t);
         let mut menu = LaneMenu {

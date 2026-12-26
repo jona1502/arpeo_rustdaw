@@ -1578,7 +1578,8 @@ impl Cables for TrackKeys<'_> {
     }
 }
 
-/// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor oder Gate mit Quelle hoert
+/// Fuehrt einen Effekt ueber `left` und `right` aus. Ein Kompressor (auch der im Rack,
+/// [`RackKind::takes_key`]) oder Gate mit Quelle hoert
 /// auf deren Schluessel ab Frame `offset` des Blocks, fehlt die Spur oder ist ihr Puffer zu kurz,
 /// hoert er auf sich selbst. Ein Plugin bekommt den Schluessel an seinen Sidechain Eingang.
 /// `late` ist die Latenz der Plaetze davor, um sie kommen die Noten einer Leitmelodie spaeter.
@@ -1598,6 +1599,9 @@ fn run_fx(
         (InsertFx::External(x), key) => {
             x.process(left, right, key);
             cables.take_taps(slot, range, x);
+        }
+        (InsertFx::Rack(kind, x, _), Some(key)) if kind.takes_key() => {
+            x.process_keyed(left, right, key);
         }
         (InsertFx::Rack(_, x, _), _) => {
             let guides = x.cue_source().zip(cables.guides());

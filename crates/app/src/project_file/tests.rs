@@ -74,6 +74,7 @@ fn random_slot(r: &mut Rng) -> Slot {
             name: r.name(),
             bypass: r.flag(),
             external: None,
+            sidechain: None,
         }
     } else {
         Slot::Empty

@@ -204,6 +204,7 @@ impl LoadChainEdit {
                 name: effect.effect.clone(),
                 bypass: effect.bypass,
                 external: None,
+                sidechain: None,
             };
             let before = from.iter().find(|s| s.kind == kind);
             to.push(InsertState {

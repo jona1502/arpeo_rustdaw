@@ -387,11 +387,13 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p.tracks[0].inserts[7] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         let rows = insert_rows(&p.tracks[0]);
         assert_eq!(rows.len(), SLOT_COUNT);

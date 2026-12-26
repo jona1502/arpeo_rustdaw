@@ -307,6 +307,7 @@ fn a_plugin_parameter_follows_by_its_instance(cx: &mut TestAppContext) {
                         instrument: false,
                         cables: Default::default(),
                     }),
+                    sidechain: None,
                 };
             });
         });
@@ -482,6 +483,7 @@ fn no_jump_after_the_target_was_unreachable(cx: &mut TestAppContext) {
                         instrument: false,
                         cables: Default::default(),
                     }),
+                    sidechain: None,
                 };
             });
         });

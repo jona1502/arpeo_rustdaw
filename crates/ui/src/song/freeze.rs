@@ -164,7 +164,9 @@ impl FrozenTracks {
 /// `None` für eine Spur, die es nicht gibt.
 pub fn track_hash(project: &Project, track: TrackId, leads: &Leads) -> Option<u64> {
     let t = project.track(track)?;
-    let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, project.tempo_map);
+    // Ohne Quelle fehlt das Feld, Spuren aus der Zeit davor bleiben gültig.
+    let inserts = format!("{:?}", t.inserts).replace(", sidechain: None }", " }");
+    let mut text = format!("{:?}|{inserts}|{:?}", t.kind, project.tempo_map);
     for c in &t.clips {
         text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
     }
@@ -479,6 +481,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         a.output = Some(TrackId(3));
         let mut b = Track::new(TrackId(2), "b", Rgb(1, 2, 3), TrackKind::Audio);
@@ -531,6 +534,7 @@ mod tests {
             name: "Delay".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert_ne!(
             track_hash(&insert, TrackId(1), &Leads::default()),
@@ -542,6 +546,7 @@ mod tests {
             name: "EQ".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         assert_ne!(
             track_hash(&bypass, TrackId(1), &Leads::default()),
@@ -711,6 +716,7 @@ mod tests {
             name: "Surge XT".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert!(
             freeze_blocker(&plugin, TrackId(2), has)
@@ -740,6 +746,7 @@ mod tests {
                     instrument: false,
                     cables: Box::new(cables),
                 }),
+                sidechain: None,
             };
         };
         let (own, other) = (TrackId(2), project().tracks[0].id);
@@ -831,6 +838,7 @@ mod tests {
             name: "Tune".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         (p, follows(7))
     }
@@ -884,9 +892,14 @@ mod tests {
 
     #[test]
     fn the_hash_without_a_melody_stays_as_it_was() {
-        let (p, leads) = led();
+        let (mut p, leads) = led();
+        let voice = p.track_mut(TrackId(2)).unwrap();
+        voice.inserts[1] = Slot::built_in("Comp");
         let t = p.track(TrackId(2)).unwrap();
-        let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, p.tempo_map);
+        // Das Feld gab es damals nicht.
+        let inserts = format!("{:?}", t.inserts).replace(", sidechain: None", "");
+        assert!(inserts.contains("external: None }"));
+        let mut text = format!("{:?}|{inserts}|{:?}", t.kind, p.tempo_map);
         for c in &t.clips {
             text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
         }

@@ -222,7 +222,7 @@ impl Shell {
     ) {
         self.export.job = None;
         let text = match result {
-            Ok(files) => exported_message(&files),
+            Ok(files) => with_notes(exported_message(&files), &progress.notes()),
             Err(_) if progress.is_cancelled() => "Export abgebrochen".to_owned(),
             Err(e) => {
                 if let Some((dialog, _)) = &self.export.dialog {
@@ -246,6 +246,14 @@ fn exported_message(files: &[PathBuf]) -> String {
         [one] => format!("Exportiert: {}", one.display()),
         [first, rest @ ..] => format!("Exportiert: {} und {} Stems", first.display(), rest.len()),
     }
+}
+
+/// Hängt Hinweise an die Meldung.
+fn with_notes(text: String, notes: &[String]) -> String {
+    std::iter::once(text.as_str())
+        .chain(notes.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 /// Ordnerauswahl des Systems für das Fenster `dialog`.

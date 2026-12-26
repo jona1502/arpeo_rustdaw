@@ -180,6 +180,7 @@ mod tests {
                         ..Default::default()
                     }),
                 }),
+                sidechain: None,
             };
             p
         };
@@ -411,6 +412,7 @@ mod tests {
             name: "EQ".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
         new.tracks[0].pan = 0.5;
@@ -523,6 +525,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert_eq!(mix_changes(&old, &new), Some(Vec::new()));
         new.tracks[1].pan = 0.5;
@@ -546,6 +549,7 @@ mod tests {
             name: "Limiter".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         // Ohne Lanes sind Stumm und Effektwechsel Live Sache.
         let mut muted = old.clone();
@@ -555,6 +559,7 @@ mod tests {
             name: "Comp".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert!(mix_changes(&old, &muted).is_some());
         assert!(mix_changes(&old, &swapped).is_some());
@@ -583,6 +588,7 @@ mod tests {
             name: "Limiter".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         bypass.tracks[0].sends[1].level_db = -3.0;
         assert!(mix_changes(&old, &bypass).is_some());
@@ -604,6 +610,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert_eq!(mix_changes(&master_old, &master_new), None);
         master_new.master_inserts[4] = Slot::Empty;
@@ -611,6 +618,7 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         assert!(mix_changes(&master_old, &master_new).is_some());
     }

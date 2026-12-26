@@ -96,6 +96,7 @@ impl Choice {
                     instrument: p.instrument(),
                     cables: Default::default(),
                 }),
+                sidechain: None,
             },
         }
     }

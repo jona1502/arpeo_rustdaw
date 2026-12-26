@@ -196,6 +196,7 @@ mod tests {
             name: name.into(),
             bypass: false,
             external: None,
+            sidechain: None,
         }
     }
 

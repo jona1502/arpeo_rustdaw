@@ -1039,6 +1039,7 @@ pub(crate) mod tests {
                 instrument: false,
                 cables: Box::new(cables),
             }),
+            sidechain: None,
         };
         p.tracks[1].inserts[6] = slot.clone();
         // Der Master hat keine Kabel.

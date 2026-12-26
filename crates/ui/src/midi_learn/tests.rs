@@ -19,6 +19,7 @@ fn slot(name: &str, external: Option<PluginRef>) -> Slot {
         name: name.into(),
         bypass: false,
         external,
+        sidechain: None,
     }
 }
 

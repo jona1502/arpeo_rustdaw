@@ -261,6 +261,7 @@ fn stored(file: &str) -> ProjectDocument {
         name: "EQ".to_owned(),
         bypass: false,
         external: None,
+        sidechain: None,
     };
     let mut values = defaults(FxKind::Eq);
     values[2] = 3.0;
@@ -731,6 +732,7 @@ fn plugin_states_open_and_save_with_the_project(cx: &mut TestAppContext) {
             instrument: false,
             cables: Default::default(),
         }),
+        sidechain: None,
     };
     document.plugins = vec![plugin_state(7, 1)];
     put(&store, file, document, &[]);
@@ -875,6 +877,7 @@ fn a_plugin_parameter_can_be_automated_and_recorded(cx: &mut TestAppContext) {
             instrument: false,
             cables: Default::default(),
         }),
+        sidechain: None,
     };
     let target = AutoTarget::Insert {
         track: track.id,
@@ -943,6 +946,7 @@ fn a_preset_is_picked_in_the_effect_window(cx: &mut TestAppContext) {
             instrument: false,
             cables: Default::default(),
         }),
+        sidechain: None,
     };
     let mut second = document.project.tracks[0].clone();
     second.id = document.project.next_track_id();

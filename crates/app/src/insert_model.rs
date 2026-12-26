@@ -94,16 +94,19 @@ mod tests {
             name: "EQ".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         a.inserts[9] = Slot::Plugin {
             name: "Comp".into(),
             bypass: true,
             external: None,
+            sidechain: None,
         };
         a.inserts[4] = Slot::Plugin {
             name: "Fremdes Plugin".into(),
             bypass: false,
             external: None,
+            sidechain: None,
         };
         p.tracks.push(a);
         p.tracks
