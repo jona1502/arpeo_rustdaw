@@ -1654,7 +1654,11 @@ mod tests {
                 hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             }
         }
-        assert_eq!(hash, GOLDEN, "{hash:#018x}");
+        // Der Wert gilt für die Mathe Bibliothek von Linux. `sin` und `exp` runden anderswo in der
+        // letzten Stelle anders, das ist nicht hörbar, ändert aber den Hash.
+        if cfg!(target_os = "linux") {
+            assert_eq!(hash, GOLDEN, "{hash:#018x}");
+        }
     }
 
     #[test]

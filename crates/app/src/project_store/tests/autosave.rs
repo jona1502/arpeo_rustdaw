@@ -161,6 +161,8 @@ fn a_newer_autosave_is_offered_and_can_be_declined() {
     assert!(recovery.backup.exists(), "die Sicherung bleibt");
 }
 
+// `process_alive` liest `/proc`.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_running_process_is_not_a_crash_and_a_clean_end_leaves_no_marker() {
     let t = Tmp::new("recover-alive");
@@ -190,6 +192,7 @@ fn a_half_written_backup_stays_out_of_the_move() {
     assert!(!t.path("Song/Backup/.backup-1.part").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_backup_that_cannot_be_written_costs_no_older_one() {
     let t = Tmp::new("backup-fails");

@@ -10,8 +10,10 @@
 
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
 use rustdaw_plugins::plugin_host::{parse_args, run};
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     let Some(args) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!(
@@ -23,4 +25,11 @@ fn main() -> ExitCode {
     // SAFETY: Dieses Programm ist der eigene Host Prozess, den `run` verlangt. Die Deskriptoren
     // hat die DAW für genau diesen Prozess vererbt, niemand sonst hier besitzt sie.
     unsafe { run(args) }
+}
+
+/// Den Host gibt es bisher nur unter Linux (ADR 0078).
+#[cfg(not(target_os = "linux"))]
+fn main() -> ExitCode {
+    eprintln!("rustdaw-plugin-host läuft bisher nur unter Linux");
+    ExitCode::FAILURE
 }

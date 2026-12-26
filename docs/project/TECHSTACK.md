@@ -158,6 +158,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * Cargo deny für Lizenzen und Sicherheit, dazu automatische Updates von Abhängigkeiten
 * Paketierung als PKGBUILD für das AUR und als Tarball, Flatpak ist nicht geplant
 * CI auf GitHub Actions mit Arch Container, damit Bibliotheken wie ALSA und Vulkan zur Zielumgebung passen
+* Dazu je ein Job für Windows und macOS, der baut und testet, noch ohne fremde Plugins und ohne Auslieferung (ADR 0078)
 * Versionierung nach SemVer, Changelog aus den Commit Typen
 * Status gewählt
 
