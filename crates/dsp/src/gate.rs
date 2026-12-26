@@ -67,11 +67,14 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
-    /// Groesster Pegel der letzten [`RECENT_SECS`], danach faellt er schnell.
-    recent: f32,
-    recent_decay: f32,
-    recent_left: u32,
-    recent_samples: u32,
+    /// Groesster Pegel je Stueck von [`PART_SECS`], das aelteste zuerst.
+    parts: [f32; PARTS],
+    part_samples: u32,
+    part_left: u32,
+    /// Groesster Pegel im laufenden Stueck.
+    part: f32,
+    /// Groesster Pegel der Stuecke vor [`RISE_PARTS`].
+    before: f32,
     /// So lange gilt ein Anschlag, in Samples. Er oeffnet immer so schnell wie eingestellt.
     hit_left: u32,
     /// So lange gilt ein Regler noch als gerade gedreht, in Samples.
@@ -84,8 +87,15 @@ pub struct Gate {
 
 /// So lange nach dem Drehen oeffnet das Gate fuer einen anliegenden Ton weich, in Sekunden.
 const TURNED_SECS: f32 = 0.05;
-/// Laenger als die halbe Schwingung eines tiefen Tons, sonst gaelte jede als Anschlag.
-const RECENT_SECS: f32 = 0.02;
+/// Der Pegel von eben, an dem sich ein Anschlag zeigt, in Stuecken dieser Laenge in Sekunden.
+const PART_SECS: f32 = 0.002;
+const PARTS: usize = 16;
+/// Die juengsten Stuecke zaehlen nicht zu eben: so lange, 10 ms, darf ein Anschlag ansteigen. Die
+/// 22 ms davor sind laenger als die halbe Schwingung eines tiefen Tons, sonst gaelte jede als
+/// Anschlag.
+const RISE_PARTS: usize = 5;
+/// So lange gilt ein Anschlag nach dem letzten Anstieg, in Sekunden.
+const HIT_SECS: f32 = 0.02;
 /// Um so viel lauter als eben ist ein Anschlag, 1 dB.
 const HIT: f32 = 1.12;
 /// Kuerzester Anstieg dabei in Millisekunden.
@@ -135,10 +145,11 @@ impl Gate {
             open: false,
             hold_left: 0,
             reduction_db: MAX_RANGE_DB,
-            recent: 0.0,
-            recent_decay: 0.0,
-            recent_left: 0,
-            recent_samples: 0,
+            parts: [0.0; PARTS],
+            part_samples: 1,
+            part_left: 1,
+            part: 0.0,
+            before: 0.0,
             hit_left: 0,
             turned: 0,
             soft: false,
@@ -264,8 +275,7 @@ impl Gate {
         self.soft_step = MAX_RANGE_DB / (SOFT_ATTACK_MS * per_ms);
         self.release_step = MAX_RANGE_DB / (self.release_ms * per_ms);
         self.hold_samples = (self.hold_ms * per_ms).round() as u32;
-        self.recent_decay = (-1.0 / (0.5 * RECENT_SECS * self.sr)).exp();
-        self.recent_samples = (RECENT_SECS * self.sr) as u32;
+        self.part_samples = ((PART_SECS * self.sr) as u32).max(1);
         self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
     }
 
@@ -290,16 +300,18 @@ impl Gate {
 
         self.turned = self.turned.saturating_sub(1);
         self.hit_left = self.hit_left.saturating_sub(1);
-        if self.env > self.recent * HIT {
-            self.hit_left = self.recent_samples;
+        self.part = self.part.max(self.env);
+        self.part_left = self.part_left.saturating_sub(1);
+        if self.part_left == 0 {
+            self.part_left = self.part_samples;
+            self.parts.rotate_left(1);
+            self.parts[PARTS - 1] = self.part;
+            self.part = 0.0;
+            let old = self.parts.iter().take(PARTS - RISE_PARTS);
+            self.before = old.fold(0.0, |a, &v| a.max(v));
         }
-        if self.env >= self.recent {
-            self.recent = self.env;
-            self.recent_left = self.recent_samples;
-        } else if self.recent_left > 0 {
-            self.recent_left -= 1;
-        } else {
-            self.recent = flush_denormal(self.recent * self.recent_decay);
+        if self.env > self.before * HIT {
+            self.hit_left = (HIT_SECS * self.sr) as u32;
         }
 
         // Zustand offen/zu mit Hysterese und Haltezeit.
@@ -362,8 +374,10 @@ impl Effect for Gate {
         self.env = 0.0;
         self.open = false;
         self.hold_left = 0;
-        self.recent = 0.0;
-        self.recent_left = 0;
+        self.parts = [0.0; PARTS];
+        self.part_left = self.part_samples;
+        self.part = 0.0;
+        self.before = 0.0;
         self.hit_left = 0;
         self.turned = 0;
         self.soft = false;
