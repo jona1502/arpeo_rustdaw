@@ -66,6 +66,7 @@ pub fn view(
                 &registry,
                 &props.history,
                 &props.chrome.recent,
+                window.viewport_size().height,
                 &t,
                 cx,
             ))
@@ -231,6 +232,7 @@ fn audio_status(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|shell, _: &MouseDownEvent, _window, cx| {
+                shell.chrome.close_menu();
                 shell.run_command(AUDIO_SETTINGS, cx);
             }),
         )

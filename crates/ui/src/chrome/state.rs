@@ -63,6 +63,8 @@ pub fn level_zone(db: f32) -> LevelZone {
 pub struct ChromeState {
     /// Das aufgeklappte Menü, `None` wenn alle zu sind.
     pub open_menu: Option<Menu>,
+    /// Das offene Menü ging beim Überfahren auf. Der Klick, der darauf folgt, lässt es offen.
+    menu_hovered: bool,
     /// Projektname in der Titelleiste.
     pub project_name: String,
     /// Ob es ungespeicherte Änderungen gibt, der Titel zeigt dann einen Punkt.
@@ -106,6 +108,7 @@ impl ChromeState {
     pub fn new(audio: AudioInfo) -> Self {
         Self {
             open_menu: None,
+            menu_hovered: false,
             project_name: PLACEHOLDER_PROJECT_NAME.to_owned(),
             unsaved: false,
             recent: Vec::new(),
@@ -210,9 +213,11 @@ impl ChromeState {
         self.tempo_map.time_sig_at_bar(1)
     }
 
-    /// Klick auf einen Menünamen: öffnet das Menü oder schließt es, wenn es schon offen ist.
+    /// Klick auf einen Menünamen: öffnet das Menü oder schließt es, wenn es schon offen ist. Wer
+    /// von einem offenen Menü kommt, hat das neue schon beim Überfahren geöffnet, dann bleibt es.
     pub fn toggle_menu(&mut self, menu: Menu) {
-        self.open_menu = if self.open_menu == Some(menu) {
+        let hovered = std::mem::take(&mut self.menu_hovered);
+        self.open_menu = if self.open_menu == Some(menu) && !hovered {
             None
         } else {
             Some(menu)
@@ -221,8 +226,9 @@ impl ChromeState {
 
     /// Maus über einem Menünamen: wechselt nur dann das Menü, wenn schon eines offen ist.
     pub fn hover_menu(&mut self, menu: Menu) {
-        if self.open_menu.is_some() {
+        if self.open_menu.is_some_and(|open| open != menu) {
             self.open_menu = Some(menu);
+            self.menu_hovered = true;
         }
     }
 
@@ -255,6 +261,7 @@ impl ChromeState {
 
     /// Schließt das offene Menü.
     pub fn close_menu(&mut self) {
+        self.menu_hovered = false;
         self.open_menu = None;
     }
 }

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement,
-    StatefulInteractiveElement, Styled, anchored, div, point, px,
+    Context, Div, Hsla, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, anchored, div, px,
 };
 
 use super::menu::{Menu, MenuItem, shortcut_text};
@@ -18,6 +18,8 @@ use crate::theme::Theme;
 const ROW_H: f32 = 30.0;
 /// Mindestbreite des Menüs.
 const MIN_W: f32 = 260.0;
+/// Abstand des Menüs vom Rand des Fensters.
+const MARGIN: f32 = 8.0;
 
 /// Was das Menü über Undo und Redo wissen muss: Beschriftung des nächsten Schritts, sonst
 /// ist der Eintrag grau.
@@ -29,16 +31,18 @@ pub struct HistoryLabels {
     pub redo: Option<String>,
 }
 
-/// Zeichnet das Menü, absolut unter dem Namen. Ein Klick außerhalb unter der Titelleiste schließt
-/// es, ein Klick auf einen Befehl führt ihn aus und schließt es.
+/// Zeichnet das Menü, absolut unter dem Namen. In einem Fenster der Höhe `window_h` rollt ein zu
+/// langes Menü, statt nach oben über die Namen zu rücken. Ein Klick außerhalb unter der
+/// Titelleiste schließt es, ein Klick auf einen Befehl führt ihn aus und schließt es.
 pub fn view(
     menu: Menu,
     registry: &CommandRegistry,
     labels: &HistoryLabels,
     recent: &[PathBuf],
+    window_h: Pixels,
     theme: &Theme,
     cx: &mut Context<Shell>,
-) -> gpui::Anchored {
+) -> Div {
     let t = *theme;
     let rows: Vec<_> = menu
         .items()
@@ -104,6 +108,8 @@ pub fn view(
         .id("menu-dropdown")
         .debug_selector(|| "menu-dropdown".into())
         .min_w(px(MIN_W))
+        .max_h(window_h - px(TITLEBAR_H - 1.0 + MARGIN))
+        .overflow_y_scroll()
         .py(px(4.0))
         .rounded(px(FIELD_RADIUS))
         .bg(Hsla::from(t.panel))
@@ -121,13 +127,15 @@ pub fn view(
             }
         }))
         .children(rows);
-    // Ohne `position` hängt `anchored` am Menünamen. Es sitzt unter der Titelleiste und bleibt
-    // mit Rand im Fenster, auch beim letzten Menü am rechten Rand.
-    anchored()
-        .anchor(gpui::Anchor::TopLeft)
-        .offset(point(px(0.0), px(TITLEBAR_H - 1.0)))
-        .snap_to_window_with_margin(px(8.0))
-        .child(panel)
+    // `anchored` bleibt mit Rand im Fenster, auch beim letzten Menü am rechten Rand. Seine Stelle
+    // gibt die Hülle vor: direkt im Menünamen säße es wie dessen Text senkrecht in der Mitte, ein
+    // hohes Menü also über den Namen.
+    div().absolute().left_0().top(px(TITLEBAR_H - 1.0)).child(
+        anchored()
+            .anchor(gpui::Anchor::TopLeft)
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(panel),
+    )
 }
 
 /// Eine Zeile mit Beschriftung links und Kürzel rechts. Ohne `enabled` grau und ohne Hover.
