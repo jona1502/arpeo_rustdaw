@@ -10,10 +10,13 @@ use gpui::{
 use super::super::notes::pitch_name;
 use super::super::tools::dialog::ToolKind;
 use super::PianoRollView;
-use crate::design::FONT_SMALL;
+use crate::design::{FONT_CHIP, FONT_SMALL};
 
 /// Höhe der Kopfleiste mit den Auswahlknöpfen.
 pub(super) const HEADER_H: f32 = 26.0;
+
+/// Breite von Spur und Instrument, längere Namen sind abgeschnitten.
+const TITLE_MAX_W: f32 = 240.0;
 
 impl PianoRollView {
     /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
@@ -33,6 +36,7 @@ impl PianoRollView {
             .bg(Hsla::from(t.panel))
             .border_b_1()
             .border_color(Hsla::from(t.border_strong))
+            .children(self.title_label())
             .child(self.header_button(root, cx, |v, _| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v, _| v.scale = v.scale.next_scale()))
             .child(self.header_button(chord, cx, |v, _| v.stamp = v.stamp.next()))
@@ -84,6 +88,31 @@ impl PianoRollView {
                     v.show_names = !v.show_names
                 }),
             )
+    }
+
+    /// Spur und Instrument, zum Beispiel "Keys · Synth".
+    fn title_label(&self) -> Option<impl IntoElement + use<>> {
+        let (track, instrument) = self.title.clone()?;
+        let t = self.theme;
+        Some(
+            div()
+                .debug_selector(|| "piano-title".into())
+                .flex()
+                .flex_none()
+                .gap(px(5.0))
+                .max_w(px(TITLE_MAX_W))
+                .mr(px(6.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text))
+                .child(track)
+                .child(
+                    div()
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(SharedString::from(format!("· {instrument}"))),
+                ),
+        )
     }
 
     /// Schalter der Schritteingabe, gefärbt solange sie an ist.

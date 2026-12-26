@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, Tick, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, Slot, Tick, TimeSig, TrackId};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -21,6 +21,24 @@ pub fn selected_clip(
 pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
     let map = &project.tempo_map;
     map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
+}
+
+/// Name des eingebauten Instruments, es spielt jede Spur ohne Plugin Instrument.
+pub const BUILTIN_INSTRUMENT: &str = "Synth";
+
+/// Name der Spur und des Instruments, das ihre Noten spielt, `None` ohne die Spur.
+pub fn track_title(project: &Project, track: TrackId) -> Option<(String, String)> {
+    let track = project.track(track)?;
+    let plugin = track.inserts.iter().find_map(|slot| match slot {
+        Slot::Plugin {
+            name,
+            external: Some(plugin),
+            ..
+        } if plugin.instrument => Some(name.as_str()),
+        _ => None,
+    });
+    let instrument = plugin.unwrap_or(BUILTIN_INSTRUMENT);
+    Some((track.name.clone(), instrument.to_owned()))
 }
 
 /// Wie lang der Clip höchstens werden kann, bevor er in den nächsten Clip seiner Spur ragt.
@@ -220,7 +238,7 @@ mod tests {
 
     #[test]
     fn the_title_names_the_track_and_what_plays_it() {
-        use rustdaw_model::{PluginRef, Slot};
+        use rustdaw_model::PluginRef;
         let mut p = project();
         let title = |p: &Project| track_title(p, TrackId(0)).expect("Spur");
         assert_eq!(title(&p), ("Keys".into(), BUILTIN_INSTRUMENT.into()));

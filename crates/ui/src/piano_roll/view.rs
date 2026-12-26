@@ -110,8 +110,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window, canvas, div,
-    px,
+    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, Subscription, Window,
+    canvas, div, px,
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSig, TrackId};
 
@@ -280,6 +280,8 @@ pub struct PianoRollView {
     /// Hervorhebung ein, Noten außerhalb tragen eine Markierung. Nur Sitzungszustand.
     scale_lock: bool,
     track_color: Option<Rgb>,
+    /// Name der Spur und ihres Instruments, stehen links in der Kopfleiste.
+    title: Option<(SharedString, SharedString)>,
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
     drag: Option<Drag>,
@@ -365,6 +367,7 @@ impl PianoRollView {
             ghosts: Vec::new(),
             ghost: GhostSettings::default(),
             track_color: None,
+            title: None,
             last_length: None,
             drag: None,
             band: None,
@@ -478,6 +481,11 @@ impl PianoRollView {
         self.open.as_ref().map_or_else(Vec::new, |open| {
             visible(&self.ghosts, self.ghost, open.track)
         })
+    }
+
+    /// Spur und Instrument für die Kopfleiste, siehe [`super::wiring::track_title`].
+    pub fn set_title(&mut self, title: Option<(String, String)>) {
+        self.title = title.map(|(track, instrument)| (track.into(), instrument.into()));
     }
 
     /// Farbe der Spur für die Noten. Hat der Clip eine eigene Farbe, gilt diese, ohne beide der

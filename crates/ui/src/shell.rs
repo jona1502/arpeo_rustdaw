@@ -88,7 +88,7 @@ use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_limit, clip_meter, selected_clip};
+use crate::piano_roll::wiring::{clip_limit, clip_meter, selected_clip, track_title};
 use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
@@ -3231,6 +3231,9 @@ impl Shell {
         let limit = chosen
             .as_ref()
             .and_then(|(track, clip, _)| clip_limit(project, *track, clip.id));
+        let title = chosen
+            .as_ref()
+            .and_then(|(track, _, _)| track_title(project, *track));
         self.piano.update(cx, |piano, cx| {
             piano.set_tempo_map(&tempo);
             piano.set_ghost_notes(ghosts, cx);
@@ -3240,6 +3243,7 @@ impl Shell {
             piano.set_track_color(chosen.as_ref().map(|(_, _, color)| *color), cx);
             piano.set_clip(chosen.map(|(track, clip, _)| (track, clip)), cx);
             piano.set_limit(limit);
+            piano.set_title(title);
         });
     }
 
