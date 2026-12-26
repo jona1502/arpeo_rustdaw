@@ -71,6 +71,7 @@ fn tune(source: TrackId) -> Vec<InsertSetting> {
         bypass: false,
         values,
         plugin: None,
+        miss: None,
     }]
 }
 

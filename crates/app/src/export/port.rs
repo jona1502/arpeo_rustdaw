@@ -26,6 +26,7 @@ use crate::plan_build::AssetTiming;
 use crate::plugin_rack::{NamedPlugin, PluginRack, REFRESH};
 use crate::project_dirs::{self, CurrentProject, timestamp_name};
 use crate::stretch_file::engine_rate;
+use crate::tune_learn::learn_all;
 
 /// So lange wartet der Export höchstens auf das Laden der Dateien.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -176,7 +177,7 @@ impl Exporter for FileExporter {
                 nominal_ticks: a.nominal_ticks,
             })
             .collect();
-        let inserts: Vec<_> = project
+        let mut inserts: Vec<_> = project
             .tracks
             .iter()
             .map(|t| {
@@ -188,6 +189,11 @@ impl Exporter for FileExporter {
                 (t.id, settings_of(&t.inserts, knobs))
             })
             .collect();
+        let mut audio = |a| loader.source(a);
+        learn_all(project, &timings, rate, &mut inserts, &mut audio, &|| {
+            !progress.is_cancelled()
+        });
+        check()?;
         let master_inserts = settings_of(&project.master_inserts, request.master_params.iter());
         let job = ExportJob {
             project,
@@ -198,7 +204,6 @@ impl Exporter for FileExporter {
             master_gain: request.master_gain,
             rack: self.rack.as_deref(),
         };
-        let mut audio = |a| loader.source(a);
         let range = span(&job, settings.range == ExportRange::Loop).map_err(|e| e.to_string())?;
         let stems = if settings.stems {
             stem_tracks(&job, range, &mut audio)
@@ -350,6 +355,7 @@ fn settings_of<'a>(
                 bypass: *bypass,
                 values,
                 plugin: None,
+                miss: None,
             })
         })
         .collect()

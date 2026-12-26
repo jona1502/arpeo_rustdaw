@@ -127,6 +127,14 @@ pub enum Command {
         param: u8,
         value: f32,
     },
+    /// Sagt dem Effekt, wie weit die Stimme durchweg neben den Noten liegt (Halbtoene, siehe
+    /// `RackEffect::set_miss`), `None` laesst ihn selbst hoeren. Gilt, bis der Platz einen neuen
+    /// Effekt bekommt, auch ueber Stopp und Sprung.
+    SetInsertMiss {
+        target: InsertTarget,
+        slot: usize,
+        semis: Option<f32>,
+    },
     /// Springt an einen Tick, umgerechnet mit der Tempo Tabelle des aktuellen Plans.
     /// Ohne Plan wirkungslos.
     Seek {
@@ -908,6 +916,15 @@ impl Engine {
                     });
                     if let Some(chain) = self.chain_mut(target).filter(|_| known) {
                         chain.set_sidechain(slot, source);
+                    }
+                }
+                Command::SetInsertMiss {
+                    target,
+                    slot,
+                    semis,
+                } => {
+                    if let Some(chain) = self.chain_mut(target) {
+                        chain.set_miss(slot, semis);
                     }
                 }
                 Command::SetInsertParam {

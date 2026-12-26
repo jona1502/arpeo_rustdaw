@@ -283,6 +283,10 @@ pub trait RackEffect: Effect + Send {
         self.process(left, right);
     }
 
+    /// Wie weit die Stimme durchweg neben den Noten liegt, in Halbtoenen, aus der ganzen Aufnahme
+    /// vorab bestimmt. `None`, solange nichts bekannt ist. Bleibt ueber `reset`. Allokiert nicht.
+    fn set_miss(&mut self, _semis: Option<f32>) {}
+
     /// Laengste Stille in ms, nach der noch etwas herauskommen kann.
     fn silent_gap_ms(&self) -> f32 {
         0.0

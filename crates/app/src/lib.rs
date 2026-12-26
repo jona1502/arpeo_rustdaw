@@ -96,4 +96,5 @@ mod take_feed;
 #[cfg(feature = "gui")]
 pub mod tempo_decode;
 pub mod tempo_ramp;
+pub mod tune_learn;
 pub mod ui_conf;

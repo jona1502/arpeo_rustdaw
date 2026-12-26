@@ -1369,6 +1369,14 @@ impl InsertChain {
         }
     }
 
+    /// Siehe `Command::SetInsertMiss`. Ohne Wirkung bei Effekten, die nicht zuhoeren.
+    pub fn set_miss(&mut self, slot: usize, semis: Option<f32>) {
+        let fx = self.slots.get_mut(slot).and_then(|s| s.fx.as_deref_mut());
+        if let Some(InsertFx::Rack(_, rack, _)) = fx {
+            rack.set_miss(semis.filter(|v| v.is_finite()));
+        }
+    }
+
     /// Schaltet die Latenz um, wo der Platz dafuer bereit ist. Liefert `true`, wenn sich eine
     /// geaendert hat: dann muss der Ausgleich vor dem naechsten Stueck neu rechnen.
     pub(crate) fn commit_switch(&mut self) -> bool {

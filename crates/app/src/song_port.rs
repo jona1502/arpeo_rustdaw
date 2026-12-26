@@ -35,6 +35,7 @@ use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
 use crate::play_heads::PlayHeads;
 use crate::plugin_rack::PluginRack;
+use crate::tune_learn::Material;
 
 /// Wie oft der Thread nach fertigen Ladevorgängen schaut, solange etwas lädt.
 pub const LOAD_POLL: Duration = Duration::from_millis(20);
@@ -104,6 +105,8 @@ pub struct SongOwner {
     heads: PlayHeads,
     /// Die zuletzt an die Brücke geschickten Inserts.
     inserts: Option<Vec<TrackInserts>>,
+    /// Revision und Rate des zuletzt geschickten Materials.
+    material: Option<(u64, u32)>,
     /// Die zuletzt an die Brücke geschickten Master Plätze.
     master: Option<MasterSlots>,
     /// Die Plugins des Projekts, `None` ohne (Tests).
@@ -121,6 +124,7 @@ impl SongOwner {
             ids: PlanIds::new(),
             heads: PlayHeads::default(),
             inserts: None,
+            material: None,
             master: None,
             rack: None,
         }
@@ -231,6 +235,24 @@ impl SongOwner {
         Some(inserts)
     }
 
+    /// Der Stand, aus dem Tune lernt ([`crate::tune_learn`]), nach jeder neuen Revision oder
+    /// Rate einmal.
+    pub fn next_material(&mut self) -> Option<Material> {
+        let latest = self.latest.as_ref()?;
+        let key = (latest.revision, self.sync.loader().sample_rate());
+        if self.material == Some(key) {
+            return None;
+        }
+        self.material = Some(key);
+        let paths = latest.assets.iter().map(|a| (a.id, a.path.clone()));
+        Some(Material {
+            project: Arc::clone(&latest.project),
+            assets: Arc::new(timings(latest)),
+            paths: Arc::new(paths.collect()),
+            sample_rate: key.1,
+        })
+    }
+
     /// Art und Bypass der Master Plätze des letzten Stands, wenn sie sich seit dem letzten
     /// Aufruf geändert haben (beim ersten Stand immer), sonst `None`.
     pub fn next_master(&mut self) -> Option<MasterSlots> {
@@ -252,15 +274,7 @@ impl SongOwner {
     /// Grundlage für den nächsten Vergleich in [`SongOwner::next_update`].
     fn build(&mut self) -> Option<(Box<Plan>, Vec<TrackId>)> {
         let snapshot = self.plan_due()?.clone();
-        let timings: Vec<AssetTiming> = snapshot
-            .assets
-            .iter()
-            .map(|a| AssetTiming {
-                id: a.id,
-                duration_seconds: a.duration_seconds,
-                nominal_ticks: a.nominal_ticks,
-            })
-            .collect();
+        let timings = timings(&snapshot);
         let loader = self.sync.loader();
         let playing = snapshot.playing.map(|p| (p.tick, p.at));
         let mut plan = build_live_plan(
@@ -289,6 +303,17 @@ impl SongOwner {
         self.baseline = Some(snapshot);
         Some((Box::new(plan), tracks))
     }
+}
+
+/// Dauer und Ticks der Audio Dateien des Stands.
+fn timings(snapshot: &SongSnapshot) -> Vec<AssetTiming> {
+    (snapshot.assets.iter())
+        .map(|a| AssetTiming {
+            id: a.id,
+            duration_seconds: a.duration_seconds,
+            nominal_ticks: a.nominal_ticks,
+        })
+        .collect()
 }
 
 /// Wie [`spawn`], schreibt aber nach jeder Runde den Ladezustand nach `status` (siehe
@@ -358,6 +383,9 @@ fn run(owner: &mut SongOwner, rx: &Receiver<SongMessage>, plans: &PlanOutbox, st
         // vor dem Plan, damit eine neue Spur ihre Effekte mit ihrem Plan bekommt.
         if let Some(inserts) = owner.next_inserts() {
             let _ = plans.send_inserts(inserts);
+        }
+        if let Some(material) = owner.next_material() {
+            let _ = plans.send_material(material);
         }
         if let Some(slots) = owner.next_master() {
             let _ = plans.send_master(slots);

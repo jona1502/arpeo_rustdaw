@@ -346,6 +346,15 @@ fn push_inserts(
             };
             push(tx, engine, cmd)?;
         }
+        if i.miss.is_some() {
+            let semis = i.miss;
+            let cmd = Command::SetInsertMiss {
+                target,
+                slot,
+                semis,
+            };
+            push(tx, engine, cmd)?;
+        }
         let bypass = i.bypass;
         let cmd = Command::SetInsertBypass {
             target,
