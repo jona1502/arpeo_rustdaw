@@ -2,6 +2,7 @@
 //!
 //! `kill_descendants` und `harden_scanner` wirken auf den ganzen Prozess. Die Tests starten sich
 //! deshalb selbst als Kindprozess neu (`HARDEN_HELPER=<modus>`) und lesen dessen Ausgabe.
+#![cfg(target_os = "linux")]
 
 use std::process::Command;
 use std::time::{Duration, Instant};

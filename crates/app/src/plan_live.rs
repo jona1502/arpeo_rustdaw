@@ -3,7 +3,8 @@
 //! Der Mixer ändert Lautstärke, Pan, Mute und Solo einer Spur im Projekt, das Fenster des
 //! Instruments seinen Klang (ADR 0077), die Oberfläche meldet
 //! danach einen neuen Stand. Die Insert Plätze brauchen ebenfalls keinen neuen Plan, sie gehen
-//! eigene Wege an die Engine ([`crate::insert_sync`]) und zählen hier nicht als Änderung. Unterscheidet sich der nur in diesen Werten vom zuletzt gemeldeten,
+//! eigene Wege an die Engine ([`crate::insert_sync`]) und zählen hier nicht als Änderung, bis auf
+//! die Kabel ihrer Plugins. Unterscheidet sich der nur in diesen Werten vom zuletzt gemeldeten,
 //! braucht die Engine keinen neuen Plan (ein Tausch beendet gehaltene Noten): [`mix_changes`]
 //! liefert stattdessen die geänderten Werte als `PlanTrackValue` je Plan Spur, die Brücke reicht
 //! sie als `SetPlanTrack` an die Engine.
@@ -13,7 +14,7 @@
 //! [`plan_track_ids`] liefert dazu die `TrackId` je Index, für die Pegel der Clip Spuren.
 
 use crate::insert_params::kind_from_name;
-use crate::plan_build::{plan_instrument, plan_sends};
+use crate::plan_build::{plan_cables, plan_instrument, plan_sends};
 use rustdaw_engine::{InsertKind, PlanTrackValue};
 use rustdaw_model::{AutoLane, AutoTarget, Project, Slot, TrackId};
 
@@ -58,6 +59,10 @@ pub fn mix_changes(old: &Project, new: &Project) -> Option<Vec<(usize, PlanTrack
     rest.master_inserts.clone_from(&old.master_inserts);
     if rest != *old || kinds_under_lane(&old.master_lanes, &old.master_inserts, &new.master_inserts)
     {
+        return None;
+    }
+    // Kabel der Plugins stehen im Plan.
+    if plan_cables(old) != plan_cables(new) {
         return None;
     }
     let mut values = Vec::new();
@@ -163,6 +168,38 @@ mod tests {
             ));
         }
         p
+    }
+
+    /// Kabel stehen im Plan, die anderen Insert Änderungen nicht.
+    #[test]
+    fn a_plugin_cable_needs_a_new_plan() {
+        let wired = |slot: usize, sidechain| {
+            let mut p = project();
+            p.tracks[1].inserts[slot] = Slot::Plugin {
+                name: "P".to_owned(),
+                bypass: false,
+                external: Some(rustdaw_model::PluginRef {
+                    id: "a.b".to_owned(),
+                    path: "/x.clap".into(),
+                    instance: 1,
+                    instrument: false,
+                    cables: Box::new(rustdaw_model::PluginCables {
+                        sidechain,
+                        ..Default::default()
+                    }),
+                }),
+            };
+            p
+        };
+        let (plain, keyed) = (wired(2, None), wired(2, Some(TrackId(4))));
+        assert_eq!(mix_changes(&project(), &plain), Some(vec![]));
+        assert_eq!(mix_changes(&plain, &keyed), None);
+        assert_eq!(mix_changes(&keyed, &wired(3, Some(TrackId(4)))), None);
+        assert_eq!(mix_changes(&keyed, &project()), None, "entfernt");
+        assert_eq!(
+            mix_changes(&plain, &wired(2, Some(TrackId(99)))),
+            Some(vec![])
+        );
     }
 
     #[test]

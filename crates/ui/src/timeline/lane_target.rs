@@ -487,6 +487,7 @@ mod tests {
                 path: "/x.clap".into(),
                 instance: 9,
                 instrument: false,
+                cables: Default::default(),
             }),
         };
         let param = |id, name: &str, max, stepped| LaneParam {

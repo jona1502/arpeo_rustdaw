@@ -19,7 +19,7 @@ use crate::design::{
     FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_PAD_X, POPUP_RADIUS,
 };
 use crate::song::export::{
-    ExportDepth, ExportFormat, ExportRange, ExportSettings, SAMPLE_RATES, export_blockers,
+    ExportBitrate, ExportDepth, ExportFormat, ExportRange, ExportSettings, export_blockers,
     rate_label,
 };
 use crate::theme::Theme;
@@ -62,6 +62,8 @@ pub struct ExportDialog {
     phase: ExportPhase,
     /// Meldung eines fehlgeschlagenen Exports, bis zur nächsten Änderung.
     error: Option<String>,
+    /// Formate, die gerade nicht gehen, mit dem Grund.
+    missing: Vec<(ExportFormat, String)>,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -79,9 +81,22 @@ impl ExportDialog {
             project,
             phase: ExportPhase::Form,
             error: None,
+            missing: Vec::new(),
             theme,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Sperrt Formate mit dem Grund, das Fenster zeigt ihn darunter.
+    pub fn with_missing(mut self, missing: Vec<(ExportFormat, String)>) -> Self {
+        self.missing = missing;
+        self
+    }
+
+    /// Warum das Format gerade nicht geht.
+    pub fn missing(&self, format: ExportFormat) -> Option<&str> {
+        let entry = self.missing.iter().find(|(f, _)| *f == format);
+        entry.map(|(_, why)| why.as_str())
     }
 
     /// Die aktuellen Angaben.
@@ -242,6 +257,7 @@ fn chip(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
         .flex()
         .items_center()
         .justify_center()
@@ -280,7 +296,7 @@ impl ExportDialog {
             ));
         }
         let mut rate = labelled("Abtastrate");
-        for (i, value) in SAMPLE_RATES.into_iter().enumerate() {
+        for (i, &value) in s.format.rates().iter().enumerate() {
             rate = rate.child(chip(
                 ("export-rate", i),
                 rate_label(value),
@@ -292,15 +308,26 @@ impl ExportDialog {
         }
         let mut format = labelled("Format");
         for (i, value) in ExportFormat::ALL.into_iter().enumerate() {
-            format = format.child(chip(
-                ("export-format", i),
-                value.label().to_owned(),
-                s.format == value,
-                &t,
-                cx,
-                move |s| s.set_format(value),
-            ));
+            let id = ("export-format", i);
+            let label = value.label().to_owned();
+            if self.missing(value).is_some() {
+                // Sichtbar, aber ohne Wirkung. Der Grund steht darunter.
+                let locked = chip(id, label, false, &t, cx, |_| {});
+                format = format.child(locked.opacity(0.4).cursor_default());
+                continue;
+            }
+            let on = s.format == value;
+            format = format.child(chip(id, label, on, &t, cx, move |s| s.set_format(value)));
         }
+        let hints = self.missing.iter().map(|(_, why)| {
+            div()
+                .debug_selector(|| "export-missing".into())
+                .pl(px(LABEL_W + 8.0))
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text_muted))
+                .child(why.clone())
+        });
+        let hints: Vec<_> = hints.collect();
         let mut depth = labelled("Auflösung");
         for (i, &value) in s.format.depths().iter().enumerate() {
             depth = depth.child(chip(
@@ -312,8 +339,21 @@ impl ExportDialog {
                 move |s| s.depth = value,
             ));
         }
+        if s.format == ExportFormat::Mp3 {
+            depth = labelled("Bitrate");
+            for (i, value) in ExportBitrate::ALL.into_iter().enumerate() {
+                depth = depth.child(chip(
+                    ("export-bitrate", i),
+                    format!("{} kbit/s", value.kbit()),
+                    s.bitrate == value,
+                    &t,
+                    cx,
+                    move |s| s.bitrate = value,
+                ));
+            }
+        }
         let mut options = div().flex().flex_col().text_size(px(FONT_CHIP));
-        if s.depth == ExportDepth::Pcm16 {
+        if s.depth == ExportDepth::Pcm16 && s.format != ExportFormat::Mp3 {
             options = options.child(
                 check_row("export-dither", "Dither (TPDF)", s.dither, &t).on_click(
                     cx.listener(|this, _, _, cx| this.change(|s| s.dither = !s.dither, cx)),
@@ -369,6 +409,7 @@ impl ExportDialog {
             .gap(px(10.0))
             .child(range)
             .child(format)
+            .children(hints)
             .child(rate)
             .child(depth)
             .child(options)

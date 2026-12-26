@@ -23,6 +23,7 @@ use crate::theme::Theme;
 use crate::timeline::plugin_params::PluginParams;
 use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
+use crate::widgets::caret::typed;
 
 gpui::actions!(
     track,
@@ -172,7 +173,7 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .whitespace_nowrap()
             .rounded(px(CHIP_RADIUS))
             .bg(Hsla::from(t.control))
-            .child(format!("{text}\u{258F}"))
+            .child(typed(text.to_owned()))
             .on_key_down(cx.listener(|page, event, _, cx| page.on_rename_key(event, cx)))
             // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange sie
             // läuft: sonst startet beim Tippen die Wiedergabe, der Mixer geht auf oder die Seite

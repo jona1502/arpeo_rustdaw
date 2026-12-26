@@ -113,7 +113,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Release", 90.0),
             ("Stimmen", 2.0),
             ("Gleiten", 45.0),
-            ("Lautstärke", 2.0),
+            ("Lautstärke", 4.0),
         ],
     ),
     preset(
@@ -144,7 +144,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Mischung", 0.4),
             ("Halbtöne", 0.0),
             ("Verstimmung", 6.0),
-            ("Cutoff", 220.0),
+            ("Cutoff", 300.0),
             ("Resonanz", 0.35),
             ("Hüllkurve", 3.5),
             ("F Attack", 1.0),
@@ -155,7 +155,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Sustain", 0.3),
             ("Release", 120.0),
             ("Stimmen", 1.0),
-            ("Lautstärke", 3.0),
+            ("Lautstärke", 10.0),
         ],
     ),
     preset(
@@ -232,7 +232,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Release", 2_200.0),
             ("Breite", 1.0),
             ("Dynamik", 0.4),
-            ("Lautstärke", -2.0),
+            ("Lautstärke", -3.0),
         ],
     ),
     preset(
@@ -251,6 +251,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Stimmen", 2.0),
             ("Gleiten", 55.0),
             ("Breite", 0.25),
+            ("Lautstärke", 4.0),
         ],
     ),
     preset(
@@ -266,7 +267,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("LFO Tonhöhe", 14.0),
             ("Stimmen", 2.0),
             ("Gleiten", 90.0),
-            ("Lautstärke", 2.0),
+            ("Lautstärke", 5.0),
         ],
     ),
     preset(
@@ -283,6 +284,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("Drive", 0.35),
             ("Breite", 0.2),
             ("Dynamik", 0.95),
+            ("Lautstärke", -3.0),
         ],
     ),
     preset(
@@ -298,6 +300,7 @@ const SYNTH: [FactoryPreset; 14] = [
             ("LFO Tonhöhe", 5.0),
             ("Drive", 0.25),
             ("Dynamik", 0.2),
+            ("Lautstärke", -2.0),
         ],
     ),
     preset(

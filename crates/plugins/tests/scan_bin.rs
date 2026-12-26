@@ -1,4 +1,5 @@
 //! Der echte Scanner Prozess `rustdaw-plugin-scan` hinter `run_scan` und `refresh`.
+#![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

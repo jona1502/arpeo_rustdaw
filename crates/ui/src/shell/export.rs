@@ -9,7 +9,9 @@ use gpui::{PathPromptOptions, Subscription};
 use super::*;
 use crate::chrome::volume::db_to_gain;
 use crate::export_dialog::{ExportDialog, ExportDialogEvent};
-use crate::song::export::{ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter};
+use crate::song::export::{
+    ExportFormat, ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter,
+};
 
 /// Wie oft der Fortschritt ins Fenster geht.
 const PROGRESS_POLL: Duration = Duration::from_millis(100);
@@ -127,8 +129,13 @@ impl Shell {
             name: port.default_name(&project.name),
             ..settings
         };
+        let missing = ExportFormat::ALL
+            .into_iter()
+            .filter_map(|format| Some((format, port.missing(format)?)))
+            .collect();
         let theme = self.theme;
-        let dialog = cx.new(|cx| ExportDialog::new(settings, project, theme, cx));
+        let dialog =
+            cx.new(|cx| ExportDialog::new(settings, project, theme, cx).with_missing(missing));
         let sub = cx.subscribe_in(
             &dialog,
             window,

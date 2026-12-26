@@ -36,11 +36,14 @@
 //!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
+use std::time::Instant;
+
 use crate::clip_loader::Source;
+use crate::play_heads::{HeadPlan, PlayHeads};
 use rustdaw_dsp::synth_table::synth_params;
 use rustdaw_engine::{
-    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanInstrument, PlanSend, PlanTrack,
-    RegionFade, TempoTable,
+    AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanInstrument, PlanKey, PlanSend,
+    PlanTap, PlanTrack, RegionFade, TempoTable,
 };
 use rustdaw_model::{
     AssetId, Clip, ClipContent, InstrumentKind, Note, PPQ, Project, Tick, Track, TrackKind,
@@ -87,7 +90,22 @@ pub fn build_plan(
     sample_rate: u32,
     project: &Project,
     assets: &[AssetTiming],
+    audio: impl FnMut(AssetId) -> Option<Source>,
+) -> Plan {
+    let mut heads = PlayHeads::default();
+    let heads = heads.begin(None, Instant::now());
+    build_live_plan(id, sample_rate, project, assets, audio, heads)
+}
+
+/// Wie [`build_plan`] für eine Engine, die gerade spielt: verschobene Ströme bekommen mit `heads`
+/// ein Stück ihrer Datei ab der Spielposition mit (siehe [`crate::play_heads`]).
+pub fn build_live_plan(
+    id: u32,
+    sample_rate: u32,
+    project: &Project,
+    assets: &[AssetTiming],
     mut audio: impl FnMut(AssetId) -> Option<Source>,
+    mut heads: HeadPlan<'_>,
 ) -> Plan {
     // Ein gewähltes Scratch Pad spielt seine Abschnitte statt der Zeitleiste (ADR 0039).
     let played = crate::pad_plan::played(project);
@@ -109,6 +127,7 @@ pub fn build_plan(
             instrument: plan_instrument(t),
         })
         .collect();
+    (plan.keys, plan.taps) = plan_cables(project);
     // Automation Lanes für Pegel und Pan (ADR 0040), eigenes Modul.
     let lanes = crate::plan_lanes::build(project, &plan.tempo);
     if lanes.dropped > 0 {
@@ -160,12 +179,24 @@ pub fn build_plan(
                 .loop_range
                 .and_then(|lp| head_span(sample_rate, (start, len, offset), lp))
                 .and_then(|(from, n)| source.read_head(from, n).map(|(l, r)| (from, l, r)));
+            let now = match &source {
+                Source::Memory(_) => None,
+                Source::Stream(_) => {
+                    heads.span(&plan.tempo, sample_rate, asset, (start, len, offset))
+                }
+            };
+            let now = now.and_then(|(from, n)| {
+                let (l, r) = heads.read(|| source.read_head(from, n))?;
+                Some((from, l, r))
+            });
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
             let Some((source, mut cell)) = source.open(offset) else {
                 continue;
             };
-            if let (Some(cell), Some((from, l, r))) = (cell.as_mut(), head) {
-                cell.set_head(from, l, r);
+            if let Some(cell) = cell.as_mut() {
+                for (from, l, r) in head.into_iter().chain(now) {
+                    cell.set_head(from, l, r);
+                }
             }
             plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
@@ -263,6 +294,30 @@ fn plan_output(project: &Project, track: &Track) -> Option<usize> {
     let target = track.output?;
     project.check_output(track.id, Some(target)).ok()?;
     project.tracks.iter().position(|t| t.id == target)
+}
+
+/// Die Kabel aller Plugins auf Spuren, die wirken ([`Project::active_cables`]).
+pub fn plan_cables(project: &Project) -> (Vec<PlanKey>, Vec<PlanTap>) {
+    let index = |id| project.tracks.iter().position(|t| t.id == id);
+    let (mut keys, mut taps) = (Vec::new(), Vec::new());
+    for (track, t) in project.tracks.iter().enumerate() {
+        for (slot, cables) in project.active_cables(t) {
+            keys.extend(cables.sidechain.and_then(index).map(|source| PlanKey {
+                track,
+                slot,
+                source,
+            }));
+            taps.extend(cables.targets().filter_map(|(output, id)| {
+                Some(PlanTap {
+                    track,
+                    slot,
+                    output,
+                    target: index(id)?,
+                })
+            }));
+        }
+    }
+    (keys, taps)
 }
 
 /// Die Sends der Spur als Plan Sends, Platz wie im Modell. Nur Audio und MIDI Spuren senden, nur
@@ -975,6 +1030,68 @@ pub(crate) mod tests {
         let plan = build_plan(2, SR, &p, &[], |_| None);
         assert_eq!(plan.tracks[0].output, Some(2), "Hall rückt auf Index 2");
         assert_eq!(plan.tracks[2].output, None, "Room fehlt");
+    }
+
+    #[test]
+    fn plugin_cables_become_keys_and_taps() {
+        let mut p = project(120.0);
+        for name in ["Bass", "Snare"] {
+            let id = p.next_track_id();
+            p.tracks
+                .push(Track::new(id, name, Rgb(1, 2, 3), TrackKind::Audio));
+        }
+        let ids: Vec<_> = p.tracks.iter().map(|t| t.id).collect();
+        let mut cables = rustdaw_model::PluginCables {
+            sidechain: Some(ids[0]),
+            ..Default::default()
+        };
+        cables.set_output(3, Some(ids[2]));
+        cables.set_output(4, Some(rustdaw_model::TrackId(999)));
+        let slot = rustdaw_model::Slot::Plugin {
+            name: "P".to_owned(),
+            bypass: false,
+            external: Some(rustdaw_model::PluginRef {
+                id: "a.b".to_owned(),
+                path: "/x.clap".into(),
+                instance: 1,
+                instrument: false,
+                cables: Box::new(cables),
+            }),
+        };
+        p.tracks[1].inserts[6] = slot.clone();
+        // Der Master hat keine Kabel.
+        p.master_inserts[0] = slot;
+        let plan = build_plan(1, SR, &p, &[], |_| None);
+        let key = PlanKey {
+            track: 1,
+            slot: 6,
+            source: 0,
+        };
+        let tap = PlanTap {
+            track: 1,
+            slot: 6,
+            output: 3,
+            target: 2,
+        };
+        assert_eq!((plan.keys, plan.taps), (vec![key], vec![tap]));
+        // Auf sich selbst oder im Kreis gilt ein Kabel nicht, auch nicht im Export.
+        for source in [ids[1], ids[2]] {
+            let mut p = p.clone();
+            let slot = &mut p.tracks[1].inserts[6];
+            if let rustdaw_model::Slot::Plugin {
+                external: Some(plugin),
+                ..
+            } = slot
+            {
+                plugin.cables.sidechain = Some(source);
+            }
+            assert!(build_plan(1, SR, &p, &[], |_| None).keys.is_empty());
+        }
+        // Die Quelle verschwindet, das Kabel auch.
+        p.tracks.remove(0);
+        let plan = build_plan(2, SR, &p, &[], |_| None);
+        assert!(plan.keys.is_empty());
+        assert_eq!(plan.taps[0].target, 1);
     }
 
     #[test]

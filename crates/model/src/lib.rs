@@ -17,6 +17,7 @@
 mod arrange;
 mod automation;
 mod base64;
+mod cable;
 mod check;
 mod chord;
 mod clip;
@@ -38,6 +39,7 @@ mod warp;
 
 pub use arrange::{MoveMode, SectionMove, Timeline, TrackTimeline};
 pub use automation::{AutoLane, AutoMode, AutoPoint, AutoTarget, LaneId, PointCurve};
+pub use cable::{PLUGIN_OUTPUTS, PluginCables};
 pub use check::{MAX_ID, MAX_TICK, ProjectError, Repair};
 pub use chord::{ChordEvent, ChordSym, KeyChange, KeyMode};
 pub use clip::{Clip, ClipContent, FadeCurve, Fades, Note};

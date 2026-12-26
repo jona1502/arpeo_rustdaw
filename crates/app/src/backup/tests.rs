@@ -76,6 +76,7 @@ fn pruning_keeps_the_newest_and_leaves_foreign_files() {
     }
     // Ein Ordner und ein Link mit passendem Namen sind keine Sicherungen.
     std::fs::create_dir(dir.0.join("Song 2000-01-01 00-00-01.rustdaw")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(
         dir.0.join("notiz.txt"),
         dir.0.join("Song 2000-01-01 00-00-02.rustdaw"),
@@ -93,6 +94,7 @@ fn pruning_keeps_the_newest_and_leaves_foreign_files() {
         assert!(dir.0.join(f).exists(), "{f}");
     }
     assert!(dir.0.join("Song 2000-01-01 00-00-01.rustdaw").is_dir());
+    #[cfg(unix)]
     assert!(
         dir.0
             .join("Song 2000-01-01 00-00-02.rustdaw")

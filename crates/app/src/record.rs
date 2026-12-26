@@ -367,6 +367,7 @@ pub fn unique_path_named(dir: &Path, prefix: &str, unix_secs: u64) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::ffi::OsStr;
 
     fn tmp(name: &str) -> PathBuf {
@@ -590,6 +591,7 @@ mod tests {
         assert!(start(bad, fmt, 64).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn recordings_dir_prefers_absolute_xdg_then_home() {
         let d = recordings_dir(Some(OsStr::new("/x/data")), Some(OsStr::new("/h"))).unwrap();

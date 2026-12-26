@@ -62,3 +62,7 @@ Bisher bekam nur die erste Datei einer Ablage ihren Takt, jede weitere behielt i
 * **Unberührt bleiben** Dateien ohne Tempo, mit unsicherer Schätzung, über 60 Sekunden ohne Tempo im Namen oder mit einem Verhältnis außerhalb 0,25 bis 4. Sie werden wie bisher am Takt ausgerichtet.
 * **Undo:** Tempo und Ausrichtung der nicht gedehnten Clips sind ein Schritt (`TempoAlignEdit`). Jeder gedehnte Loop ist ein eigener Schritt (Dehnung und Ausrichtung zusammen, Art `Stretch`), weil die Dehnungen im Hintergrund laufen und nacheinander fertig werden. Eine Ablage mit n gedehnten Loops hat also bis zu n + 1 Schritte. Während der Dehnung läuft die Statusleiste "wird gedehnt…", die Oberfläche bleibt frei, der Clip spielt bis dahin die Original Datei.
 * **Grenzen:** das Verfahren ist immer "Beats". Tonales Material (Flächen, Akkorde) klingt damit gedehnt unsauberer, "Clip an Projekt Tempo anpassen" lässt das Verfahren wählen. Dateien mit schwankendem Tempo bleiben ein Fall für die Tempo Karte.
+
+## Nachtrag: Der Nutzer gewinnt
+
+Erkennung und Dehnung laufen im Hintergrund und brauchen bei langen Dateien Sekunden. Beim Start hält die Shell fest, wo die Clips liegen und welches Tempo gilt. Hat der Nutzer einen Clip seitdem verschoben, bleibt er dort: das erkannte Tempo gilt, ausgerichtet wird er nicht, eine Dehnung lässt seinen Beginn stehen. Hat er das Tempo selbst gestellt, bleibt es, und es wird nichts ausgerichtet. Die Statusleiste sagt es.

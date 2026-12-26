@@ -146,6 +146,7 @@ fn the_window_has_no_bypass_and_closes_with_its_instrument(cx: &mut TestAppConte
                         id: "orgel".into(),
                         path: "/orgel.clap".into(),
                         instance: 7,
+                        cables: Default::default(),
                         instrument: true,
                     }),
                 };

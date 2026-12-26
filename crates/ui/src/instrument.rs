@@ -293,6 +293,7 @@ mod tests {
                 id: "orgel".into(),
                 path: "/orgel.clap".into(),
                 instance: 1,
+                cables: Default::default(),
                 instrument: true,
             }),
         };

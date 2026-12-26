@@ -6,6 +6,7 @@
 
 use crate::fx_look::{Plan, Width};
 use crate::fx_params::FxKind;
+use crate::popup::effect_cables::Wiring;
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, Track, TrackId};
@@ -86,6 +87,8 @@ pub struct EffectInfo {
     pub instance: Option<u64>,
     /// Art mit eigener Reglertabelle, `None` bei Plugins und unbekannten Namen.
     pub kind: Option<FxKind>,
+    /// Seine Kabel. [`info`] lässt sie leer, die Shell füllt sie zum Zeichnen.
+    pub wiring: Option<Wiring>,
 }
 
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
@@ -161,6 +164,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
         kind: FxKind::from_name(name),
+        wiring: None,
     })
 }
 
@@ -176,6 +180,7 @@ fn instrument_info(track: &Track) -> Option<EffectInfo> {
         bypass: false,
         instance: None,
         kind: Some(kind),
+        wiring: None,
     })
 }
 

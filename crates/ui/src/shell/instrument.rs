@@ -72,6 +72,33 @@ impl Shell {
     }
 }
 
+
+impl Shell {
+    fn instr_shot(&mut self, cx: &mut Context<Self>) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let var = |n: &str| std::env::var(n).unwrap_or_default();
+        let what = var("SHOT");
+        if what.is_empty() { return; }
+        let project = self.song_page.read(cx).project();
+        if n == 20 {
+            self.song_page.update(cx, |page, cx| page.edit_project(cx, |p| { *p = crate::song::demo::demo_project(); }));
+            return;
+        }
+        let Some(track) = project.tracks.iter().find(|t| t.kind == rustdaw_model::TrackKind::Midi).map(|t| t.id) else { return; };
+        let key = (InsertOwner::Track(track), crate::instrument::INSTRUMENT_SLOT);
+        if n == 30 { self.set_advanced_effects(var("SHOT_ADV") == "1", cx); self.open_instrument(track, cx);  }
+        if n == 70 {
+            if let Some((_, kind)) = self.effect_at(key, cx) {
+                if let Some(p) = crate::fx_presets::factory(kind).iter().find(|p| p.name == var("SHOT_PRESET")) {
+                    let from = self.effects.values().values(key, kind);
+                    let to = p.resolve(kind, &from);
+                    self.set_instrument(key, SoundChange::Preset(p.name.into()), &to, cx);
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 #[path = "instrument_tests.rs"]
 mod tests;

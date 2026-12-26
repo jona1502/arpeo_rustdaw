@@ -25,6 +25,7 @@ use crate::persist::Moved;
 use crate::song::colors::free_color_among;
 use crate::song::peak_levels::PeakLevels;
 use crate::song::retime::nominal_ticks;
+use crate::song::warp::MAX_LOOP_SECONDS;
 use crate::song::wiring::is_placeholder;
 use crate::theme::Theme;
 use crate::timeline::edit::edge_fade_ticks;
@@ -657,6 +658,29 @@ pub fn plan_import(
     probed: Vec<Probed>,
     target: DropTarget,
 ) -> ImportPlan {
+    plan_import_at(project, assets, theme, probed, target, |_| target.tick)
+}
+
+/// Wo eine abgelegte Datei der Dauer `seconds` beginnt: an der Maus, wenn es ein Loop ist. Ganze
+/// Songs (länger als [`MAX_LOOP_SECONDS`]) und die erste Ablage in ein leeres Projekt beginnen am
+/// Anfang des Songs. Mit Alt (`keep_track`) gilt immer die Maus.
+pub fn drop_start(first: bool, target: DropTarget, seconds: f64) -> Tick {
+    if !target.keep_track && (first || seconds > MAX_LOOP_SECONDS) {
+        Tick::ZERO
+    } else {
+        target.tick
+    }
+}
+
+/// Wie [`plan_import`], aber `start` bestimmt aus der Dauer jeder Datei, wo ihr Clip beginnt.
+pub fn plan_import_at(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    theme: &Theme,
+    probed: Vec<Probed>,
+    target: DropTarget,
+    start: impl Fn(f64) -> Tick,
+) -> ImportPlan {
     let mut report = ImportReport::default();
     if target_rejects_audio(project, target) {
         report.wrong_track = true;
@@ -754,11 +778,12 @@ pub fn plan_import(
             peaks: info.peaks,
             detail: info.detail,
         });
+        let start = start(info.duration_seconds);
         let clip = Clip {
             comp_of: None,
             id: project.next_clip_id(),
-            start: target.tick,
-            length: length_in_ticks(project, target.tick, info.duration_seconds),
+            start,
+            length: length_in_ticks(project, start, info.duration_seconds),
             offset: Tick::ZERO,
             name,
             color: None,

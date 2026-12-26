@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,7 @@ impl Tmp {
 
 impl Drop for Tmp {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = fs::set_permissions(self.0.join("dst"), fs::Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -42,6 +44,7 @@ fn read(path: &Path) -> Vec<u8> {
     fs::read(path).unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn link_mode_keeps_the_source_until_release() {
     let t = Tmp::new("link");
@@ -65,6 +68,7 @@ fn copy_mode_makes_an_own_file() {
     let a = t.src("a.wav", b"eins");
     let mut transfer = Transfer::default();
     let to = transfer.place(&a, &t.dst(), Mode::Copy).unwrap();
+    #[cfg(unix)]
     assert_ne!(
         fs::metadata(&a).unwrap().ino(),
         fs::metadata(&to).unwrap().ino()
@@ -184,6 +188,7 @@ fn release_removes_only_empty_folders_below_the_root() {
     assert!(t.0.join("src").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn files_below_lists_nested_files_and_skips_links() {
     let t = Tmp::new("below");
@@ -208,6 +213,7 @@ fn same_content_compares_bytes() {
     assert!(same_content(&a, &t.0.join("fehlt")).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn release_never_deletes_the_only_name_of_a_file() {
     let t = Tmp::new("alias");

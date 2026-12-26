@@ -38,17 +38,19 @@ use crate::mixer::meter_view::MeterBars;
 use crate::mixer::meters::{MixerMeters, StripMeter, format_tick_label, scale_ticks};
 use crate::mixer::strip::{is_audible, strip_order};
 use crate::mixer::{FADER_RESET_DB, clamp_db, clamp_pan, format_db, format_pan};
-use crate::mixer::{InsertChoice, choice_label, slot_menu, slot_menu_of};
+use crate::mixer::{InsertChoice, SlotMenu, choice_label, slot_menu, slot_menu_of};
 use crate::palette::OpenCommandPalette;
 use crate::popup::effect_logic::InsertOwner;
 use crate::shell::midi_learn::midi_click;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
+use crate::song::effect_menu::EffectMenu;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
+use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
@@ -241,11 +243,11 @@ pub enum MixerEvent {
         /// Platz des Sends, 0 bis 9.
         slot: usize,
     },
-    /// Ein Insert wurde im Insert Stack des Inspektors von `from` nach `to` gezogen, die Plätze
+    /// Ein Insert wurde in seiner Kette von `from` nach `to` gezogen, die Plätze
     /// dazwischen rücken nach.
     MoveInsert {
-        /// Die Spur.
-        track: TrackId,
+        /// Die Spur oder der Master.
+        owner: FxOwner,
         /// Platz vor dem Ziehen, 0 bis 9.
         from: usize,
         /// Zielplatz, 0 bis 9.
@@ -593,13 +595,50 @@ impl MixerView {
     fn slot_menu_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let t = self.theme;
         let menu = self.menu?;
-        let choices = match menu.track {
+        let kind = match menu.track {
             Some(track) => slot_menu(self.project.track(track)?, menu.slot),
             None => slot_menu_of(&self.project.master_inserts, menu.slot),
+        }?;
+        let owner = menu.track.map_or(InsertOwner::Master, InsertOwner::Track);
+        let at = menu.at;
+        let panel = match kind {
+            SlotMenu::Free { instruments } => EffectMenu::new(
+                format!("mixer-insert-menu-{:?}-{}", menu.track, menu.slot),
+                instruments,
+                &t,
+                cx.listener(|this, index: &usize, _, cx| {
+                    this.pick_slot(InsertChoice::Effect(*index), cx);
+                }),
+                cx.listener(|this, _: &(), _, cx| this.close_slot_menu(cx)),
+            )
+            .with_chains(cx.listener(move |this, _: &(), _, cx| {
+                this.close_slot_menu(cx);
+                cx.emit(MixerEvent::OpenChains { owner, at });
+            }))
+            .into_any_element(),
+            SlotMenu::Taken => self.taken_menu(owner, at, cx),
         };
-        if choices.is_empty() {
-            return None;
-        }
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .anchor(gpui::Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(panel),
+            )
+            .with_priority(4)
+            .into_any_element(),
+        )
+    }
+
+    /// Das Menü eines belegten Platzes.
+    fn taken_menu(
+        &self,
+        owner: InsertOwner,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let t = self.theme;
         let mut panel = div()
             .id("mixer-insert-menu")
             .flex()
@@ -616,8 +655,6 @@ impl MixerView {
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.close_slot_menu(cx);
             }));
-        let owner = menu.track.map_or(InsertOwner::Master, InsertOwner::Track);
-        let at = menu.at;
         panel = panel.child(
             div()
                 .id("mixer-insert-menu-chains")
@@ -636,10 +673,11 @@ impl MixerView {
                     cx.emit(MixerEvent::OpenChains { owner, at });
                 })),
         );
-        for (i, choice) in choices.into_iter().enumerate() {
-            panel = panel.child(
+        let remove = InsertChoice::Remove;
+        panel
+            .child(
                 div()
-                    .id(format!("mixer-insert-menu-{i}"))
+                    .id("mixer-insert-menu-remove")
                     .flex()
                     .items_center()
                     .h(px(INSERT_MENU_ITEM_H))
@@ -648,21 +686,10 @@ impl MixerView {
                     .text_color(Hsla::from(t.text))
                     .cursor_pointer()
                     .hover(|s| s.bg(Hsla::from(t.control)))
-                    .child(choice_label(choice))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_slot(choice, cx))),
-            );
-        }
-        Some(
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .anchor(gpui::Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(panel),
+                    .child(choice_label(remove))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_slot(remove, cx))),
             )
-            .with_priority(4)
-            .into_any_element(),
-        )
+            .into_any_element()
     }
 
     /// Öffnet das Kontextmenü eines Kanalzugs an der Stelle `at`.
@@ -813,7 +840,7 @@ impl MixerView {
                 .whitespace_nowrap()
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.control))
-                .child(format!("{}\u{258F}", input.text()))
+                .child(typed(input.text().to_owned()))
                 .on_key_down(cx.listener(|this, event, _, cx| this.on_rename_key(event, cx)))
                 // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange
                 // sie läuft: sonst startet beim Tippen die Wiedergabe, der Mixer schließt sich

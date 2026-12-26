@@ -127,3 +127,48 @@ fn every_knob_at_both_ends_stays_finite_and_ends() {
         }
     }
 }
+
+/// Jeder Regler springt schnell hin und her, waehrend zwei Toene klingen. Steiler als der steilste
+/// der Klaenge, zwischen denen er springt, darf es dabei kaum werden.
+#[test]
+fn no_knob_clicks_when_it_is_turned_fast() {
+    const PIECE: usize = 256;
+    let run = |sounds: &[Vec<f32>]| {
+        let mut s = Synth::<8>::new(SR);
+        s.set_params(&synth_params(&sounds[0]));
+        s.note_on(45, 1.0, 0);
+        s.note_on(52, 1.0, 0);
+        let mut out = Vec::new();
+        for i in 0..150 {
+            s.change_params(&synth_params(&sounds[i % sounds.len()]));
+            let (mut l, mut r) = ([0.0; PIECE], [0.0; PIECE]);
+            s.render(&mut l, &mut r);
+            out.extend(l);
+        }
+        crate::testutil::max_step(&out[4_800..])
+    };
+    let mut base: Vec<f32> = PARAMS.iter().map(|p| p.default).collect();
+    base[OSC1] = 0.0;
+    base[SEMITONES] = 0.0;
+    base[AMP_ADSR + 2] = 1.0;
+    for (i, param) in PARAMS.iter().enumerate() {
+        let sounds: Vec<Vec<f32>> = [0.0, 1.0, 0.3, 0.8, 0.5]
+            .map(|t| {
+                let mut v = base.clone();
+                v[i] = param.min + (param.max - param.min) * t;
+                v
+            })
+            .into();
+        let steepest = sounds
+            .iter()
+            .chain([&base])
+            .map(|s| run(std::slice::from_ref(s)))
+            .fold(0.0, f32::max);
+        let turned = run(&sounds);
+        assert!(
+            turned < 2.0 * steepest + 0.002,
+            "{}: {turned} statt {steepest}",
+            param.name
+        );
+    }
+}

@@ -206,6 +206,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn cache_dir_follows_xdg_then_home() {
         let os = |s: &'static str| Some(OsStr::new(s));

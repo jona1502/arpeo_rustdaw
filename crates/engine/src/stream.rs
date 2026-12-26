@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use crate::engine::PLAN_FADE_FRAMES;
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{ClipAudio, FrameSource};
 
@@ -42,9 +43,62 @@ pub struct StreamCell {
     id: u64,
     key: StreamKey,
     inner: Box<Inner>,
-    /// Kopf der Quelle im Speicher (ADR 0031). Bleibt bei der Zelle, wandert also beim Plan
-    /// Tausch nicht mit dem Strom (er gehoert zur Schleife des jeweiligen Plans).
-    head: Option<Head>,
+    /// Koepfe der Quelle im Speicher (ADR 0031): am Schleifenanfang und an der Spielposition beim
+    /// Bau des Plans. Bleiben bei der Zelle, wandern also beim Plan Tausch nicht mit dem Strom
+    /// (sie gehoeren zum jeweiligen Plan).
+    heads: Vec<Head>,
+    /// Was beim Plan Tausch schon aus dem Strom gelesen ist, siehe [`StreamCell::hand_over`].
+    rest: Box<Rest>,
+    /// Frame der Quelle hinter dem zuletzt gelieferten, `None` nach einem Sprung.
+    next: Option<u64>,
+}
+
+/// Frames einer Ueberblendung.
+const FADE: usize = PLAN_FADE_FRAMES as usize;
+
+/// Die naechsten Frames der Quelle ab `start` fuer die Dauer einer Ueberblendung: der alte und der
+/// neue Plan spielen sie beide, der Strom liefert sie aber nur einmal.
+#[derive(Clone)]
+struct Rest {
+    start: u64,
+    len: usize,
+    left: [f32; FADE],
+    right: [f32; FADE],
+}
+
+impl Rest {
+    fn covers(&self, src: u64) -> bool {
+        src >= self.start && src < self.start + self.len as u64
+    }
+
+    /// Schreibt hoechstens `out_l.len()` Frames ab `src`, liefert ihre Zahl.
+    fn copy(&self, src: u64, out_l: &mut [f32], out_r: &mut [f32]) -> usize {
+        let from = (src - self.start) as usize;
+        let n = (self.len - from).min(out_l.len()).min(out_r.len());
+        if let (Some(dl), Some(dr), Some(sl), Some(sr)) = (
+            out_l.get_mut(..n),
+            out_r.get_mut(..n),
+            self.left.get(from..from + n),
+            self.right.get(from..from + n),
+        ) {
+            dl.copy_from_slice(sl);
+            dr.copy_from_slice(sr);
+        }
+        n
+    }
+
+    /// Laesst nur die Frames ab `src` stehen.
+    fn drop_before(&mut self, src: u64) {
+        let gone = if self.covers(src) {
+            (src - self.start) as usize
+        } else {
+            self.len
+        };
+        self.left.copy_within(gone..self.len, 0);
+        self.right.copy_within(gone..self.len, 0);
+        self.len -= gone;
+        self.start = src;
+    }
 }
 
 /// Vorgeladene Frames der Quelle ab `start` (Frame der Quelle), getrennte Kanaele.
@@ -86,7 +140,14 @@ impl StreamCell {
         Some(Self {
             id: audio.stream_id()?,
             key,
-            head: None,
+            heads: Vec::new(),
+            next: None,
+            rest: Box::new(Rest {
+                start: 0,
+                len: 0,
+                left: [0.0; FADE],
+                right: [0.0; FADE],
+            }),
             inner: Box::new(Inner {
                 source,
                 keep_alive,
@@ -98,7 +159,7 @@ impl StreamCell {
         })
     }
 
-    /// Legt den Kopf der Quelle ab: die Frames `[start, start + left.len())` der Quelle, vorab
+    /// Legt einen Kopf der Quelle ab, zusaetzlich zu den schon abgelegten: die Frames `[start, start + left.len())` der Quelle, vorab
     /// dekodiert (Steuerseite, vor dem Senden des Plans). Der Audio Thread spielt sie ohne Lesen
     /// des Stroms, solange dieser nicht auf der Position steht (ADR 0031). Der kuerzere Kanal
     /// bestimmt die Laenge.
@@ -106,11 +167,13 @@ impl StreamCell {
         let len = left.len().min(right.len());
         left.truncate(len);
         right.truncate(len);
-        self.head = (len > 0).then(|| Head {
-            start,
-            left: left.into_boxed_slice(),
-            right: right.into_boxed_slice(),
-        });
+        if len > 0 {
+            self.heads.push(Head {
+                start,
+                left: left.into_boxed_slice(),
+                right: right.into_boxed_slice(),
+            });
+        }
     }
 
     pub(crate) fn id(&self) -> u64 {
@@ -120,8 +183,45 @@ impl StreamCell {
     /// Uebernimmt Strom, Puffer und Lese Thread von `other` und gibt ihr die eigenen. Reine
     /// Zeigertausche, ohne Allokation. Kennung und Schluessel bleiben bei der Zelle, denn der
     /// Bereich findet seine Zelle ueber die Kennung.
-    pub(crate) fn swap_inner(&mut self, other: &mut Self) {
+    ///
+    /// Laeuft die Wiedergabe (`playing`), klingt `other` in seinem alten Plan noch fuer eine
+    /// Ueberblendung weiter. Die Frames dafuer liest der Strom jetzt und beide Zellen bekommen sie.
+    pub(crate) fn hand_over(&mut self, other: &mut Self, playing: bool) {
+        if playing {
+            other.read_rest();
+            self.rest.clone_from(&other.rest);
+        }
         std::mem::swap(&mut self.inner, &mut other.inner);
+    }
+
+    /// Fuellt `rest` ab dem naechsten Frame auf eine Ueberblendung auf, soweit der Strom dort
+    /// steht. Nur Ring und feste Puffer.
+    fn read_rest(&mut self) {
+        let (rest, st) = (&mut *self.rest, &mut *self.inner);
+        let Some(next) = self.next else {
+            rest.len = 0;
+            return;
+        };
+        rest.drop_before(next);
+        if !Self::in_sync(st, next + rest.len as u64) {
+            return;
+        }
+        while rest.len < FADE {
+            let want = (FADE - rest.len).min(NOTE_BLOCK);
+            let Some(buf) = st.buf.get_mut(..2 * want) else {
+                return;
+            };
+            let got = st.source.read(buf).min(want);
+            let frames = buf.as_chunks::<2>().0.iter().take(got);
+            let left = rest.left.iter_mut().zip(&mut rest.right).skip(rest.len);
+            for ((l, r), f) in left.zip(frames) {
+                (*l, *r) = (f[0], f[1]);
+            }
+            rest.len += got;
+            if got == 0 {
+                return;
+            }
+        }
     }
 
     pub(crate) fn key(&self) -> StreamKey {
@@ -135,7 +235,7 @@ impl StreamCell {
     /// Pool oeffnet und fuellt diese Stroeme alle auf einmal. Zellen mit Gegenstueck bleiben
     /// untaetig, ihr frischer Strom wird nie gelesen. Nur Atomics, ohne Wecken, ohne Allokation.
     pub(crate) fn start(&mut self) {
-        self.preseek(self.key.offset);
+        self.preseek(self.key.offset, false);
     }
 
     pub(crate) fn left(&self, frames: usize) -> &[f32] {
@@ -150,21 +250,22 @@ impl StreamCell {
     /// die Wiedergabe dort ankommt. Deckt der Kopf `src` ab, geht der Strom hinter den Kopf. Tut
     /// nichts, wenn er schon dort steht oder die Suche dorthin aussteht. Nur Atomics (Suche ohne
     /// Wecken), kein Lesen, keine Allokation.
-    pub(crate) fn preseek(&mut self, src: u64) {
-        let target = match &self.head {
-            Some(h) if h.covers(src) => h.end(),
-            _ => src,
-        };
+    /// Mit `running` laeuft der Bereich gerade durch `src`: ein Strom, der schon dort oder knapp
+    /// davor steht (siehe [`StreamCell::fetch`]), bleibt dort, eine neue Suche dauerte nur laenger.
+    pub(crate) fn preseek(&mut self, src: u64, running: bool) {
+        let target = Self::head_at(&self.heads, src).map_or(src, Head::end);
         let st = &mut *self.inner;
-        if st.source.ready() {
-            if st.source.position() == target {
-                return;
-            }
-        } else if st.pending == Some(target) {
+        let at = if st.source.ready() {
+            Some(st.source.position())
+        } else {
+            st.pending
+        };
+        if at.is_some_and(|at| at == target || (running && at >= src && at - src <= SEEK_MARGIN)) {
             return;
         }
         st.source.seek(target);
         st.pending = Some(target);
+        self.next = None;
     }
 
     /// Holt hoechstens `count` Frames (`count <= NOTE_BLOCK`) ab Frame `src` der Quelle. `None`
@@ -186,10 +287,24 @@ impl StreamCell {
     /// Ohne `may_seek` (Schweif einer Ueberblendung, oder der neue Strom waehrend sie laeuft)
     /// wird nie gesucht, so verliert der auslaufende Strom seine Quelle nicht mitten im Fade.
     pub(crate) fn fetch(&mut self, src: u64, count: usize, may_seek: bool) -> Option<usize> {
-        let count = count.min(NOTE_BLOCK);
+        let got = self.fetch_any(src, count.min(NOTE_BLOCK), may_seek);
+        self.next = got.map(|got| src + got as u64);
+        got
+    }
+
+    fn fetch_any(&mut self, src: u64, count: usize, may_seek: bool) -> Option<usize> {
+        if self.rest.covers(src) && !Self::in_sync(&mut self.inner, src) {
+            let st = &mut *self.inner;
+            let (l, r) = (st.left.get_mut(..count)?, st.right.get_mut(..count)?);
+            let done = self.rest.copy(src, l, r);
+            if done == count {
+                return Some(done);
+            }
+            let more = self.fetch_stream(src + done as u64, count - done, done, may_seek);
+            return Some(done + more.unwrap_or(0));
+        }
         let mut done = 0;
-        if let Some(h) = &self.head
-            && h.covers(src)
+        if let Some(h) = Self::head_at(&self.heads, src)
             && !Self::in_sync(&mut self.inner, src)
         {
             let n = count.min((h.end() - src) as usize);
@@ -222,6 +337,14 @@ impl StreamCell {
             None if done > 0 => Some(done),
             None => None,
         }
+    }
+
+    /// Der Kopf, der `src` abdeckt und am weitesten reicht.
+    fn head_at(heads: &[Head], src: u64) -> Option<&Head> {
+        heads
+            .iter()
+            .filter(|h| h.covers(src))
+            .max_by_key(|h| h.end())
     }
 
     /// Steht der Strom bereit genau auf `src`?
