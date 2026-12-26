@@ -66,3 +66,14 @@ Bisher bekam nur die erste Datei einer Ablage ihren Takt, jede weitere behielt i
 ## Nachtrag: Der Nutzer gewinnt
 
 Erkennung und Dehnung laufen im Hintergrund und brauchen bei langen Dateien Sekunden. Beim Start hält die Shell fest, wo die Clips liegen und welches Tempo gilt. Hat der Nutzer einen Clip seitdem verschoben, bleibt er dort: das erkannte Tempo gilt, ausgerichtet wird er nicht, eine Dehnung lässt seinen Beginn stehen. Hat er das Tempo selbst gestellt, bleibt es, und es wird nichts ausgerichtet. Die Statusleiste sagt es.
+
+## Nachtrag: Stems
+
+Wer alle Spuren eines Songs auf einmal ablegt, will sie genau so zueinander, wie sie exportiert sind. Bisher richtete der Import jeden Clip nach seinen eigenen Schlägen aus oder dehnte ihn einzeln, sie rutschten auseinander. Die Regeln stehen in `ui::song::stems`.
+
+* **Was Stems sind.** Mindestens zwei Dateien einer Ablage ab 30 Sekunden, deren Längen höchstens 0,1 Sekunden oder 1 % auseinanderliegen und deren Namen kein verschiedenes Tempo nennen. Dann gehören auch die übrigen Dateien der Ablage dazu (etwa eine am Ende gekürzte Spur), außer ihr Name nennt ein anderes Tempo. Kürzere gleich lange Dateien sind Loops und verhalten sich wie bisher.
+* **Eine Entscheidung für alle.** Tempo und Taktanfang kommen aus der Datei mit den sichersten Schlägen, ein Tempo im Namen geht vor.
+* **Ausrichten.** Alle bekommen denselben Beginn und denselben Offset. Am Anfang des Songs bleibt der Beginn bei 0 und nur gemeinsame Stille fällt weg. Hörbares geht nie verloren: ist vor dem ersten Takt schon etwas zu hören, bleibt alles liegen. Wo ein Stem hörbar wird, sagen seine Spitzenwerte (über -60 dB).
+* **Dehnen** in ein Projekt mit Audio nur, wenn das Tempo im Namen steht oder die Dateien höchstens 60 Sekunden lang und die Schläge sicher sind. Alle mit demselben Verhältnis, als ein Undo Schritt samt Ausrichtung. Misslingt eine Datei, bleiben alle unverändert.
+* **Im Zweifel nichts.** Unsichere Schläge, ein fremdes Tempo oder ein Stem, den der Nutzer inzwischen verschoben hat: alle bleiben, wo sie sind, die Statusleiste nennt den Grund.
+* **Grenzen.** Das Verfahren "Beats" dehnt jede Datei für sich, feine Unterschiede von wenigen Millisekunden zwischen den Stems sind möglich. Der Befehl "Auf Takt ausrichten" für mehrere gewählte Clips richtet weiter jeden einzeln aus.

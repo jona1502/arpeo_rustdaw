@@ -62,7 +62,7 @@ impl SongPage {
             Some(report) => format!("{}, {}", plan.message, report.message()),
             None => plan.message,
         };
-        cx.emit(SongEvent::Status(text));
+        cx.emit(SongEvent::Status(self.noted(text)));
         if let Some(report) = report.filter(|r| !r.file_paths.is_empty()) {
             cx.emit(SongEvent::AudioImported(report.file_paths));
         }

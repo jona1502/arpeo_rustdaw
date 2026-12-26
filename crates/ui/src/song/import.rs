@@ -38,9 +38,6 @@ use crate::timeline::viewport::{Snap, Viewport};
 /// [`AssetTable`] zusammengefasst, das begrenzt den Speicher (256 KiB je Datei).
 pub const MAX_ASSET_PEAKS: usize = 65_536;
 
-/// So viele Audio Dateien importiert ein abgelegter Ordner höchstens, die ersten nach Namen.
-pub const MAX_FOLDER_FILES: usize = 64;
-
 /// Angaben zu einer gelesenen Audio Datei.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioInfo {

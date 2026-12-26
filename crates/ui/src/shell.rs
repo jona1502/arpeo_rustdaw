@@ -1828,9 +1828,23 @@ impl Shell {
         match decide(self.chrome.auto_bpm, self.prefs.bpm_answer()) {
             Decision::Ask => self.bpm_request = Some(paths.to_vec()),
             Decision::Detect => self.detect_tempo(paths, targets, warp, cx),
-            Decision::Skip => {}
+            Decision::Skip => self.forget_import_note(cx),
         }
         cx.notify();
+    }
+
+    /// Hängt den Hinweis zu den Ordnern der Ablage an die letzte Meldung über sie.
+    fn with_import_note(&mut self, message: String, cx: &mut Context<Self>) -> String {
+        let note = self.song_page.update(cx, |page, _| page.take_import_note());
+        match note {
+            Some(note) => format!("{message}. {note}"),
+            None => message,
+        }
+    }
+
+    /// Der Hinweis steht schon in der Meldung des Imports, es folgt keine weitere.
+    fn forget_import_note(&mut self, cx: &mut Context<Self>) {
+        self.song_page.update(cx, |page, _| page.take_import_note());
     }
 
     /// Erkennt das Tempo der gerade importierten Dateien in einem Hintergrund Task (Dekodieren
@@ -2024,6 +2038,7 @@ impl Shell {
             }
             None => missing_message(names),
         };
+        let message = self.with_import_note(message, cx);
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
@@ -2164,6 +2179,7 @@ impl Shell {
         } else {
             texts.join(". ")
         };
+        let message = self.with_import_note(message, cx);
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
@@ -2272,6 +2288,8 @@ impl Shell {
             let targets = self.song_page.read(cx).imported_clips();
             let warp = self.prefs.warp_import();
             self.detect_tempo(paths, targets, warp, cx);
+        } else {
+            self.forget_import_note(cx);
         }
         cx.notify();
     }

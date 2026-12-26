@@ -17,6 +17,7 @@ pub mod demo;
 pub mod effect_folders;
 pub mod effect_menu;
 pub mod export;
+pub mod folders;
 pub mod freeze;
 pub mod import;
 pub mod inserts;

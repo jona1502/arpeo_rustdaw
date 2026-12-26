@@ -8,7 +8,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 use crate::bpm_ask::BpmAnswer;
 use crate::mock::{MockEngine, demo_rows};
-use crate::song::import::{AudioInfo, AudioProbe, MAX_FOLDER_FILES, ProbeError};
+use crate::song::folders::MAX_FOLDER_FILES;
+use crate::song::import::{AudioInfo, AudioProbe, ProbeError};
 
 /// Jede Datei ist zwei Sekunden lang und hat 120 BPM.
 struct Port;

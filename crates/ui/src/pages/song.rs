@@ -30,7 +30,7 @@ use rustdaw_model::{ClipId, Project, Rgb, Tick, TrackId, TrackKind};
 use rustdaw_protocol::Event;
 
 use crate::design::{CHORD_LANE_H, RULER_H, TEMPO_LANE_H, TRACK_HEADER_H};
-use crate::dnd::is_midi_path;
+use crate::dnd::{is_midi_path, is_song_file};
 use crate::history::{AddTrackEdit, Edit, SetTrackColorEdit, TrackFlag, TrackFlagEdit};
 use crate::midi_learn::ControlTarget;
 use crate::mixer::FADER_RESET_DB;
@@ -41,6 +41,7 @@ use crate::song::clip_load::ClipLoads;
 use crate::song::colors::{next_free_color, set_color_edit};
 use crate::song::comp_guard::{admit, admit_group};
 use crate::song::demo::{empty_project, loaded};
+use crate::song::folders::expand_folders;
 use crate::song::freeze::{FrozenTracks, NoFreezer, TrackFreezer, apply};
 use crate::song::import::{
     Anchor, AssetTable, AudioProbe, DropTarget, ImportAudioEdit, ImportReport, NoProbe,
@@ -367,6 +368,8 @@ pub struct SongPage {
     tempo_bpm: f32,
     /// Führt Audio bei einem Tempo Wechsel nach.
     retimer: Retimer,
+    /// Hinweis zu den Ordnern der letzten Ablage.
+    import_note: Option<String>,
     /// Die Clips des letzten Audio Imports, für die Ausrichtung nach der Tempo Erkennung.
     imported: Vec<ClipId>,
     /// Die gewählte Spur (Klick auf den Spurkopf).
@@ -505,6 +508,7 @@ impl SongPage {
             freezing: HashSet::new(),
             tempo_bpm: 120.0,
             retimer: Retimer::default(),
+            import_note: None,
             imported: Vec::new(),
             project,
             insert_window: SlotWindow::default(),
@@ -730,6 +734,7 @@ impl SongPage {
     /// (`target.keep_track`) kommen die Clips wie früher auf die Zielspur und darunter, MIDI
     /// und Send Spuren lehnen dann ab. Die Dateien werden im Hintergrund gelesen, danach folgt
     /// ein einziger Edit ([`SongEvent::ImportAudio`]) und eine Meldung ([`SongEvent::Status`]).
+    /// Ein Ordner steht für die Audio Dateien darin (siehe [`expand_folders`]).
     /// MIDI Dateien darunter gehen ihren eigenen Weg (siehe [`SongPage::import_midi`]).
     pub fn import_files(
         &mut self,
@@ -749,6 +754,42 @@ impl SongPage {
             cx.emit(SongEvent::Status(ImportReport::default().message()));
             return;
         }
+        self.import_note = None;
+        // Was keine Datei der Song Seite ist, kann ein Ordner sein. Nachsehen braucht die Platte.
+        if paths.iter().all(|p| is_song_file(p)) {
+            self.import_expanded(paths, target, cx);
+            return;
+        }
+        self.background_job(
+            async move { expand_folders(paths) },
+            move |page, found, cx| {
+                page.import_note = found.note;
+                if found.paths.is_empty() {
+                    let note = page.take_import_note().unwrap_or_default();
+                    cx.emit(SongEvent::Status(note));
+                } else {
+                    page.import_expanded(found.paths, target, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Der Hinweis zu den Ordnern der letzten Ablage, einmal: er gehört an ihre letzte Meldung.
+    pub fn take_import_note(&mut self) -> Option<String> {
+        self.import_note.take()
+    }
+
+    /// `message` mit dem Hinweis zu den Ordnern.
+    fn noted(&self, message: String) -> String {
+        match &self.import_note {
+            Some(note) => format!("{message}, {note}"),
+            None => message,
+        }
+    }
+
+    /// Wie [`SongPage::import_files`], ohne Ordner.
+    fn import_expanded(&mut self, paths: Vec<PathBuf>, target: DropTarget, cx: &mut Context<Self>) {
         if paths.iter().any(|p| is_midi_path(p)) {
             let (midi, audio) = paths.into_iter().partition(|p| is_midi_path(p));
             self.import_midi(midi, audio, target, cx);
@@ -922,7 +963,8 @@ impl SongPage {
         let first = self.project.tracks.iter().all(|t| t.clips.is_empty());
         let start = |seconds| drop_start(first, target, seconds);
         let report = self.place_audio(probed, target, start, cx);
-        cx.emit(SongEvent::Status(report.message()));
+        // Folgt noch eine Auswertung, hängt die Shell den Hinweis an deren Meldung.
+        cx.emit(SongEvent::Status(self.noted(report.message())));
         if !report.file_paths.is_empty() {
             cx.emit(SongEvent::AudioImported(report.file_paths));
         }
