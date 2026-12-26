@@ -18,7 +18,7 @@ use rustdaw_ui::song::freeze::SlotValues;
 
 use super::files::{Parts, sanitize_name};
 use super::mp3::Encoder;
-use super::render::{ExportJob, Length, render, span, stem_tracks};
+use super::render::{ExportJob, Length, Stem, render, span, stem_tracks};
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
 use crate::insert_model::insert_kind;
@@ -239,7 +239,7 @@ impl Exporter for FileExporter {
             check()?;
             let buffer = render(
                 &job,
-                Some(track),
+                Some(Stem { track, dry: false }),
                 range,
                 Length::Exact(frames),
                 &mut audio,

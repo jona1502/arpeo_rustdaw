@@ -61,6 +61,15 @@ pub struct ExportJob<'a> {
     pub rack: Option<&'a PluginRack>,
 }
 
+/// Welches Signal eine Stem Datei trägt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stem {
+    /// Die Spur, Index im Projekt.
+    pub track: usize,
+    /// Trocken: nur der eigene Inhalt der Spur, vor Inserts, Fader und Pan. Ein Instrument bleibt.
+    pub dry: bool,
+}
+
 /// Wie lang die Datei wird.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Length {
@@ -233,6 +242,22 @@ pub fn stem_tracks(job: &ExportJob, span: (u64, u64), audio: &mut Audio) -> Vec<
         .collect()
 }
 
+/// Was eine Spur als Stem taugt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StemInfo {
+    /// Im Mix zu hören (Mute, Solo).
+    pub audible: bool,
+    /// Hat eigenen Inhalt, oder es läuft welcher hinein.
+    pub content: bool,
+    /// Hat eigenen Inhalt, geht also auch trocken.
+    pub own: bool,
+}
+
+/// Je Spur, was sie als Stem taugt, ohne Audio zu laden.
+pub fn stem_infos(job: &ExportJob) -> Vec<StemInfo> {
+    vec![StemInfo::default(); job.project.tracks.len()]
+}
+
 /// Stellt den Plan so um, dass nur Spur `stem` nach ihrem Fader auf den Master geht (siehe
 /// Moduldoku).
 fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
@@ -357,11 +382,11 @@ fn push_inserts(
     Ok(())
 }
 
-/// Rendert den Bereich. `stem` `None` ist der Mix, sonst das Signal der Spur nach ihrem Fader.
+/// Rendert den Bereich. `stem` `None` ist der Mix.
 /// `progress` bekommt Werte von 0 bis 1 und liefert `false`, um abzubrechen.
 pub fn render(
     job: &ExportJob,
-    stem: Option<usize>,
+    stem: Option<Stem>,
     span: (u64, u64),
     length: Length,
     audio: &mut Audio,
@@ -391,7 +416,7 @@ pub fn render(
         }
     }
     if let Some(stem) = stem {
-        isolate(&mut plan, stem)?;
+        isolate(&mut plan, stem.track)?;
     }
     let lane = plan
         .lanes

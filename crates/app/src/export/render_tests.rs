@@ -114,7 +114,14 @@ fn keep(_: f32) -> bool {
 
 fn run(job: &ExportJob, stem: Option<usize>, loop_only: bool, length: Length) -> AudioBuffer {
     let span = span(job, loop_only).unwrap();
+    let stem = stem.map(|track| Stem { track, dry: false });
     render(job, stem, span, length, &mut source, &keep).unwrap()
+}
+
+fn dry(job: &ExportJob, track: usize, len: usize) -> AudioBuffer {
+    let stem = Some(Stem { track, dry: true });
+    let span = span(job, false).unwrap();
+    render(job, stem, span, Length::Exact(len), &mut source, &keep).unwrap()
 }
 
 fn whole(job: &ExportJob) -> AudioBuffer {
@@ -346,6 +353,130 @@ fn muted_tracks_get_no_stem_and_solo_keeps_its_path() {
         "der Mix ist die Gruppe allein"
     );
     assert!(peak(&group) > 0.02);
+}
+
+/// Trocken heißt: das Material des Clips, wie es ist. Fader, Pan, Mute, Solo, Effekte, Sends,
+/// Automation und Master ändern nichts daran.
+#[test]
+fn a_dry_stem_is_the_clip_itself() {
+    let mut p = song();
+    let t = timing();
+    let id = p.tracks[0].id;
+    if let rustdaw_model::ClipContent::Audio { gain_db, .. } = &mut p.tracks[0].clips[0].content {
+        *gain_db = 0.0;
+    }
+    p.tracks[0].volume_db = -20.0;
+    p.tracks[0].mute = true;
+    p.tracks[1].solo = true;
+    p.tracks[0].lanes = vec![
+        lane(90, AutoTarget::TrackVolume(id), &[(0, 0.2), (3_840, 0.9)]),
+        lane(91, AutoTarget::TrackPan(id), &[(0, 0.0)]),
+    ];
+    p.master_lanes = vec![lane(92, AutoTarget::MasterVolume, &[(0, 0.3)])];
+    let ins = vec![(id, vec![delay(), pure_delay()])];
+    let j = job(&p, &t, &ins, &[], 0.3);
+    let got = dry(&j, 0, 140_000);
+    // Der Clip beginnt bei Tick 960, eine halbe Sekunde.
+    let want = material();
+    assert!(got.left[..24_000].iter().all(|s| *s == 0.0));
+    for i in (24_100..110_000).step_by(83) {
+        let (l, r) = (want.left[i - 24_000], want.right[i - 24_000]);
+        assert!((got.left[i] - l).abs() < 1e-5, "{i}: {} {l}", got.left[i]);
+        assert!((got.right[i] - r).abs() < 1e-5, "{i}: {} {r}", got.right[i]);
+    }
+    assert!(got.left[121_000..].iter().all(|s| *s == 0.0), "kein Echo");
+}
+
+/// Laute Spuren kommen trocken heil heraus, der Begrenzer der Engine greift nicht.
+#[test]
+fn a_loud_dry_stem_is_not_limited() {
+    let mut p = song();
+    let t = timing();
+    if let rustdaw_model::ClipContent::Audio { gain_db, .. } = &mut p.tracks[0].clips[0].content {
+        *gain_db = 12.0;
+    }
+    let got = dry(&job(&p, &t, &[], &[], 1.0), 0, 60_000);
+    let want = 0.3 * 10f32.powf(12.0 / 20.0);
+    assert!((peak(&got) - want).abs() < 0.01, "{} {want}", peak(&got));
+}
+
+/// Ein MIDI Spur klingt trocken wie ohne Effekte bei 0 dB.
+#[test]
+fn a_dry_midi_stem_keeps_its_instrument() {
+    let mut p = song();
+    let t = timing();
+    let id = p.tracks[1].id;
+    let plain = run(
+        &job(&p, &t, &[], &[], 1.0),
+        Some(1),
+        false,
+        Length::Exact(120_000),
+    );
+    p.tracks[1].volume_db = -9.0;
+    let ins = vec![(id, vec![delay()])];
+    let got = dry(&job(&p, &t, &ins, &[], 1.0), 1, 120_000);
+    assert!(peak(&got) > 0.01);
+    // Pan Mitte und die Master Stufe der Engine liegen nur auf dem Stem mit Effekten.
+    let factor = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
+    for i in (0..120_000).step_by(61) {
+        assert!((got.left[i] * factor - plain.left[i]).abs() < 1e-5, "{i}");
+    }
+}
+
+/// Wer eine stumme Spur ausdrücklich wählt, will sie hören.
+#[test]
+fn a_chosen_muted_or_unsoloed_track_sounds_in_its_stem() {
+    let t = timing();
+    let p = song();
+    let want = run(
+        &job(&p, &t, &[], &[], 1.0),
+        Some(3),
+        false,
+        Length::Exact(140_000),
+    );
+    assert!(peak(&want) > 0.01);
+    for change in [
+        (|p: &mut Project| p.tracks[3].mute = true) as fn(&mut Project),
+        |p| p.tracks[1].solo = true,
+    ] {
+        let mut p = song();
+        change(&mut p);
+        let j = job(&p, &t, &[], &[], 1.0);
+        let got = run(&j, Some(3), false, Length::Exact(140_000));
+        assert!(max_diff(&got, &want) < 1e-6);
+    }
+}
+
+/// Was die Auswahl im Fenster über jede Spur weiß, ohne Audio zu laden.
+#[test]
+fn the_tracks_tell_whether_they_sound_and_what_they_hold() {
+    let mut p = song();
+    let t = timing();
+    add_track(&mut p, TrackKind::Audio);
+    p.tracks[1].mute = true;
+    let of = |p: &Project| -> Vec<(bool, bool, bool)> {
+        let found = stem_infos(&job(p, &t, &[], &[], 1.0));
+        found
+            .iter()
+            .map(|s| (s.audible, s.content, s.own))
+            .collect()
+    };
+    let (own, bus) = ((true, true, true), (true, true, false));
+    assert_eq!(
+        of(&p),
+        [
+            own,
+            (false, true, true),
+            own,
+            bus,
+            bus,
+            (true, false, false)
+        ]
+    );
+    p.tracks[1].mute = false;
+    p.tracks[2].solo = true;
+    let heard: Vec<bool> = of(&p).iter().map(|s| s.0).collect();
+    assert_eq!(heard, [false, false, true, true, false, false]);
 }
 
 /// Ein Plugin mit Kabeln im Projekt. Den Klang im Platz bestimmt [`InsertSetting`].
