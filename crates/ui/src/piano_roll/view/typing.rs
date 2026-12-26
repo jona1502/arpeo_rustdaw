@@ -53,11 +53,13 @@ impl PianoRollView {
         cx: &mut Context<Self>,
     ) {
         let flags_changed = self.transport.playing != playing || self.transport.armed != armed;
-        self.transport = TransportInfo {
+        self.audition_tick(cx);
+        let next = TransportInfo {
             playing,
             armed,
             playhead,
         };
+        self.move_playhead(next, cx);
         if !self.typing_mode {
             self.held_into_start = false;
             return;
@@ -219,15 +221,17 @@ impl PianoRollView {
         open.notes = session.preview(at);
     }
 
-    /// Hinweistext der Kopfleiste, `None` bei ausgeschaltetem Tastaturklavier.
+    /// Hinweistext des Tastaturklaviers, `None` wenn es aus ist oder nichts zu sagen hat.
     pub(super) fn typing_hint(&self) -> Option<String> {
-        self.typing_mode.then(|| {
-            hint_text(
-                self.transport.playing,
-                self.transport.armed,
-                self.record.is_some(),
-                self.record.as_ref().is_some_and(RecordSession::ignored),
-            )
-        })
+        if !self.typing_mode {
+            return None;
+        }
+        let text = hint_text(
+            self.transport.playing,
+            self.transport.armed,
+            self.record.is_some(),
+            self.record.as_ref().is_some_and(RecordSession::ignored),
+        );
+        (!text.is_empty()).then_some(text)
     }
 }

@@ -4,7 +4,7 @@
 //! ergänzt die Steuertasten ([`TypingControl`]), die Umrechnung der Songposition in Ticks im Clip
 //! ([`clip_local`], [`clip_clamped`]) und die [`RecordSession`]: Sie paart Tastendruck und
 //! Loslassen zu Noten (Beginn und Länge in Clip Ticks) für einen Aufnahmedurchlauf, der als ein
-//! Undo Schritt endet. Es klingt noch nichts, die Engine spielt noch keine Noten.
+//! Undo Schritt endet. Den Ton spielt der Besitzer der Ansicht über das Instrument der Spur (ADR 0045).
 
 use rustdaw_model::{Note, Tick};
 
@@ -53,7 +53,7 @@ pub fn is_recording(typing: bool, playing: bool, armed: bool, clip_open: bool) -
 
 /// Hinweistext der Kopfleiste bei eingeschaltetem Tastaturklavier.
 pub fn hint_text(playing: bool, armed: bool, recording: bool, ignored: bool) -> String {
-    let mut parts = vec!["Ton folgt, sobald die Engine Noten spielt"];
+    let mut parts = Vec::new();
     if recording {
         parts.push("Aufnahme läuft");
     } else if playing && !armed {
@@ -239,6 +239,7 @@ mod tests {
         Grid {
             snap: Snap::Div(16),
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 
@@ -283,9 +284,9 @@ mod tests {
     }
 
     #[test]
-    fn hint_says_no_sound_and_names_the_recording_state() {
+    fn hint_names_the_recording_state() {
         let idle = hint_text(false, false, false, false);
-        assert!(idle.contains("Ton folgt, sobald die Engine Noten spielt"));
+        assert_eq!(idle, "", "ohne Anlass kein Hinweis");
         assert!(!idle.contains("Aufnahme"));
         assert!(hint_text(true, true, true, false).contains("Aufnahme läuft"));
         assert!(hint_text(true, false, false, false).contains("scharf"));

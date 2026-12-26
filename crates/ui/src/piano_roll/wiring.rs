@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, Slot, Tick, TimeSig, TrackId};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -23,6 +23,36 @@ pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
     map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
 }
 
+/// Name des eingebauten Instruments, es spielt jede Spur ohne Plugin Instrument.
+pub const BUILTIN_INSTRUMENT: &str = "Synth";
+
+/// Name der Spur und des Instruments, das ihre Noten spielt, `None` ohne die Spur.
+pub fn track_title(project: &Project, track: TrackId) -> Option<(String, String)> {
+    let track = project.track(track)?;
+    let plugin = track.inserts.iter().find_map(|slot| match slot {
+        Slot::Plugin {
+            name,
+            external: Some(plugin),
+            ..
+        } if plugin.instrument => Some(name.as_str()),
+        _ => None,
+    });
+    let instrument = plugin.unwrap_or(BUILTIN_INSTRUMENT);
+    Some((track.name.clone(), instrument.to_owned()))
+}
+
+/// Wie lang der Clip höchstens werden kann, bevor er in den nächsten Clip seiner Spur ragt.
+/// `None` ohne Clip dahinter.
+pub fn clip_limit(project: &Project, track: TrackId, clip: ClipId) -> Option<Tick> {
+    let clips = &project.track(track)?.clips;
+    let own = clips.iter().find(|c| c.id == clip)?;
+    clips
+        .iter()
+        .filter(|c| c.start > own.start)
+        .map(|c| c.start.saturating_sub(own.start))
+        .min()
+}
+
 /// Noten anderer MIDI Clips als Ghost Notes für den Clip `(track, clip)`, ohne ihren
 /// Herkunftsclip. Regeln wie [`super::ghosts::collect`].
 pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note> {
@@ -35,7 +65,7 @@ pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, Tick, Track, TrackKind};
+    use rustdaw_model::{ClipContent, Track, TrackKind};
 
     fn project() -> Project {
         let mut p = Project::new("T");
@@ -191,6 +221,44 @@ mod tests {
         };
         p.tracks[1].clips.push(audio);
         assert!(ghost_notes(&p, TrackId(0), ClipId(7)).is_empty());
+    }
+
+    #[test]
+    fn a_clip_may_grow_up_to_the_next_one_on_its_track() {
+        let mut p = ghost_project();
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), None);
+        p.tracks[1].clips.push(midi_clip(8, 2500, 10, vec![]));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), None, "andere Spur");
+        p.tracks[0].clips.push(midi_clip(9, 0, 10, vec![]));
+        p.tracks[0].clips.push(midi_clip(10, 9000, 10, vec![]));
+        p.tracks[0].clips.push(midi_clip(11, 3000, 10, vec![]));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), Some(Tick(2000)));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(99)), None);
+    }
+
+    #[test]
+    fn the_title_names_the_track_and_what_plays_it() {
+        use rustdaw_model::PluginRef;
+        let mut p = project();
+        let title = |p: &Project| track_title(p, TrackId(0)).expect("Spur");
+        assert_eq!(title(&p), ("Keys".into(), BUILTIN_INSTRUMENT.into()));
+        let slot = |name: &str, instrument| Slot::Plugin {
+            name: name.into(),
+            bypass: false,
+            external: Some(PluginRef {
+                id: name.into(),
+                path: Default::default(),
+                instance: 1,
+                instrument,
+                cables: Default::default(),
+            }),
+        };
+        // Ein Effekt spielt keine Noten, das Instrument dahinter schon.
+        p.tracks[0].inserts[0] = slot("Hall", false);
+        assert_eq!(title(&p).1, BUILTIN_INSTRUMENT);
+        p.tracks[0].inserts[1] = slot("Surge XT", true);
+        assert_eq!(title(&p).1, "Surge XT");
+        assert_eq!(track_title(&p, TrackId(9)), None);
     }
 
     #[test]

@@ -78,6 +78,10 @@ pub trait Preferences {
     fn advanced_effects(&self) -> bool;
     /// Merkt die Ansicht der Effektfenster.
     fn set_advanced_effects(&self, on: bool);
+    /// Ob die Piano Roll angeklickte Tasten und Noten spielt, ohne Angabe ja.
+    fn note_audition(&self) -> bool;
+    /// Merkt den Schalter "Noten anhören" der Piano Roll.
+    fn set_note_audition(&self, on: bool);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -98,6 +102,7 @@ pub struct MemoryPreferences {
     click: Cell<ClickSettings>,
     audio_log: Cell<u32>,
     advanced_effects: Cell<bool>,
+    note_audition: Cell<bool>,
 }
 
 impl Default for MemoryPreferences {
@@ -118,6 +123,7 @@ impl Default for MemoryPreferences {
             overview: Cell::new(true),
             audio_log: Cell::new(0),
             advanced_effects: Cell::new(false),
+            note_audition: Cell::new(true),
         }
     }
 }
@@ -235,6 +241,14 @@ impl Preferences for MemoryPreferences {
 
     fn set_advanced_effects(&self, on: bool) {
         self.advanced_effects.set(on);
+    }
+
+    fn note_audition(&self) -> bool {
+        self.note_audition.get()
+    }
+
+    fn set_note_audition(&self, on: bool) {
+        self.note_audition.set(on);
     }
 
     fn audio_log_minutes(&self) -> u32 {

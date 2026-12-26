@@ -36,13 +36,14 @@ pub fn grid_target(tick: u64, grid: Grid, swing: u8) -> u64 {
     let Some(step) = grid.step().filter(|s| *s > 0) else {
         return tick;
     };
-    let index = tick.saturating_add(step / 2) / step;
+    let index = tick.saturating_add(grid.phase.0).saturating_add(step / 2) / step;
     let pos = index.saturating_mul(step);
-    if index % 2 == 1 {
+    let pos = if index % 2 == 1 {
         pos.saturating_add(step.saturating_mul(u64::from(swing.min(100))) / 200)
     } else {
         pos
-    }
+    };
+    pos.saturating_sub(grid.phase.0)
 }
 
 /// Die Note mit Anfang `start` und Ende `end`. Die Länge fällt nie unter einen Rasterschritt,
@@ -115,6 +116,7 @@ mod tests {
             grid: Grid {
                 snap: Snap::Div(16),
                 meter: TimeSig::COMMON,
+                phase: Tick::ZERO,
             },
             strength,
             swing,
@@ -150,6 +152,7 @@ mod tests {
         let g = Grid {
             snap: Snap::Off,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         };
         assert_eq!(grid_target(251, g, 80), 251);
     }

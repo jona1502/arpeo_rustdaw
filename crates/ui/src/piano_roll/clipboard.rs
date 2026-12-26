@@ -21,6 +21,19 @@ pub struct Board {
     pub span: Tick,
 }
 
+impl Board {
+    /// Die Noten, wenn die früheste bei `at` beginnt.
+    pub fn placed_at(&self, at: Tick) -> Vec<Note> {
+        self.notes
+            .iter()
+            .map(|n| Note {
+                start: at.saturating_add(n.start),
+                ..*n
+            })
+            .collect()
+    }
+}
+
 /// Ergebnis einer Bearbeitung.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -32,9 +45,15 @@ pub struct Placed {
     pub next: Tick,
 }
 
-/// Alle Indizes einer Liste der Länge `len`.
-pub fn select_all(len: usize) -> Vec<usize> {
-    (0..len).collect()
+/// Alle Noten, die in einem Clip der Länge `clip_len` beginnen. Noten dahinter (der Clip wurde
+/// gekürzt) sind still und gehören nicht dazu.
+pub fn select_all(notes: &[Note], clip_len: Tick) -> Vec<usize> {
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.start < clip_len)
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Kopiert die gewählten Noten, `None` ohne gültige Auswahl.
@@ -83,7 +102,7 @@ pub fn block_end(notes: &[Note], selected: &[usize], grid: Grid) -> Option<Tick>
 
 /// Fügt `board` bei `at` (gerastet) ein.
 ///
-/// Noten ab `len` fallen weg, längere werden gekürzt. Eine Note, die mit Anfang und Tonhöhe
+/// `len` ist der Platz bis zum nächsten Clip: Noten dahinter fallen weg, längere werden gekürzt. Eine Note, die mit Anfang und Tonhöhe
 /// schon in der Liste liegt, wird nicht verdoppelt. `None`, wenn nichts übrig bleibt.
 pub fn paste(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> Option<Placed> {
     let at = grid.snap(at);
@@ -92,7 +111,7 @@ pub fn paste(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> 
 
 /// Dupliziert die gewählten Noten direkt hinter sich: um die auf den Rasterschritt aufgerundete
 /// Länge vom frühesten Anfang bis zum spätesten Ende. `None` ohne Auswahl oder wenn nichts in
-/// den Clip passt.
+/// den Platz `len` passt.
 pub fn duplicate(notes: &[Note], selected: &[usize], len: Tick, grid: Grid) -> Option<Placed> {
     let board = copy_selection(notes, selected)?;
     let at = block_end(notes, selected, grid)?;
@@ -154,15 +173,7 @@ pub fn nudge_locked(
 
 /// Legt die Noten von `board` ab `at` in die Liste, ohne `at` zu rasten.
 fn place(notes: &[Note], board: &Board, at: Tick, len: Tick, grid: Grid) -> Option<Placed> {
-    let shifted: Vec<Note> = board
-        .notes
-        .iter()
-        .map(|n| Note {
-            start: at.saturating_add(n.start),
-            ..*n
-        })
-        .collect();
-    let fresh: Vec<Note> = clamp_to_clip(&shifted, len)
+    let fresh: Vec<Note> = clamp_to_clip(&board.placed_at(at), len)
         .into_iter()
         .filter(|n| {
             !notes
@@ -208,6 +219,7 @@ mod tests {
         Grid {
             snap: Snap::Div(16),
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 
@@ -215,6 +227,7 @@ mod tests {
         Grid {
             snap: Snap::Off,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 
@@ -234,9 +247,11 @@ mod tests {
     }
 
     #[test]
-    fn select_all_lists_every_index() {
-        assert_eq!(select_all(3), vec![0, 1, 2]);
-        assert!(select_all(0).is_empty());
+    fn select_all_lists_every_note_that_starts_in_the_clip() {
+        let notes = [n(0, STEP, 60), n(STEP, STEP, 60), n(LEN.0, STEP, 60)];
+        assert_eq!(select_all(&notes, Tick(LEN.0 + 1)), vec![0, 1, 2]);
+        assert_eq!(select_all(&notes, LEN), vec![0, 1], "gekürzter Clip");
+        assert!(select_all(&[], LEN).is_empty());
     }
 
     #[test]

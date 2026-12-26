@@ -7,16 +7,38 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
-use super::super::look::hover_text;
 use super::super::notes::pitch_name;
 use super::super::tools::dialog::ToolKind;
 use super::PianoRollView;
-use crate::design::FONT_SMALL;
+use crate::design::{FONT_CHIP, FONT_SMALL};
 
-/// Höhe der Kopfleiste mit den Auswahlknöpfen.
-const HEADER_H: f32 = 26.0;
+/// Höhe einer Zeile der Kopfleiste.
+const HEADER_ROW_H: f32 = 26.0;
+/// So breit ist die Kopfleiste in einer Zeile, darunter bricht sie in zwei um.
+const HEADER_ONE_ROW_W: f32 = 1500.0;
+/// So viel mehr braucht sie bei Schritteingabe oder Tastaturklavier.
+const HEADER_MODE_W: f32 = 260.0;
+
+/// Breite von Spur und Instrument, längere Namen sind abgeschnitten.
+const TITLE_MAX_W: f32 = 240.0;
 
 impl PianoRollView {
+    /// Höhe der Kopfleiste. In einem schmalen Fenster hat sie zwei Zeilen, sonst wären die letzten
+    /// Knöpfe nicht zu erreichen.
+    pub(super) fn header_h(&self) -> f32 {
+        let width = self.bounds.get().size.width.as_f32();
+        let mode = if self.step_mode || self.typing_mode {
+            HEADER_MODE_W
+        } else {
+            0.0
+        };
+        if width > 0.0 && width < HEADER_ONE_ROW_W + mode {
+            2.0 * HEADER_ROW_H
+        } else {
+            HEADER_ROW_H
+        }
+    }
+
     /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -26,14 +48,19 @@ impl PianoRollView {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .content_center()
+            .gap_x(px(6.0))
+            .gap_y(px(4.0))
             .px(px(8.0))
-            .h(px(HEADER_H))
+            .h(px(self.header_h()))
+            .overflow_hidden()
             .flex_none()
             .bg(Hsla::from(t.panel))
             .border_b_1()
             .border_color(Hsla::from(t.border_strong))
+            .children(self.title_label())
             .child(self.header_button(root, cx, |v, _| v.scale = v.scale.next_root()))
             .child(self.header_button(scale, cx, |v, _| v.scale = v.scale.next_scale()))
             .child(self.header_button(chord, cx, |v, _| v.stamp = v.stamp.next()))
@@ -57,6 +84,23 @@ impl PianoRollView {
                     }),
                 )
             })
+            .child(
+                div()
+                    .debug_selector(|| "piano-audition".into())
+                    .flex_none()
+                    .child(self.styled_button(
+                        "Noten anhören".to_owned(),
+                        self.audition_on,
+                        cx,
+                        Self::toggle_audition,
+                    )),
+            )
+            .child(self.styled_button(
+                "Mitlaufen".to_owned(),
+                self.follow.enabled(),
+                cx,
+                Self::toggle_follow,
+            ))
             .child(self.step_button(cx))
             .child(self.typing_button(cx))
             .child(self.tool_button("Quantisieren…", ToolKind::Quantize, cx))
@@ -75,33 +119,39 @@ impl PianoRollView {
             .when(self.step_mode, |d| d.child(self.octave_label()))
             .when(self.typing_mode, |d| d.child(self.typing_label()))
             .child(
-                self.styled_button("Namen".to_owned(), self.show_names, cx, |v, _| {
-                    v.show_names = !v.show_names
-                }),
+                div()
+                    .debug_selector(|| "piano-names".into())
+                    .child(
+                        self.styled_button("Namen".to_owned(), self.show_names, cx, |v, _| {
+                            v.show_names = !v.show_names
+                        }),
+                    ),
             )
-            .child(div().flex_1())
-            .when_some(self.typing_hint(), |d, text| {
-                d.child(
-                    div()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(Hsla::from(t.text_muted))
-                        .child(SharedString::from(text)),
-                )
-            })
-            .when_some(self.hover_text(), |d, text| {
-                d.child(
-                    div()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(Hsla::from(t.text_muted))
-                        .child(SharedString::from(text)),
-                )
-            })
     }
 
-    /// Name und Velocity der Note unter dem Zeiger, `None` ohne Note.
-    fn hover_text(&self) -> Option<String> {
-        let note = self.open.as_ref()?.notes.get(self.hover_note?)?;
-        Some(hover_text(note))
+    /// Spur und Instrument, zum Beispiel "Keys · Synth".
+    fn title_label(&self) -> Option<impl IntoElement + use<>> {
+        let (track, instrument) = self.title.clone()?;
+        let t = self.theme;
+        Some(
+            div()
+                .debug_selector(|| "piano-title".into())
+                .flex()
+                .flex_none()
+                .gap(px(5.0))
+                .max_w(px(TITLE_MAX_W))
+                .mr(px(6.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(FONT_CHIP))
+                .text_color(Hsla::from(t.text))
+                .child(track)
+                .child(
+                    div()
+                        .text_color(Hsla::from(t.text_muted))
+                        .child(SharedString::from(format!("· {instrument}"))),
+                ),
+        )
     }
 
     /// Schalter der Schritteingabe, gefärbt solange sie an ist.
@@ -141,7 +191,7 @@ impl PianoRollView {
             .flex()
             .items_center()
             .px(px(8.0))
-            .h(px(HEADER_H - 6.0))
+            .h(px(HEADER_ROW_H - 6.0))
             .rounded(px(4.0))
             .bg(Hsla::from(bg))
             .border_1()
@@ -214,7 +264,7 @@ impl PianoRollView {
             .flex()
             .items_center()
             .px(px(8.0))
-            .h(px(HEADER_H - 6.0))
+            .h(px(HEADER_ROW_H - 6.0))
             .rounded(px(4.0))
             .bg(Hsla::from(bg))
             .border_1()

@@ -32,16 +32,18 @@
 //! Knopf "Humanisieren…" den zum Humanisieren, Strg+L und "Legato…" den für Legato und Längen
 //! auf Rasterlänge. "Arp…" macht aus Akkorden ein Arpeggio (Muster, Rate, Gate, Oktaven),
 //! "Strum…" fächert Akkorde auf (Richtung, Versatz in ms über die Tempo Karte oder in Ticks,
-//! Velocity pro Note). Die Reiter über der Velocity Spur zeigen Velocity, Pan, Fine Pitch und
-//! Probability, nur Velocity ist wählbar (Logik in [`super::lanes`]). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
+//! Velocity pro Note). Ein Rechtsklick auf eine Note öffnet das Menü zum Zerteilen in 2, 3, 4, 6
+//! oder 8 gleiche Teile (Alt mit der Ziffer, Logik in [`super::tools::split`]). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
 //! ein Undo Schritt (Logik in [`super::tools`], Verdrahtung in `tools`). In der Velocity Spur
 //! zieht Alt eine Linie, die Noten darunter folgen ihr, und ein Rechtsklick öffnet das Menü
 //! mit Skalieren, Festsetzen, Crescendo und Decrescendo. Mit Fokus
 //! gilt außerdem (Logik in [`super::clipboard`]): Strg+A wählt alle Noten, Strg+C kopiert die
 //! Auswahl in eine interne Zwischenablage, Strg+X schneidet sie aus, Strg+V fügt sie ein
 //! (bei der Schritteingabe am Cursor, sonst hinter dem zuletzt kopierten oder eingefügten Block,
-//! aufs Raster gerastet, Überstand über das Clipende fällt weg), Strg+D dupliziert die Auswahl
-//! direkt hinter sich. Ohne Schritteingabe verschieben die Pfeile die Auswahl: hoch und runter
+//! aufs Raster gerastet), Strg+D dupliziert die Auswahl
+//! direkt hinter sich. Reichen gesetzte, eingefügte, duplizierte oder gezogene Noten über das
+//! Clipende, wächst der Clip bis zum Ende ihres Takts mit, höchstens bis zum nächsten Clip der Spur
+//! (Logik in [`super::cliplen`]). Was dort nicht passt, meldet [`PianoRollEvent::Hint`]. Ohne Schritteingabe verschieben die Pfeile die Auswahl: hoch und runter
 //! um einen Halbton (mit Umschalt eine Oktave), links und rechts um einen Rasterschritt. Jede
 //! dieser Änderungen ist ein Undo Schritt. Strg+Z und Strg+Y behandelt die Ansicht nicht, sie
 //! erreichen den globalen Undo. In der
@@ -51,24 +53,31 @@
 //! die Taste unter dem Zeiger fest. Die Taste `f` zoomt auf die Noten des Clips (ohne Noten
 //! auf den ganzen Clip um C4), nur außerhalb der Schritteingabe, `f` ist keine Klaviertaste.
 //!
+//! Über dem Raster liegt das Lineal mit den Takten des Songs ([`super::ruler`]), ein Klick setzt den
+//! Abspielkopf aufs Raster (mit Alt genau). Der Kopf steht in Lineal, Raster und Velocity Spur, mit
+//! "Mitlaufen" folgt ihm der Ausschnitt wie in der Zeitleiste.
+//!
+//! "Noten anhören" (Vorgabe an) spielt die Tasten der Klaviatur links sowie gesetzte und
+//! verschobene Noten kurz über das Instrument der Spur, auch im Stillstand
+//! ([`super::audition`]).
+//!
 //! Lesbarkeit: In jeder Note, die breit und hoch genug ist, steht ihr Name (Knopf "Namen" in
 //! der Kopfleiste, Anfang an, nur Sitzungszustand). Lautere Noten sind kräftiger gefärbt, leise
 //! blasser ([`super::look::velocity_strength`]). Über einer Note zeigt die rechte Seite der
-//! Kopfleiste Name und Velocity, zum Beispiel "C4 · Velocity 100". Die Logik steht in [`super::look`].
+//! Zeile über der Velocity Spur Name und Velocity, zum Beispiel "C4 · Velocity 100". Die Logik steht in [`super::look`].
 //!
 //! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
 //! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
 //! Oktave, Pfeil links, rechts und Rücktaste bewegen den Cursor, ein Klick auf eine leere Stelle
-//! setzt ihn. `q` ist dann eine Note und quantisiert nicht. Es klingt nichts, die Noten landen
-//! nur im Clip.
+//! setzt ihn. `q` ist dann eine Note und quantisiert nicht.
 //!
 //! Der Knopf "Tastatur" (Strg+K) schaltet das Tastaturklavier ein: die Tasten der Schritteingabe
 //! (gleiche Belegung, QWERTZ) leuchten auf der Klaviatur links auf, solange sie gehalten werden.
 //! Pfeil hoch und runter wechseln die Oktave, Bild hoch und runter die Velocity. Es klingt
-//! nichts, der Ton folgt, sobald die Engine Noten spielt. Läuft die Wiedergabe und ist der
+//! über das Instrument der Spur (ADR 0045). Läuft die Wiedergabe und ist der
 //! Aufnahmeknopf der Transportleiste scharf, schreiben Tastendruck und Loslassen Noten an die
 //! Position des Abspielkopfs in den offenen Clip (optional mit gerastetem Beginn, Knopf
-//! "Quantisieren"). Noten außerhalb des Clips fallen weg, die Kopfleiste weist darauf hin. Ein
+//! "Quantisieren"). Noten außerhalb des Clips fallen weg, die Zeile über der Velocity Spur weist darauf hin. Ein
 //! Durchlauf bis Stop oder Ausschalten ist ein Undo Schritt (siehe [`super::typing`]). Das
 //! Tastaturklavier und die Schritteingabe schließen sich aus.
 //!
@@ -76,7 +85,7 @@
 //!
 //! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
 //! trennen die Zuständigkeiten: `mouse` (Klicken, Ziehen, Rad), `keys` (Tastatur und
-//! Schritteingabe), `drag` (Zustand eines Zugs), `header` (Kopfleiste), `tools` (Dialoge und
+//! Schritteingabe), `drag` (Zustand eines Zugs), `audition` (Noten anhören), `playhead` (Lineal, Abspielkopf, Mitlaufen), `header` (Kopfleiste), `tools` (Dialoge und
 //! Menü der Werkzeuge), `paint` (Zeichnen).
 //!
 //! # Leistung
@@ -84,12 +93,14 @@
 //! Pro Bild klont die Ansicht die Notenliste und die Auswahl für den Zeichner. Gezeichnet werden
 //! nur sichtbare Zeilen, Linien und Noten.
 
+mod audition;
 mod drag;
 mod header;
 mod keys;
 mod lanes;
 mod mouse;
 mod paint;
+mod playhead;
 mod scale_lock;
 mod tools;
 mod typing;
@@ -103,21 +114,23 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, EventEmitter, FocusHandle, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window, canvas, div,
-    px,
+    ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, Subscription, Window,
+    canvas, div, px,
 };
 use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSig, TrackId};
 
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
+use super::audition::{Audition, Tone};
 use super::clipboard::Board;
+use super::cliplen::{grown_length, over_limit, pushed_back, room_hint};
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_rows, y_to_pitch_clamped,
-    y_to_velocity,
+    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, indices_of, initial_scroll_y, split_rows,
+    y_to_pitch_clamped, y_to_velocity,
 };
 use super::ghosts::{Ghost, GhostSettings, visible};
-use super::lanes::LaneTab;
 use super::notes::{Grid, sort_notes};
+use super::ruler::{RULER_H, bar_phase, clip_position};
 use super::scale::ScaleSetting;
 use super::selection::{Band, NoteRect};
 use super::stamp::Stamp;
@@ -127,6 +140,7 @@ use super::typing::RecordSession;
 use crate::design::FONT_LABEL;
 use crate::keys_piano::KeysPiano;
 use crate::theme::{Color, Theme};
+use crate::timeline::follow::Follow;
 use crate::timeline::viewport::{Snap, Viewport};
 
 /// Hinweis, solange kein MIDI Clip gezeigt wird.
@@ -161,6 +175,8 @@ pub enum PianoRollEvent {
         before: Vec<Note>,
         /// Noten nach der Änderung.
         after: Vec<Note>,
+        /// Alte und neue Länge des Clips, wenn er für die Noten gewachsen ist.
+        lengths: Option<(Tick, Tick)>,
         /// Deutsches Label, eine der Konstanten von [`NotesEdit`].
         label: &'static str,
     },
@@ -175,6 +191,17 @@ pub enum PianoRollEvent {
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
     },
+    /// Töne zum Anhören einer Note (Klaviatur, gesetzte und gezogene Noten), nur für das
+    /// Instrument der Spur, nicht für "MIDI erfassen".
+    Audition(Vec<Tone>),
+    /// Der Schalter "Noten anhören" steht nun so.
+    AuditionChanged(bool),
+    /// Klick ins Lineal: der Abspielkopf soll an diese Stelle des Songs.
+    Seek(Tick),
+    /// Der Schalter "Mitlaufen": er gilt auch für die Zeitleiste.
+    ToggleFollow,
+    /// Ein Hinweis für die Statusleiste.
+    Hint(String),
     /// Strg+Klick auf eine Ghost Note: die Piano Roll soll ihren Clip zeigen. Der Besitzer
     /// wählt ihn wie die Zeitleiste und gibt ihn mit [`PianoRollView::set_clip`] zurück.
     OpenClip {
@@ -192,9 +219,18 @@ struct Open {
     /// Beginn des Clips im Song, daraus folgen die Ticks im Clip bei der Aufnahme.
     start: Tick,
     length: Tick,
+    /// Beginn des nächsten Clips der Spur ab dem Clipanfang, so weit kann der Clip wachsen.
+    limit: Option<Tick>,
     color: Option<Rgb>,
     /// Aktuelle Noten, sortiert. Während eines Zugs die Vorschau.
     notes: Vec<Note>,
+}
+
+impl Open {
+    /// Bis hierhin kann der Clip wachsen.
+    fn room(&self) -> Tick {
+        self.limit.unwrap_or(Tick(u64::MAX)).max(self.length)
+    }
 }
 
 /// Ein laufendes Gummiband mit dem letzten Zeigerstand und der Auswahl davor.
@@ -216,7 +252,7 @@ impl BandDrag {
 struct Layout {
     grid_w: f32,
     grid_h: f32,
-    /// Oberkante der Velocity Spur, unter der Reiterzeile.
+    /// Oberkante der Velocity Spur, unter der Titelzeile.
     lane_top: f32,
     lane_h: f32,
 }
@@ -254,6 +290,8 @@ pub struct PianoRollView {
     /// Hervorhebung ein, Noten außerhalb tragen eine Markierung. Nur Sitzungszustand.
     scale_lock: bool,
     track_color: Option<Rgb>,
+    /// Name der Spur und ihres Instruments, stehen links in der Kopfleiste.
+    title: Option<(SharedString, SharedString)>,
     /// Länge, mit der eine neue Note entsteht: die zuletzt eingestellte.
     last_length: Option<Tick>,
     drag: Option<Drag>,
@@ -305,9 +343,17 @@ pub struct PianoRollView {
     tool_open: Option<ToolKind>,
     /// Fensterposition des offenen Kontextmenüs der Velocity Spur.
     lane_menu: Option<Point<Pixels>>,
-    /// Gewählter Reiter über der Velocity Spur.
-    lane_tab: LaneTab,
-    /// Tempo Karte des Projekts, Strum rechnet damit Millisekunden in Ticks um.
+    /// Fensterposition des offenen Kontextmenüs der gewählten Noten.
+    note_menu: Option<Point<Pixels>>,
+    /// Schalter "Noten anhören", der Besitzer merkt ihn sich.
+    audition_on: bool,
+    /// Was gerade zum Anhören klingt.
+    audition: Audition,
+    /// Die Maus wurde auf der Klaviatur gedrückt und streicht über ihre Tasten.
+    key_drag: bool,
+    /// Mitlaufen mit dem Abspielkopf nach den Regeln der Zeitleiste.
+    follow: Follow,
+    /// Tempo Karte des Projekts, für das Lineal, das Raster und Strum.
     tempo: TempoMap,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -329,6 +375,7 @@ impl PianoRollView {
             grid: Grid {
                 snap: Snap::Div(16),
                 meter: TimeSig::COMMON,
+                phase: Tick::ZERO,
             },
             scale: ScaleSetting::default(),
             stamp: Stamp::Off,
@@ -336,6 +383,7 @@ impl PianoRollView {
             ghosts: Vec::new(),
             ghost: GhostSettings::default(),
             track_color: None,
+            title: None,
             last_length: None,
             drag: None,
             band: None,
@@ -362,18 +410,21 @@ impl PianoRollView {
             tools: ToolSettings::default(),
             tool_open: None,
             lane_menu: None,
-            lane_tab: LaneTab::Velocity,
+            note_menu: None,
+            audition_on: true,
+            audition: Audition::default(),
+            key_drag: false,
+            follow: Follow::new(),
             tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
     }
 
     /// Zeigt den Clip, `None` und Audio Clips zeigen den Hinweis. Die lokalen Noten werden
-    /// überschrieben, ein laufender Zug bricht ab. Bleibt der Clip derselbe (nach einem Edit oder
+    /// überschrieben, ein laufender Zug bricht ab, nur eine gerade gesetzte Note bleibt. Bleibt der Clip derselbe (nach einem Edit oder
     /// Undo), bleiben Ausschnitt und Auswahl, sonst fügt sich die Ansicht auf den Clip ein und
     /// scrollt auf die Noten (ohne Noten auf C4). Meldet kein Ereignis.
     pub fn set_clip(&mut self, clip: Option<(TrackId, Clip)>, cx: &mut Context<Self>) {
-        self.drag = None;
         self.band = None;
         self.clip_drag = None;
         self.hover_note = None;
@@ -385,6 +436,7 @@ impl PianoRollView {
                     clip: clip.id,
                     start: clip.start,
                     length: clip.length,
+                    limit: None,
                     color: clip.color,
                     notes,
                 })
@@ -392,6 +444,22 @@ impl PianoRollView {
             ClipContent::Audio { .. } => None,
         });
         let same = matches!((&self.open, &midi), (Some(a), Some(b)) if a.track == b.track && a.clip == b.clip);
+        // Eine gerade gesetzte Note ist noch nicht gemeldet: im selben Clip bleibt sie in der Hand,
+        // sonst kommt sie jetzt in ihren alten Clip.
+        let creating = self.drag.as_ref().is_some_and(|d| d.created.is_some());
+        let held = if creating && same {
+            self.drag.take()
+        } else {
+            if creating {
+                self.finish_drag(cx);
+            }
+            self.drag = None;
+            None
+        };
+        let shown = self.open.as_ref().map_or_else(Vec::new, |open| {
+            let chosen = self.selected.iter();
+            chosen.filter_map(|i| open.notes.get(*i).copied()).collect()
+        });
         if !same {
             // Der Durchlauf gehört zum alten Clip und endet mit ihm.
             self.finish_recording(cx);
@@ -410,9 +478,27 @@ impl PianoRollView {
             // Anderer oder geschlossener Clip: Tasten loslassen, Cursor an den Clipanfang.
             self.step.reset();
             self.release_typing(cx);
+            self.stop_audition(cx);
+        }
+        if let Some((drag, open)) = held.zip(midi.as_mut()) {
+            self.drag = Some(drag.rebased(&open.notes));
+            open.notes.extend_from_slice(&shown);
+            sort_notes(&mut open.notes);
+            self.selected = indices_of(&open.notes, &shown);
         }
         self.open = midi;
+        if let Some(open) = &self.open {
+            self.grid.phase = bar_phase(&self.tempo, open.start);
+        }
         cx.notify();
+    }
+
+    /// Wie lang der offene Clip höchstens werden kann, siehe [`super::wiring::clip_limit`]. Gilt bis
+    /// zum nächsten [`PianoRollView::set_clip`].
+    pub fn set_limit(&mut self, limit: Option<Tick>) {
+        if let Some(open) = self.open.as_mut() {
+            open.limit = limit;
+        }
     }
 
     /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang und ihrer
@@ -438,6 +524,11 @@ impl PianoRollView {
         })
     }
 
+    /// Spur und Instrument für die Kopfleiste, siehe [`super::wiring::track_title`].
+    pub fn set_title(&mut self, title: Option<(String, String)>) {
+        self.title = title.map(|(track, instrument)| (track.into(), instrument.into()));
+    }
+
     /// Farbe der Spur für die Noten. Hat der Clip eine eigene Farbe, gilt diese, ohne beide der
     /// Akzent des Themes.
     pub fn set_track_color(&mut self, color: Option<Rgb>, cx: &mut Context<Self>) {
@@ -447,11 +538,16 @@ impl PianoRollView {
 
     /// Setzt das Raster: Stufe zum Einrasten und Taktart für die Linien.
     pub fn set_grid(&mut self, snap: Snap, meter: TimeSig, cx: &mut Context<Self>) {
-        self.grid = Grid { snap, meter };
+        self.grid = Grid {
+            snap,
+            meter,
+            phase: self.grid.phase,
+        };
         cx.notify();
     }
 
-    /// Setzt die Tempo Karte des Projekts, nach ihr rechnet Strum Millisekunden in Ticks um.
+    /// Setzt die Tempo Karte des Projekts: ihre Takte zeigt das Lineal, und Strum rechnet mit ihr
+    /// Millisekunden in Ticks um. Vor [`PianoRollView::set_clip`] aufrufen.
     pub fn set_tempo_map(&mut self, tempo: &TempoMap) {
         if self.tempo != *tempo {
             self.tempo = tempo.clone();
@@ -491,6 +587,7 @@ impl PianoRollView {
         self.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
             this.step.release_keys();
             this.release_typing(cx);
+            this.stop_audition(cx);
         }));
         self.focus = Some(handle.clone());
         handle
@@ -540,6 +637,38 @@ impl PianoRollView {
         self.scroll_y = fit.scroll_y;
     }
 
+    /// War das alte Ende des Clips im Bild, zeigt die Ansicht nach dem Wachsen auch das neue.
+    fn show_growth(&mut self, old: Tick, new: Tick) {
+        let width = self.viewport.width_px();
+        let from = self.viewport.visible_range().start;
+        if self.viewport.tick_to_x(old) <= width + 1.0 && self.viewport.tick_to_x(new) > width {
+            self.viewport.zoom_to_fit(from.min(new)..new);
+        }
+    }
+
+    /// Zoomt so, dass die Ansicht vom Clipanfang bis `end` reicht.
+    #[cfg(test)]
+    pub(crate) fn show_ticks(&mut self, end: Tick, cx: &mut Context<Self>) {
+        self.sync();
+        self.viewport.zoom_to_fit(Tick::ZERO..end);
+        cx.notify();
+    }
+
+    /// Wählt alle Noten, auch die hinter dem Clipende.
+    #[cfg(test)]
+    pub(crate) fn select_every_note(&mut self) {
+        self.selected = (0..self.open.as_ref().map_or(0, |o| o.notes.len())).collect();
+    }
+
+    /// Fensterpunkt einer Stelle im Notenraster: Tick im Clip und Mitte der Zeile von `pitch`.
+    #[cfg(test)]
+    pub(crate) fn spot(&self, tick: Tick, pitch: u8) -> Point<Pixels> {
+        let origin = self.bounds.get().origin;
+        let y = super::geometry::pitch_top(pitch, self.row_h, self.scroll_y) + self.row_h / 2.0;
+        let x = self.viewport.tick_to_x(tick) as f32;
+        gpui::point(origin.x + px(KEYS_W + x), origin.y + px(y))
+    }
+
     /// Position eines Fensterpunkts in der Ansicht.
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
         let origin = self.bounds.get().origin;
@@ -558,6 +687,40 @@ impl PianoRollView {
         }
     }
 
+    /// Wie [`PianoRollView::commit`], und der Clip wächst, bis die neuen und die nach hinten
+    /// gerückten Noten hineinpassen (siehe [`pushed_back`] und [`grown_length`]). Reichen sie in den nächsten Clip, sagt es ein Hinweis.
+    fn commit_growing(
+        &mut self,
+        before: Vec<Note>,
+        after: Vec<Note>,
+        selected: Vec<usize>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref().filter(|_| before != after) else {
+            return self.commit(before, after, selected, label, cx);
+        };
+        let fresh = pushed_back(&before, &after);
+        let end = fresh.iter().map(|n| n.start.saturating_add(n.length)).max();
+        let old = open.length;
+        let new = end.map_or(old, |end| {
+            grown_length(old, end, open.limit, self.grid.phase, self.grid.meter)
+        });
+        self.hint_over_limit(&fresh, cx);
+        let lengths = (new != old).then_some((old, new));
+        self.commit_with(before, after, selected, lengths, label, cx);
+    }
+
+    /// Meldet, wenn `notes` in den nächsten Clip reichen.
+    fn hint_over_limit(&self, notes: &[Note], cx: &mut Context<Self>) {
+        let open = self.open.as_ref();
+        let limit = open.and_then(|open| open.limit.map(|limit| limit.max(open.length)));
+        let over = over_limit(notes, limit);
+        if over > 0 {
+            cx.emit(PianoRollEvent::Hint(room_hint(over)));
+        }
+    }
+
     /// Setzt `after` als neue Liste und Auswahl und meldet den Unterschied zu `before`.
     fn commit(
         &mut self,
@@ -567,9 +730,28 @@ impl PianoRollView {
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
+        self.commit_with(before, after, selected, None, label, cx);
+    }
+
+    /// Wie [`PianoRollView::commit`], mit der neuen Länge des Clips.
+    fn commit_with(
+        &mut self,
+        before: Vec<Note>,
+        after: Vec<Note>,
+        selected: Vec<usize>,
+        lengths: Option<(Tick, Tick)>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old, new)) = lengths {
+            self.show_growth(old, new);
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        if let Some((_, new)) = lengths {
+            open.length = new;
+        }
         open.notes = after.clone();
         self.selected = selected;
         if before != after {
@@ -578,6 +760,7 @@ impl PianoRollView {
                 clip: open.clip,
                 before,
                 after,
+                lengths,
                 label,
             });
         }
@@ -631,9 +814,16 @@ impl Render for PianoRollView {
                 b: c.2,
             }),
             clip_len: open.length,
+            clip_start: open.start,
+            tempo: self.tempo.clone(),
+            playhead: clip_position(self.transport.playhead, open.start),
             handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
-            pressed: self.typing.held_pitches(),
+            pressed: {
+                let mut pressed = self.typing.held_pitches();
+                pressed.extend_from_slice(self.audition.pitches());
+                pressed
+            },
             show_names: self.show_names,
             band: self.band.as_ref().map(BandDrag::rect),
             out_of_scale: self.marked_out_of_scale(),
@@ -643,10 +833,12 @@ impl Render for PianoRollView {
                 .zip(self.drag_pointer)
                 .and_then(|(drag, p)| drag.line(p)),
         };
+        let input = Rc::new(input);
+        let ruler_input = input.clone();
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);
-        let lane_menu = self.lane_menu_view(cx);
-        let lane_tabs = self.lane_tabs(cx);
+        let menu = self.menu_view(cx);
+        let lane_title = self.lane_title();
         let bounds = self.bounds.clone();
         let resizing = self.clip_drag.is_some()
             || self
@@ -686,14 +878,23 @@ impl Render for PianoRollView {
             .child(header)
             .child(
                 canvas(
+                    |_, _, _| (),
+                    move |b, (), window, cx| paint::paint_ruler(&ruler_input, b, window, cx),
+                )
+                .w_full()
+                .h(px(RULER_H))
+                .flex_none(),
+            )
+            .child(
+                canvas(
                     move |b, _, _| bounds.set(b),
                     move |b, (), window, cx| paint::paint_roll(&input, b, window, cx),
                 )
                 .w_full()
                 .flex_1(),
             )
-            .children(lane_tabs)
+            .children(lane_title)
             .children(dialog)
-            .children(lane_menu)
+            .children(menu)
     }
 }

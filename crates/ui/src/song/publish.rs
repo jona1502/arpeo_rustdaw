@@ -24,6 +24,9 @@ use crate::song::import::AssetTable;
 /// Kürzester Abstand zwischen zwei Meldungen.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// So lange darf eine Änderung höchstens auf das Ausklingen einer angehörten Note warten.
+pub const MAX_HOLD: Duration = Duration::from_secs(1);
+
 /// Eine Audio Datei, die das Projekt benutzt, mit den Angaben aus der [`AssetTable`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssetSource {
@@ -182,6 +185,8 @@ pub struct SongFeed {
     last: Option<Instant>,
     /// Revision der letzten Meldung.
     revision: u64,
+    /// Seit wann die älteste noch nicht gemeldete Änderung wartet, siehe [`SongFeed::may_wait`].
+    waiting: Option<Instant>,
 }
 
 impl Default for SongFeed {
@@ -204,6 +209,7 @@ impl SongFeed {
             sent: None,
             last: None,
             revision: 0,
+            waiting: None,
         }
     }
 
@@ -222,6 +228,18 @@ impl SongFeed {
     /// Ob der Stand zu `key` schon gemeldet ist, also nichts Neueres mehr aussteht.
     pub fn is_current(&self, key: SongKey) -> bool {
         self.sent == Some(key)
+    }
+
+    /// Ob der Stand zu `key` noch auf eine angehörte Note warten darf: höchstens [`MAX_HOLD`] ab
+    /// der ersten Änderung, die noch nicht gemeldet ist, sonst hielte schnelles Spielen ihn
+    /// beliebig lange auf.
+    pub fn may_wait(&mut self, key: SongKey, now: Instant) -> bool {
+        if self.sent == Some(key) {
+            self.waiting = None;
+            return false;
+        }
+        let since = *self.waiting.get_or_insert(now);
+        now.saturating_duration_since(since) < MAX_HOLD
     }
 
     /// Ein Takt: meldet den Stand, wenn sich `key` seit der letzten Meldung geändert hat, nichts
@@ -246,6 +264,7 @@ impl SongFeed {
         self.revision += 1;
         self.sent = Some(key);
         self.last = Some(now);
+        self.waiting = None;
         self.sink.publish(build(self.revision));
         Some(self.revision)
     }
@@ -392,6 +411,24 @@ mod tests {
 
     fn key(rev: u64) -> SongKey {
         SongKey::new(rev, 120.0, None)
+    }
+
+    #[test]
+    fn a_change_waits_for_a_sound_but_never_longer_than_the_limit() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let limit = MAX_HOLD.as_millis() as u64;
+        // Jede Taste ändert den Schlüssel, die Frist zählt ab der ersten Änderung.
+        assert!(feed.may_wait(key(1), t0));
+        assert!(feed.may_wait(key(2), ms(t0, limit - 1)));
+        assert!(!feed.may_wait(key(3), ms(t0, limit)));
+        let project = Project::new("t");
+        let build = |rev| build_snapshot(rev, &project, &AssetTable::new(), 120.0, None);
+        assert_eq!(feed.poll(key(3), false, ms(t0, limit), build), Some(1));
+        // Danach ist die Frist neu, ohne Änderung wartet nichts.
+        assert!(!feed.may_wait(key(3), ms(t0, limit + 1)));
+        assert!(feed.may_wait(key(4), ms(t0, limit + 500)));
     }
 
     #[test]

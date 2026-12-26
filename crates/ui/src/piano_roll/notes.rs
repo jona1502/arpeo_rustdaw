@@ -3,8 +3,7 @@
 //! Alle Funktionen nehmen die Notenliste eines MIDI Clips und liefern eine neue, nach `start`,
 //! dann `pitch` sortierte Liste. Der Aufrufer macht daraus ein [`super::NotesEdit`]. Indizes
 //! beziehen sich auf die Liste, die der Aufrufer übergibt (sortiert); ungültige Indizes werden
-//! übersprungen. Tickzeiten sind relativ zum Clipanfang, das Raster rastet ebenfalls relativ
-//! dazu ein. Kein `unwrap`, kein ungeprüfter Index, Rechnungen sättigen.
+//! übersprungen. Tickzeiten sind relativ zum Clipanfang, das Raster ist das des Songs. Kein `unwrap`, kein ungeprüfter Index, Rechnungen sättigen.
 
 use rustdaw_model::{Note, PPQ, Tick, TimeSig};
 
@@ -23,6 +22,8 @@ pub struct Grid {
     pub snap: Snap,
     /// Taktart, nach der Takt und Schlag Raster rechnen.
     pub meter: TimeSig,
+    /// Lage des Clipanfangs in seinem Takt, 0 bei einem Clip, der auf einer Taktlinie beginnt.
+    pub phase: Tick,
 }
 
 impl Grid {
@@ -31,9 +32,12 @@ impl Grid {
         self.snap.step_ticks(self.meter)
     }
 
-    /// Rastet `tick` ein, bei ausgeschaltetem Raster unverändert.
+    /// Rastet `tick` (ab dem Clipanfang) auf die Linien des Songs ein, nie vor den Clip. Bei
+    /// ausgeschaltetem Raster unverändert.
     pub fn snap(self, tick: Tick) -> Tick {
-        self.snap.snap(tick, self.meter)
+        self.snap
+            .snap(tick.saturating_add(self.phase), self.meter)
+            .saturating_sub(self.phase)
     }
 
     /// Das Raster beim Ziehen: mit Alt aus (frei, Tick genau), sonst unverändert.
@@ -160,7 +164,7 @@ pub(crate) fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
 
 /// Verschiebt die gewählten Noten um `delta_tick` und `delta_pitch`.
 ///
-/// Das Raster wirkt auf die früheste gewählte Note, alle anderen behalten ihren Abstand zu ihr.
+/// Das Raster wirkt auf die früheste gewählte Note (ohne `delta_tick` gar nicht), alle anderen behalten ihren Abstand zu ihr.
 /// Keine Note rutscht vor 0 oder aus 0..=127, die ganze Gruppe stoppt stattdessen am Rand.
 pub fn move_notes(
     notes: &[Note],
@@ -188,7 +192,12 @@ pub fn move_with(
         return notes.to_vec();
     };
     let want = Tick(first.saturating_add_signed(delta_tick));
-    let dt = i128::from(grid.snap(want).0) - i128::from(first);
+    // Reines Transponieren lässt die Zeit in Ruhe, auch neben dem Raster.
+    let dt = if delta_tick == 0 {
+        0
+    } else {
+        i128::from(grid.snap(want).0) - i128::from(first)
+    };
     let low = chosen.iter().map(|n| i32::from(n.pitch)).min().unwrap_or(0);
     let high = chosen.iter().map(|n| i32::from(n.pitch)).max().unwrap_or(0);
     let dp = delta_pitch.clamp(-low, i32::from(MAX_PITCH) - high);
@@ -352,7 +361,33 @@ mod tests {
         Grid {
             snap,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
+    }
+
+    #[test]
+    fn transposing_never_moves_a_note_in_time() {
+        let g = Grid {
+            phase: Tick(100),
+            ..grid(Snap::Div(16))
+        };
+        let notes = [n(0, 100, 60), n(333, 100, 64)];
+        let out = move_notes(&notes, &[0, 1], 0, 1, g);
+        assert_eq!(out, vec![n(0, 100, 61), n(333, 100, 65)]);
+        assert_eq!(move_notes(&notes, &[1], 1, 0, g)[1].start, Tick(380));
+    }
+
+    #[test]
+    fn a_clip_inside_a_bar_snaps_to_the_lines_of_the_song() {
+        // Der Clip beginnt 100 Ticks nach einer Taktlinie: Sechzehntel liegen bei 140, 380, ...
+        let g = Grid {
+            phase: Tick(100),
+            ..grid(Snap::Div(16))
+        };
+        assert_eq!(g.snap(Tick(150)), Tick(140));
+        assert_eq!(g.snap(Tick(300)), Tick(380));
+        assert_eq!(g.snap(Tick(10)), Tick::ZERO, "nie vor den Clip");
+        assert_eq!(g.for_drag(true).snap(Tick(151)), Tick(151));
     }
 
     const SIXTEENTH: u64 = PPQ / 4;

@@ -65,7 +65,18 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Strg+C", "Auswahl kopieren"),
             ("Strg+X", "Auswahl ausschneiden"),
             ("Strg+V", "Einfügen (bei Schritteingabe am Cursor)"),
-            ("Strg+D", "Auswahl direkt hinter sich duplizieren"),
+            (
+                "Strg+D",
+                "Auswahl direkt hinter sich duplizieren, der Clip wächst mit",
+            ),
+            (
+                "Alt+2 / Alt+3 / Alt+4 / Alt+6 / Alt+8",
+                "Gewählte Noten in gleiche Teile schneiden",
+            ),
+            (
+                "Rechtsklick auf eine Note",
+                "Menü: in 2, 3, 4, 6 oder 8 Teile schneiden",
+            ),
             (
                 "Ziehen im leeren Raster",
                 "Gummiband: Noten im Rechteck wählen (mit Umschalt zur Auswahl hinzufügen)",
@@ -73,6 +84,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             (
                 "Umschalt+Klick auf eine Note",
                 "Note zur Auswahl hinzufügen oder aus ihr nehmen",
+            ),
+            (
+                "Klick auf eine Taste",
+                "Ton über das Instrument der Spur spielen",
             ),
             (
                 "Doppelklick auf eine Taste",
@@ -96,6 +111,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Noten und Clip Länge frei verschieben, ohne Raster",
             ),
             ("F", "Ansicht an die Noten anpassen"),
+            (
+                "Klick ins Lineal der Piano Roll",
+                "Abspielkopf auf das Raster setzen (mit Alt genau)",
+            ),
             (
                 "Strg+Klick auf eine Ghost Note",
                 "Clip der Ghost Note in der Piano Roll öffnen",

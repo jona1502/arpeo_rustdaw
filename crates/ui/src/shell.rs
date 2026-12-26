@@ -28,19 +28,19 @@ use crate::chrome::{AudioInfo, ChromeState, frame};
 use crate::commands::{
     AUDIO_SETTINGS, CommandId, EDIT_ALIGN_TO_BEAT, EDIT_CAPTURE_MIDI, EDIT_COPY, EDIT_CUT,
     EDIT_MODE_GRID, EDIT_MODE_SHUFFLE, EDIT_MODE_SLIP, EDIT_MODE_SPOT, EDIT_PASTE,
-    EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_TRANSIENTS, EDIT_SPOT_CLIP,
-    EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_EXPORT_MIDI, FILE_IMPORT_MIDI,
-    FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN, FILE_SAVE, FILE_SAVE_AS, HELP_SHORTCUTS,
-    MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE, SETTINGS_OPEN,
-    TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI, TRACK_ADD_SEND,
-    TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL, TRACK_RENAME,
-    TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP, TRANSPORT_TOGGLE_LOOP,
-    TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS, VIEW_FIT_ALL, VIEW_FIT_SELECTION,
-    VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL, VIEW_PAGE_BEAT, VIEW_PAGE_SONG,
-    VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK, VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW,
-    VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK, VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE,
-    VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK, VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS,
-    default_registry,
+    EDIT_QUANTIZE_AUDIO, EDIT_REDO, EDIT_SNAP_TO_SCALE, EDIT_SPLIT_NOTES, EDIT_SPLIT_TRANSIENTS,
+    EDIT_SPOT_CLIP, EDIT_TOGGLE_SCALE_LOCK, EDIT_UNDO, FILE_EXPORT, FILE_EXPORT_MIDI,
+    FILE_IMPORT_MIDI, FILE_LOAD_DEMO, FILE_NEW_PROJECT, FILE_OPEN, FILE_SAVE, FILE_SAVE_AS,
+    HELP_SHORTCUTS, MARKER_ADD, MARKER_NEXT, MARKER_PREV, MIXER_RESET_CLIPS, RECORD_MASTER_TOGGLE,
+    SETTINGS_OPEN, TOOLS_DETECT_TEMPO, TOOLS_SAVE_AUDIO_LOG, TRACK_ADD_AUDIO, TRACK_ADD_MIDI,
+    TRACK_ADD_SEND, TRACK_COLLAPSE_ALL, TRACK_DELETE, TRACK_DUPLICATE, TRACK_EXPAND_ALL,
+    TRACK_RENAME, TRACK_SETTINGS, TRANSPORT_PAUSE, TRANSPORT_PLAY, TRANSPORT_STOP,
+    TRANSPORT_TOGGLE_LOOP, TRANSPORT_TOGGLE_PLAY, TRANSPORT_TOGGLE_PUNCH, VIEW_CHORDS,
+    VIEW_FIT_ALL, VIEW_FIT_SELECTION, VIEW_HISTORY, VIEW_METERING, VIEW_MIXER, VIEW_MIXER_FULL,
+    VIEW_PAGE_BEAT, VIEW_PAGE_SONG, VIEW_PIANO_ROLL, VIEW_TOGGLE_BOTTOM_DOCK,
+    VIEW_TOGGLE_CHORD_TRACK, VIEW_TOGGLE_FOLLOW, VIEW_TOGGLE_GHOSTS, VIEW_TOGGLE_LEFT_DOCK,
+    VIEW_TOGGLE_OVERVIEW, VIEW_TOGGLE_PAGE, VIEW_TOGGLE_RIGHT_DOCK, VIEW_TOGGLE_TEMPO_TRACK,
+    VIEW_TOGGLE_THEME, VIEW_TOGGLE_TRANSIENTS, default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
 use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
@@ -88,7 +88,7 @@ use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_meter, selected_clip};
+use crate::piano_roll::wiring::{clip_limit, clip_meter, selected_clip, track_title};
 use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
@@ -781,6 +781,9 @@ mod loop_record_tests;
 mod midi;
 pub(crate) mod midi_learn;
 mod pads;
+mod piano;
+#[cfg(test)]
+mod piano_tests;
 mod presets;
 mod project;
 mod record;
@@ -1410,7 +1413,7 @@ impl Shell {
         .with_click(self.chrome.click)
     }
 
-    /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
+    /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme, Abspielkopf und Mitlaufen.
     fn sync_typing(&mut self, cx: &mut Context<Self>) {
         // Im Vorzähler spielt die Engine schon, die Position steht: Kopf und Aufnahme warten.
         let held = self.state.position_held();
@@ -1419,7 +1422,13 @@ impl Shell {
         let playing = self.state.transport.playing && !held;
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
+        let follow = self.song_page.read(cx).follow_enabled(cx);
+        let shown = self.piano_shown(cx);
         self.piano.update(cx, |piano, cx| {
+            if !shown {
+                piano.stop_audition(cx);
+            }
+            piano.set_follow(follow, cx);
             piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
         });
@@ -1633,6 +1642,9 @@ impl Shell {
             .update(cx, |page, cx| page.set_overview(overview, cx));
         self.state.set_audio_log(self.prefs.audio_log_minutes());
         self.effects.set_advanced(self.prefs.advanced_effects(), cx);
+        let audition = self.prefs.note_audition();
+        self.piano
+            .update(cx, |piano, cx| piano.set_audition(audition, cx));
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));
@@ -1798,7 +1810,9 @@ impl Shell {
             .update(cx, |page, cx| page.set_tempo(bpm, cx));
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
-        let busy = page.is_dragging(cx);
+        // Der Tausch des Plans beendet alle Stimmen, eine angehörte Note klingt erst aus.
+        let sounding = self.piano.read(cx).is_auditioning();
+        let busy = page.is_dragging(cx) || (sounding && self.song_feed.may_wait(key, now));
         let running = self.state.transport.playing && !self.state.position_held();
         let playing = running.then_some(PlayPoint {
             tick: self.state.position,
@@ -2819,6 +2833,7 @@ impl Shell {
                     .update(cx, |piano, cx| piano.toggle_scale_lock(cx));
             }
             EDIT_SNAP_TO_SCALE => self.piano.update(cx, |piano, cx| piano.snap_to_scale(cx)),
+            EDIT_SPLIT_NOTES => self.split_notes(cx),
             _ => {}
         }
     }
@@ -3224,6 +3239,12 @@ impl Shell {
         let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
             ghosts::collect(project, *track, clip.id)
         });
+        let limit = chosen
+            .as_ref()
+            .and_then(|(track, clip, _)| clip_limit(project, *track, clip.id));
+        let title = chosen
+            .as_ref()
+            .and_then(|(track, _, _)| track_title(project, *track));
         self.piano.update(cx, |piano, cx| {
             piano.set_tempo_map(&tempo);
             piano.set_ghost_notes(ghosts, cx);
@@ -3232,6 +3253,8 @@ impl Shell {
             }
             piano.set_track_color(chosen.as_ref().map(|(_, _, color)| *color), cx);
             piano.set_clip(chosen.map(|(track, clip, _)| (track, clip)), cx);
+            piano.set_limit(limit);
+            piano.set_title(title);
         });
     }
 
@@ -3349,11 +3372,15 @@ impl Shell {
                 .song_page
                 .update(cx, |page, cx| page.select_clip(track, clip, cx));
         }
+        if self.on_piano_view(event, cx) {
+            return;
+        }
         let PianoRollEvent::Notes {
             track,
             clip,
             before,
             after,
+            lengths,
             label,
         } = event
         else {
@@ -3362,11 +3389,16 @@ impl Shell {
         if self.refuse_while_pad_plays(cx) {
             return;
         }
+        let project = self.song_page.read(cx).project();
+        if selected_clip(project, Some((*track, *clip))).is_none() {
+            return;
+        }
         let edit = NotesEdit {
             track: *track,
             clip: *clip,
             before: before.clone(),
             after: after.clone(),
+            lengths: *lengths,
             label,
         };
         self.song_page.update(cx, |page, cx| {

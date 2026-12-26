@@ -5,6 +5,7 @@
 use rustdaw_analysis::theory::{PitchClass, Scale as TheoryScale, ScaleKind, SnapMode};
 use rustdaw_model::Note;
 
+use super::geometry::MAX_PITCH;
 use super::notes::{Grid, move_with, valid};
 use super::scale::{Scale, ScaleSetting};
 
@@ -74,6 +75,15 @@ pub fn out_of_scale(notes: &[Note], setting: ScaleSetting) -> Vec<usize> {
         .collect()
 }
 
+/// In welche Richtung eine um `delta_pitch` verschobene Note auf die Skala rastet.
+fn snap_mode(delta_pitch: i32) -> SnapMode {
+    match delta_pitch {
+        d if d > 0 => SnapMode::Up,
+        d if d < 0 => SnapMode::Down,
+        _ => SnapMode::Nearest,
+    }
+}
+
 /// Wie [`super::notes::move_notes`], die verschobenen Noten rasten auf die Skala. Beim Ziehen
 /// gilt die nächste Skalennote.
 pub fn move_notes_locked(
@@ -84,14 +94,24 @@ pub fn move_notes_locked(
     grid: Grid,
     lock: Option<ScaleSetting>,
 ) -> Vec<Note> {
-    let mode = match delta_pitch {
-        d if d > 0 => SnapMode::Up,
-        d if d < 0 => SnapMode::Down,
-        _ => SnapMode::Nearest,
-    };
+    let mode = snap_mode(delta_pitch);
     move_with(notes, selected, delta_tick, delta_pitch, grid, |p| {
         snap_pitch(lock, p, mode)
     })
+}
+
+/// Tonhöhe, die eine Note `pitch` der Gruppe `group` bei [`move_notes_locked`] bekommt.
+pub fn moved_pitch(group: &[Note], pitch: u8, delta_pitch: i32, lock: Option<ScaleSetting>) -> u8 {
+    let low = group.iter().map(|n| n.pitch).min().unwrap_or(pitch);
+    let high = group.iter().map(|n| n.pitch).max().unwrap_or(pitch);
+    let delta = delta_pitch.clamp(-i32::from(low), i32::from(MAX_PITCH.saturating_sub(high)));
+    let moved = (i32::from(pitch) + delta).clamp(0, i32::from(MAX_PITCH));
+    snap_pitch(
+        lock,
+        u8::try_from(moved).unwrap_or(pitch),
+        snap_mode(delta_pitch),
+    )
+    .min(MAX_PITCH)
 }
 
 #[cfg(test)]
@@ -99,6 +119,23 @@ mod tests {
     use super::*;
     use crate::timeline::viewport::Snap;
     use rustdaw_model::{Tick, TimeSig};
+
+    #[test]
+    fn the_heard_pitch_is_the_one_the_note_gets() {
+        let group = [n(0, 60), n(0, 120)];
+        for lock in [None, Some(c_major())] {
+            for delta in [-70, -3, 0, 1, 2, 30] {
+                let moved = move_notes_locked(&group, &[0, 1], 0, delta, grid(), lock);
+                let mut heard: Vec<u8> = group
+                    .iter()
+                    .map(|note| moved_pitch(&group, note.pitch, delta, lock))
+                    .collect();
+                heard.sort_unstable();
+                let real: Vec<u8> = moved.iter().map(|note| note.pitch).collect();
+                assert_eq!(heard, real, "{delta} {lock:?}");
+            }
+        }
+    }
 
     fn n(start: u64, pitch: u8) -> Note {
         Note {
@@ -120,6 +157,7 @@ mod tests {
         Grid {
             snap: Snap::Off,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 

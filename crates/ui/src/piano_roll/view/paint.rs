@@ -4,7 +4,7 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Hsla, PathBuilder, Pixels,
     Point, SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad, size,
 };
-use rustdaw_model::{Note, Tick};
+use rustdaw_model::{Note, TempoMap, Tick};
 
 use super::super::cliplen::HANDLE_H;
 use super::super::geometry::{
@@ -12,11 +12,12 @@ use super::super::geometry::{
 };
 use super::super::look::{label_fits, text_on, velocity_strength};
 use super::super::notes::{Grid, is_black_key, pitch_name};
+use super::super::ruler::song_lines;
 use super::super::scale::ScaleSetting;
 use super::super::selection::NoteRect;
 use super::drag::VelocityLine;
 use crate::assets::FONT_FAMILY;
-use crate::design::FONT_SMALL;
+use crate::design::{FONT_SMALL, PLAYHEAD_TRI_H, PLAYHEAD_TRI_W, PLAYHEAD_W};
 use crate::theme::{Color, Theme};
 use crate::timeline::geometry::Rect;
 use crate::timeline::viewport::{GridKind, Viewport};
@@ -36,6 +37,8 @@ const OUT_OF_SCALE_PERCENT: u8 = 30;
 /// Anteil in Prozent, mit dem Grundton Zeilen zum Akzent hin gefärbt werden.
 const ROOT_ROW_PERCENT: u8 = 14;
 
+/// Höhe der Striche an den Schlägen im Lineal in Pixel.
+const BEAT_TICK_H: f32 = 5.0;
 /// Abstand des Notennamens vom linken Rand der Note in Pixel.
 const NAME_PAD: f32 = 4.0;
 
@@ -53,13 +56,18 @@ pub(super) struct PaintInput {
     pub(super) row_h: f32,
     pub(super) color: Color,
     pub(super) clip_len: Tick,
+    /// Beginn des Clips im Song und die Tempo Karte, für Takte und Lineal.
+    pub(super) clip_start: Tick,
+    pub(super) tempo: TempoMap,
+    /// Abspielkopf ab dem Clipanfang, `None` davor.
+    pub(super) playhead: Option<Tick>,
     /// Ob der Griff am Clipende hervorgehoben ist (Hover oder Zug).
     pub(super) handle_active: bool,
     /// Schrittcursor der Schritteingabe, `None` bei ausgeschalteter Eingabe.
     pub(super) step_cursor: Option<Tick>,
     /// Ob Notennamen in die Noten gezeichnet werden.
     pub(super) show_names: bool,
-    /// Tonhöhen der gehaltenen Tasten des Tastaturklaviers, auf der Klaviatur hervorgehoben.
+    /// Gerade gespielte Tonhöhen (Tastaturklavier, Anhören), auf der Klaviatur hervorgehoben.
     pub(super) pressed: Vec<u8>,
     /// Indizes der Noten außerhalb der Skala, nur bei eingeschalteter Skalen Sperre.
     pub(super) out_of_scale: Vec<usize>,
@@ -157,12 +165,83 @@ pub(super) fn paint_roll(
     window.with_content_mask(mask(frame.rect(0.0, 0.0, KEYS_W, grid_h)), |window| {
         paint_keys(input, &frame, grid_h, window, cx);
     });
-    // Fläche der Reiterzeile, die Reiter selbst sind Elemente der Ansicht darüber.
+    // Fläche der Titelzeile, ihr Text ist ein Element der Ansicht darüber.
     window.paint_quad(fill(frame.rect(0.0, grid_h, w, tabs_h), hsla(t.panel)));
     window.paint_quad(fill(frame.rect(0.0, grid_h, w, 1.0), hsla(t.border_strong)));
     window.with_content_mask(mask(frame.rect(0.0, lane_top, w, lane_h)), |window| {
         paint_lane(input, &viewport, &frame, (grid_w, lane_top, lane_h), window);
     });
+    if let Some(x) = playhead_x(input, &viewport, grid_w) {
+        let color = hsla(t.playhead);
+        let left = KEYS_W + x - PLAYHEAD_W / 2.0;
+        for (top, h) in [(0.0, grid_h), (lane_top, lane_h)] {
+            window.paint_quad(fill(frame.rect(left, top, PLAYHEAD_W, h), color));
+        }
+    }
+}
+
+/// Lage des Abspielkopfs ab dem linken Rand des Rasters, `None` außerhalb des Bilds.
+fn playhead_x(input: &PaintInput, viewport: &Viewport, grid_w: f32) -> Option<f32> {
+    let x = viewport.tick_to_x(input.playhead?) as f32;
+    (0.0..=grid_w).contains(&x).then_some(x)
+}
+
+/// Das Lineal: Taktzahlen des Songs, Striche an Takten und Schlägen und die Spitze des
+/// Abspielkopfs.
+pub(super) fn paint_ruler(
+    input: &PaintInput,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let t = &input.theme;
+    let frame = Frame {
+        origin: bounds.origin,
+    };
+    let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+    let grid_w = (w - KEYS_W).max(0.0);
+    let mut viewport = input.viewport;
+    viewport.set_width_px(f64::from(grid_w));
+    window.paint_quad(fill(bounds, hsla(t.ruler)));
+    let area = frame.rect(KEYS_W, 0.0, grid_w, h);
+    window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+        for line in song_lines(&viewport, input.clip_start, &input.tempo, input.grid.snap) {
+            let (color, tick_h) = match line.kind {
+                GridKind::Bar => (t.border_strong, h),
+                GridKind::Beat => (t.border_strong, BEAT_TICK_H),
+                GridKind::Subdivision => continue,
+            };
+            let x = KEYS_W + (line.x as f32).round();
+            window.paint_quad(fill(frame.rect(x, h - tick_h, 1.0, tick_h), hsla(color)));
+            if line.labeled {
+                paint_text(
+                    &SharedString::from(line.bar.to_string()),
+                    FONT_SMALL,
+                    hsla(t.text),
+                    frame.origin,
+                    (x + NAME_PAD, h / 2.0),
+                    window,
+                    cx,
+                );
+            }
+        }
+        if let Some(x) = playhead_x(input, &viewport, grid_w) {
+            let at = |dx: f32, y: f32| {
+                point(frame.origin.x + px(KEYS_W + x + dx), frame.origin.y + px(y))
+            };
+            let mut tip = PathBuilder::fill();
+            let half = PLAYHEAD_TRI_W / 2.0;
+            let top = h - PLAYHEAD_TRI_H;
+            tip.add_polygon(&[at(-half, top), at(half, top), at(0.0, h)], true);
+            if let Ok(tip) = tip.build() {
+                window.paint_path(tip, hsla(t.playhead));
+            }
+        }
+    });
+    window.paint_quad(fill(
+        frame.rect(0.0, h - 1.0, w, 1.0),
+        hsla(t.border_strong),
+    ));
 }
 
 /// Taktlinien und Raster senkrecht über `y` bis `y + h`.
@@ -174,9 +253,9 @@ fn paint_vlines(
     window: &mut Window,
 ) {
     let t = &input.theme;
-    for line in viewport.grid_lines(input.grid.meter, input.grid.snap) {
+    for line in song_lines(viewport, input.clip_start, &input.tempo, input.grid.snap) {
         let color = match line.kind {
-            GridKind::Bar => t.border,
+            GridKind::Bar => t.border_strong,
             GridKind::Beat => t.grid_bar,
             GridKind::Subdivision => t.grid_beat,
         };
@@ -314,7 +393,7 @@ fn paint_grid(
         if (0.0..grid_w).contains(&x) {
             window.paint_quad(fill(
                 frame.rect(KEYS_W + x.round(), 0.0, 2.0, grid_h),
-                hsla(t.playhead),
+                hsla(t.text),
             ));
         }
     }

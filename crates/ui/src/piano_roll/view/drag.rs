@@ -4,8 +4,8 @@ use rustdaw_model::{Note, Tick};
 
 use super::super::NotesEdit;
 use super::super::geometry::indices_of;
-use super::super::lock::move_notes_locked;
-use super::super::notes::{Grid, resize_selection, set_velocity};
+use super::super::lock::{move_notes_locked, moved_pitch};
+use super::super::notes::{Grid, resize_selection, set_velocity, sort_notes};
 use super::super::scale::ScaleSetting;
 use super::super::tools::velocity::{RampPoint, notes_between, ramp_velocity};
 
@@ -52,9 +52,12 @@ pub(super) struct Drag {
     pub(super) sel_vals: Vec<Note>,
     /// Zeiger beim Anfassen.
     pub(super) anchor: Pointer,
-    /// Die Note, deren Rand beim Längenzug angefasst wurde (Index in `base`), die übrigen
-    /// gewählten Noten ändern sich um dieselbe Differenz.
+    /// Die angefasste Note (Index in `base`): beim Längenzug ändern sich die übrigen gewählten
+    /// Noten um dieselbe Differenz wie sie, beim Verschieben ist sie zu hören.
     pub(super) focus: Option<usize>,
+    /// Die Noten entstanden mit diesem Druck: Stand davor und Label, gemeldet wird beides
+    /// zusammen beim Loslassen.
+    pub(super) created: Option<(Vec<Note>, &'static str)>,
 }
 
 /// Die Vorschaulinie eines Alt Zugs in der Velocity Spur: Anfang und Ende als Tick und Velocity.
@@ -90,13 +93,52 @@ impl Drag {
             sel_vals,
             anchor,
             focus: None,
+            created: None,
         }
     }
 
-    /// Setzt die angefasste Note beim Längenzug.
+    /// Setzt die angefasste Note.
     pub(super) fn with_focus(mut self, index: usize) -> Self {
         self.focus = Some(index);
         self
+    }
+
+    /// Merkt den Stand `before`, in dem die gezogenen Noten noch fehlten.
+    pub(super) fn creating(mut self, before: Vec<Note>, label: &'static str) -> Self {
+        self.created = Some((before, label));
+        self
+    }
+
+    /// Derselbe Zug neu gesetzter Noten über einem neuen Stand `notes` des Clips.
+    pub(super) fn rebased(mut self, notes: &[Note]) -> Self {
+        self.base = notes.to_vec();
+        self.base.extend_from_slice(&self.sel_vals);
+        sort_notes(&mut self.base);
+        self.sel_idx = indices_of(&self.base, &self.sel_vals);
+        if let Some((before, _)) = self.created.as_mut() {
+            *before = notes.to_vec();
+        }
+        self
+    }
+
+    /// Was beim Zeigerstand `p` zu hören ist: Tonhöhen und Anschlag. Beim Verschieben die
+    /// angefasste Note, bei einem neuen Akkord alle seine Töne, sonst nichts.
+    pub(super) fn heard(&self, p: Pointer, lock: Option<ScaleSetting>) -> Option<(Vec<u8>, u8)> {
+        if self.kind != DragKind::Move {
+            return None;
+        }
+        let delta = i32::from(p.pitch) - i32::from(self.anchor.pitch);
+        let grabbed = self.focus.and_then(|i| self.base.get(i));
+        let heard: Vec<&Note> = match grabbed {
+            Some(note) => vec![note],
+            None => self.sel_vals.iter().collect(),
+        };
+        let velocity = heard.first()?.velocity;
+        let pitches = heard
+            .iter()
+            .map(|n| moved_pitch(&self.sel_vals, n.pitch, delta, lock))
+            .collect();
+        Some((pitches, velocity))
     }
 
     /// Notenliste und Auswahl (Indizes in der neuen Liste) beim Zeigerstand `p`.
@@ -168,6 +210,7 @@ mod tests {
         Grid {
             snap: Snap::Div(4),
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 

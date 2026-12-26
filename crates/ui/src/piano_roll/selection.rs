@@ -62,12 +62,12 @@ pub fn toggle(selected: &[usize], index: usize) -> Vec<usize> {
     }
 }
 
-/// Alle Noten mit der Tonhöhe `pitch`.
-pub fn of_pitch(notes: &[Note], pitch: u8) -> Vec<usize> {
+/// Alle Noten mit der Tonhöhe `pitch`, die in einem Clip der Länge `clip_len` beginnen.
+pub fn of_pitch(notes: &[Note], pitch: u8, clip_len: Tick) -> Vec<usize> {
     notes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.pitch == pitch)
+        .filter(|(_, n)| n.pitch == pitch && n.start < clip_len)
         .map(|(i, _)| i)
         .collect()
 }
@@ -172,8 +172,10 @@ mod tests {
     #[test]
     fn of_pitch_takes_every_note_in_that_row() {
         let notes = vec![n(0, 10, 60), n(10, 10, 62), n(20, 10, 60), n(30, 10, 61)];
-        assert_eq!(of_pitch(&notes, 60), vec![0, 2]);
-        assert!(of_pitch(&notes, 99).is_empty());
+        assert_eq!(of_pitch(&notes, 60, Tick(100)), vec![0, 2]);
+        assert!(of_pitch(&notes, 99, Tick(100)).is_empty());
+        // Hinter dem Clipende (gekürzter Clip) klingt nichts, dort wird auch nichts gewählt.
+        assert_eq!(of_pitch(&notes, 60, Tick(20)), vec![0]);
     }
 
     #[test]

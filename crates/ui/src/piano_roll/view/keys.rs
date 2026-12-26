@@ -11,6 +11,7 @@ use super::super::geometry::indices_of;
 use super::super::lock::active;
 use super::super::notes::{delete_notes, quantize};
 use super::super::tools::dialog::ToolKind;
+use super::super::tools::split::parts_of;
 use super::{NotesEdit, PianoRollView};
 
 /// Stärke in Prozent beim Quantisieren mit `q`.
@@ -50,7 +51,8 @@ impl PianoRollView {
                     .enumerate()
                     .filter(|(_, n)| !before.contains(n))
                     .map(|(i, _)| i)
-                    .collect();
+                    .collect::<Vec<usize>>();
+                self.audition_tap(&after, &sel, cx);
                 self.commit(before, after, sel, NotesEdit::STEP_INPUT, cx);
                 return true;
             }
@@ -83,11 +85,11 @@ impl PianoRollView {
             }
             _ => {}
         }
-        let (before, len) = (open.notes.clone(), open.length);
+        let (before, len, room) = (open.notes.clone(), open.length, open.room());
         let selected = self.selected.clone();
         match key {
             "a" => {
-                self.selected = select_all(before.len());
+                self.selected = select_all(&before, len);
                 cx.notify();
             }
             "c" | "x" => {
@@ -110,18 +112,29 @@ impl PianoRollView {
                 } else {
                     self.paste_at
                 };
-                if let Some(placed) = paste(&before, &board, at, len, self.grid) {
+                self.hint_over_limit(&board.placed_at(self.grid.snap(at)), cx);
+                if let Some(placed) = paste(&before, &board, at, room, self.grid) {
                     self.paste_at = placed.next;
-                    if self.step_mode {
-                        self.step.set_cursor(placed.next, self.grid, len);
+                    self.commit_growing(
+                        before,
+                        placed.after,
+                        placed.selected,
+                        NotesEdit::PASTE,
+                        cx,
+                    );
+                    if let Some(open) = self.open.as_ref().filter(|_| self.step_mode) {
+                        self.step.set_cursor(placed.next, self.grid, open.length);
                     }
-                    self.commit(before, placed.after, placed.selected, NotesEdit::PASTE, cx);
                 }
             }
             _ => {
-                if let Some(placed) = duplicate(&before, &selected, len, self.grid) {
+                let copied = copy_selection(&before, &selected);
+                if let Some((board, at)) = copied.zip(block_end(&before, &selected, self.grid)) {
+                    self.hint_over_limit(&board.placed_at(at), cx);
+                }
+                if let Some(placed) = duplicate(&before, &selected, room, self.grid) {
                     self.paste_at = placed.next;
-                    self.commit(
+                    self.commit_growing(
                         before,
                         placed.after,
                         placed.selected,
@@ -155,11 +168,14 @@ impl PianoRollView {
             &self.selected,
             steps,
             semitones,
-            open.length,
+            open.room(),
             self.grid,
             lock,
         ) {
-            self.commit(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
+            if semitones != 0 {
+                self.audition_tap(&placed.after, &placed.selected, cx);
+            }
+            self.commit_growing(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
         }
         true
     }
@@ -182,7 +198,7 @@ impl PianoRollView {
     pub(super) fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
-        if self.tool_open.is_some() || self.lane_menu.is_some() {
+        if self.tool_open.is_some() || self.menu_open() {
             // Ein offener Dialog oder ein Menü nimmt Escape und Enter, sonst nichts.
             match key {
                 "escape" => {
@@ -198,6 +214,14 @@ impl PianoRollView {
             if self.cancel_drag(cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if m.alt
+            && !(m.control || m.shift || m.platform)
+            && let Some(parts) = parts_of(key)
+        {
+            self.split_selected(parts, cx);
+            cx.stop_propagation();
             return;
         }
         if m.alt
