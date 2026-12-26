@@ -2049,9 +2049,10 @@ impl Shell {
                     None => self.state.set_bpm(bpm as f32, |_| audio),
                 }
                 self.forward_events(cx);
-                let mut message = vec![detected_message(bpm, &detected.name)];
+                // Die Leiste kürzt hinten: was mit den Stems geschah, steht vorn.
+                let mut message: Vec<String> = stems.into_iter().collect();
+                message.push(detected_message(bpm, &detected.name));
                 message.extend(singles);
-                message.extend(stems);
                 message.extend(self.start_warps(&found.warps, bpm, cx));
                 message.extend(kept);
                 message.join(". ")

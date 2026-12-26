@@ -470,7 +470,7 @@ pub fn stem_message(
             "nicht verschoben: vor dem ersten Takt ist schon etwas zu hören".to_owned()
         }
     };
-    format!("{count} Stems auf eigenen Spuren, {what}")
+    format!("{count} Stems {what}")
 }
 
 #[cfg(test)]
