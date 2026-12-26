@@ -29,6 +29,8 @@ pub const MIN_STEM_SECONDS: f64 = 30.0;
 pub const LENGTH_SECONDS: f64 = 0.1;
 /// Oder dieser Anteil der längsten Datei, wenn das mehr ist.
 pub const LENGTH_RATIO: f64 = 0.01;
+/// So viele Stems werden höchstens gleichzeitig ausgewertet.
+const MAX_THREADS: usize = 4;
 /// Spitzenwerte darunter (-60 dB) gelten als Stille.
 const SILENCE: f32 = 0.001;
 
@@ -88,6 +90,8 @@ pub enum StemAction {
         /// Sichere Schläge der Original Datei.
         beats: Option<BeatInfo>,
     },
+    /// Der Nutzer hat das Tempo selbst gewählt, sie bleiben.
+    OwnTempo,
     /// Der Nutzer hat sie inzwischen selbst verschoben, sie bleiben.
     Moved,
     /// Sie haben ein anderes Tempo als das Projekt, aber nicht sicher genug für eine Dehnung.
@@ -115,19 +119,34 @@ fn safest(
         d.beats
             .map_or((0.0, 0.0), |b| (b.confidence, b.downbeat_confidence))
     };
-    let mut best: Option<Detected> = None;
-    for stem in stems {
-        let Some(bpm) = named.or_else(|| detector.detect(&stem.path).ok()) else {
-            continue;
-        };
-        let found = Detected {
+    let detect = |stem: &WarpTarget| {
+        let bpm = named.or_else(|| detector.detect(&stem.path).ok())?;
+        Some(Detected {
             bpm,
             name: file_names(std::slice::from_ref(&stem.path))
                 .pop()
                 .unwrap_or_default(),
             path: stem.path.clone(),
             beats: detector.beats(&stem.path, bpm, beats_per_bar).ok(),
-        };
+        })
+    };
+    // Jede Datei wird dekodiert und ausgewertet, bei zehn Stems lohnt sich mehr als ein Kern.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+    let share = stems.len().div_ceil(threads).max(1);
+    let found: Vec<Detected> = std::thread::scope(|scope| {
+        let parts: Vec<_> = stems
+            .chunks(share)
+            .map(|part| scope.spawn(|| part.iter().filter_map(detect).collect::<Vec<_>>()))
+            .collect();
+        // Panict eine Auswertung, zählen die übrigen.
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap_or_default())
+            .collect()
+    });
+    // Bei gleicher Sicherheit gilt die erste.
+    let mut best: Option<Detected> = None;
+    for found in found {
         if best.as_ref().is_none_or(|b| sure(&found) > sure(b)) {
             best = Some(found);
         }
@@ -185,6 +204,8 @@ pub struct DropJob {
     pub beats_per_bar: u32,
     /// Das Tempo des Projekts, `None`: die Ablage gibt es vor.
     pub project_bpm: Option<f64>,
+    /// Ob der Nutzer dieses Tempo selbst gewählt hat: dann bleiben Stems, wie sie sind.
+    pub own_tempo: bool,
     /// Ob einzelne Dateien mit anderem Tempo gedehnt werden.
     pub warp: bool,
 }
@@ -209,6 +230,10 @@ pub fn plan_files(detector: &dyn TempoDetector, job: &DropJob) -> DropPlan {
     let group = stem_group(&job.targets);
     let (stems, found) = if group.is_empty() {
         (None, None)
+    } else if job.own_tempo {
+        let clips = group.iter().map(|t| t.clip).collect();
+        let action = StemAction::OwnTempo;
+        (Some(StemPlan { clips, action }), None)
     } else {
         let (plan, found) = plan_stems(detector, &group, job.project_bpm, bars);
         (Some(plan), found)
@@ -429,6 +454,10 @@ pub fn stem_message(
         (StemAction::Moved, _) | (_, Some(StemShift::Edited)) => {
             "nicht verschoben: du hast sie schon bearbeitet".to_owned()
         }
+        (StemAction::OwnTempo, _) => format!(
+            "nicht verändert: dein Tempo {} BPM gilt",
+            bpm_label(bpm as f32)
+        ),
         (StemAction::OtherTempo(own), _) => format!(
             "nicht verschoben: sie haben {} BPM, das Projekt {} BPM",
             bpm_label(*own as f32),

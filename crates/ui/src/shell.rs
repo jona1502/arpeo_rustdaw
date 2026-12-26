@@ -1839,6 +1839,7 @@ impl Shell {
         if self.chrome.auto_bpm
             && let Some(message) = self.own_tempo_message(cx)
         {
+            let message = self.with_import_note(message, cx);
             self.status = Some((message.into(), Instant::now()));
             cx.notify();
             return;
@@ -1892,6 +1893,7 @@ impl Shell {
             targets: page.warp_targets(&targets),
             beats_per_bar: page.bar_beats(),
             project_bpm: None,
+            own_tempo: false,
             warp,
         };
         let work = cx.background_spawn(async move { plan_files(detector.as_ref(), &job) });
@@ -2148,6 +2150,7 @@ impl Shell {
             targets: page.warp_targets(&targets),
             beats_per_bar: page.bar_beats(),
             project_bpm: Some(bpm),
+            own_tempo: self.own_tempo_message(cx).is_some(),
             warp: true,
         };
         self.status = Some((
