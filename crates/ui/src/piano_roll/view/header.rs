@@ -7,14 +7,13 @@ use gpui::{
     SharedString, Styled, div, px,
 };
 
-use super::super::look::hover_text;
 use super::super::notes::pitch_name;
 use super::super::tools::dialog::ToolKind;
 use super::PianoRollView;
 use crate::design::FONT_SMALL;
 
 /// Höhe der Kopfleiste mit den Auswahlknöpfen.
-const HEADER_H: f32 = 26.0;
+pub(super) const HEADER_H: f32 = 26.0;
 
 impl PianoRollView {
     /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
@@ -79,29 +78,6 @@ impl PianoRollView {
                     v.show_names = !v.show_names
                 }),
             )
-            .child(div().flex_1())
-            .when_some(self.typing_hint(), |d, text| {
-                d.child(
-                    div()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(Hsla::from(t.text_muted))
-                        .child(SharedString::from(text)),
-                )
-            })
-            .when_some(self.hover_text(), |d, text| {
-                d.child(
-                    div()
-                        .text_size(px(FONT_SMALL))
-                        .text_color(Hsla::from(t.text_muted))
-                        .child(SharedString::from(text)),
-                )
-            })
-    }
-
-    /// Name und Velocity der Note unter dem Zeiger, `None` ohne Note.
-    fn hover_text(&self) -> Option<String> {
-        let note = self.open.as_ref()?.notes.get(self.hover_note?)?;
-        Some(hover_text(note))
     }
 
     /// Schalter der Schritteingabe, gefärbt solange sie an ist.

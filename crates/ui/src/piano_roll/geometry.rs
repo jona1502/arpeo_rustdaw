@@ -19,7 +19,7 @@ pub const ROW_H: f32 = 16.0;
 pub const KEYS_W: f32 = 64.0;
 /// Höhe der Velocity Spur, soweit der Platz reicht (siehe [`split_heights`]).
 pub const VELOCITY_LANE_H: f32 = 64.0;
-/// Höhe der Reiterzeile über der Velocity Spur, soweit der Platz reicht (siehe [`split_rows`]).
+/// Höhe der Titelzeile über der Velocity Spur, soweit der Platz reicht (siehe [`split_rows`]).
 pub const LANE_TABS_H: f32 = 20.0;
 /// Luft über dem längsten Velocity Balken in Pixel.
 pub const VELOCITY_PAD: f32 = 4.0;
@@ -225,8 +225,8 @@ pub fn split_heights(total_h: f32) -> (f32, f32) {
     (total - lane, lane)
 }
 
-/// Teilt die Gesamthöhe in Notenraster, Reiterzeile und Velocity Spur:
-/// `(raster, reiter, spur)`. Die Spur wie bei [`split_heights`], die Reiterzeile hat höchstens
+/// Teilt die Gesamthöhe in Notenraster, Titelzeile und Velocity Spur:
+/// `(raster, titel, spur)`. Die Spur wie bei [`split_heights`], die Titelzeile hat höchstens
 /// [`LANE_TABS_H`] und nie mehr als ein Sechstel der Höhe.
 pub fn split_rows(total_h: f32) -> (f32, f32, f32) {
     let total = positive(total_h);

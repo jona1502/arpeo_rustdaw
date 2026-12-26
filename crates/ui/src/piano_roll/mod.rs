@@ -4,7 +4,6 @@ pub mod clipboard;
 pub mod cliplen;
 pub mod geometry;
 pub mod ghosts;
-pub mod lanes;
 pub mod lock;
 pub mod look;
 pub mod notes;

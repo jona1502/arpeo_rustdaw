@@ -32,8 +32,7 @@
 //! Knopf "Humanisieren…" den zum Humanisieren, Strg+L und "Legato…" den für Legato und Längen
 //! auf Rasterlänge. "Arp…" macht aus Akkorden ein Arpeggio (Muster, Rate, Gate, Oktaven),
 //! "Strum…" fächert Akkorde auf (Richtung, Versatz in ms über die Tempo Karte oder in Ticks,
-//! Velocity pro Note). Die Reiter über der Velocity Spur zeigen Velocity, Pan, Fine Pitch und
-//! Probability, nur Velocity ist wählbar (Logik in [`super::lanes`]). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
+//! Velocity pro Note). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
 //! ein Undo Schritt (Logik in [`super::tools`], Verdrahtung in `tools`). In der Velocity Spur
 //! zieht Alt eine Linie, die Noten darunter folgen ihr, und ein Rechtsklick öffnet das Menü
 //! mit Skalieren, Festsetzen, Crescendo und Decrescendo. Mit Fokus
@@ -54,7 +53,7 @@
 //! Lesbarkeit: In jeder Note, die breit und hoch genug ist, steht ihr Name (Knopf "Namen" in
 //! der Kopfleiste, Anfang an, nur Sitzungszustand). Lautere Noten sind kräftiger gefärbt, leise
 //! blasser ([`super::look::velocity_strength`]). Über einer Note zeigt die rechte Seite der
-//! Kopfleiste Name und Velocity, zum Beispiel "C4 · Velocity 100". Die Logik steht in [`super::look`].
+//! Zeile über der Velocity Spur Name und Velocity, zum Beispiel "C4 · Velocity 100". Die Logik steht in [`super::look`].
 //!
 //! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
 //! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
@@ -65,10 +64,10 @@
 //! Der Knopf "Tastatur" (Strg+K) schaltet das Tastaturklavier ein: die Tasten der Schritteingabe
 //! (gleiche Belegung, QWERTZ) leuchten auf der Klaviatur links auf, solange sie gehalten werden.
 //! Pfeil hoch und runter wechseln die Oktave, Bild hoch und runter die Velocity. Es klingt
-//! nichts, der Ton folgt, sobald die Engine Noten spielt. Läuft die Wiedergabe und ist der
+//! über das Instrument der Spur (ADR 0045). Läuft die Wiedergabe und ist der
 //! Aufnahmeknopf der Transportleiste scharf, schreiben Tastendruck und Loslassen Noten an die
 //! Position des Abspielkopfs in den offenen Clip (optional mit gerastetem Beginn, Knopf
-//! "Quantisieren"). Noten außerhalb des Clips fallen weg, die Kopfleiste weist darauf hin. Ein
+//! "Quantisieren"). Noten außerhalb des Clips fallen weg, die Zeile über der Velocity Spur weist darauf hin. Ein
 //! Durchlauf bis Stop oder Ausschalten ist ein Undo Schritt (siehe [`super::typing`]). Das
 //! Tastaturklavier und die Schritteingabe schließen sich aus.
 //!
@@ -116,7 +115,6 @@ use super::geometry::{
     y_to_velocity,
 };
 use super::ghosts::{Ghost, GhostSettings, visible};
-use super::lanes::LaneTab;
 use super::notes::{Grid, sort_notes};
 use super::scale::ScaleSetting;
 use super::selection::{Band, NoteRect};
@@ -216,7 +214,7 @@ impl BandDrag {
 struct Layout {
     grid_w: f32,
     grid_h: f32,
-    /// Oberkante der Velocity Spur, unter der Reiterzeile.
+    /// Oberkante der Velocity Spur, unter der Titelzeile.
     lane_top: f32,
     lane_h: f32,
 }
@@ -305,8 +303,6 @@ pub struct PianoRollView {
     tool_open: Option<ToolKind>,
     /// Fensterposition des offenen Kontextmenüs der Velocity Spur.
     lane_menu: Option<Point<Pixels>>,
-    /// Gewählter Reiter über der Velocity Spur.
-    lane_tab: LaneTab,
     /// Tempo Karte des Projekts, Strum rechnet damit Millisekunden in Ticks um.
     tempo: TempoMap,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -362,7 +358,6 @@ impl PianoRollView {
             tools: ToolSettings::default(),
             tool_open: None,
             lane_menu: None,
-            lane_tab: LaneTab::Velocity,
             tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -646,7 +641,7 @@ impl Render for PianoRollView {
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);
         let lane_menu = self.lane_menu_view(cx);
-        let lane_tabs = self.lane_tabs(cx);
+        let lane_title = self.lane_title();
         let bounds = self.bounds.clone();
         let resizing = self.clip_drag.is_some()
             || self
@@ -692,7 +687,7 @@ impl Render for PianoRollView {
                 .w_full()
                 .flex_1(),
             )
-            .children(lane_tabs)
+            .children(lane_title)
             .children(dialog)
             .children(lane_menu)
     }

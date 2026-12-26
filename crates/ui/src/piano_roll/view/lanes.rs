@@ -1,100 +1,55 @@
-//! Reiterzeile über der Velocity Spur. Die Logik, welcher Reiter wählbar ist, steht in
-//! [`super::super::lanes`], hier liegen nur die Elemente mit Hinweis und Klick.
+//! Titelzeile der Velocity Spur: links ihr Name, rechts die Note unter dem Zeiger und der Hinweis
+//! des Tastaturklaviers.
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, SharedString, Styled, Window, div, px,
+    Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    SharedString, Styled, div, px,
 };
 
-use super::super::lanes::LaneTab;
+use super::super::look::hover_text;
 use super::PianoRollView;
+use super::header::HEADER_H;
 use crate::design::FONT_SMALL;
-use crate::theme::Theme;
-use crate::widgets::floating::Floating;
-
-/// Höhe der Kopfleiste, die Reiterzeile liegt um so viel tiefer als das Raster der Fläche.
-const HEADER_H: f32 = 26.0;
-
-/// Hinweis an einem gedämpften Reiter.
-struct LaneTip(&'static str, Theme);
-
-impl Render for LaneTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = self.1;
-        div()
-            .px(px(6.0))
-            .py(px(2.0))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(Hsla::from(t.border))
-            .bg(Hsla::from(t.surface))
-            .text_size(px(FONT_SMALL))
-            .text_color(Hsla::from(t.text))
-            .child(self.0)
-    }
-}
 
 impl PianoRollView {
-    /// Die Reiter über der Velocity Spur, `None` ohne offenen Clip oder solange die Fläche
+    /// Die Zeile über der Velocity Spur, `None` ohne offenen Clip oder solange die Fläche
     /// unbekannt ist.
-    pub(super) fn lane_tabs(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn lane_title(&self) -> Option<impl IntoElement + use<>> {
         self.open.as_ref()?;
         let layout = self.layout()?;
-        let tabs_h = layout.lane_top - layout.grid_h;
-        if tabs_h < 1.0 {
+        let row_h = layout.lane_top - layout.grid_h;
+        if row_h < 1.0 {
             return None;
         }
         let t = self.theme;
-        let mut row = div()
+        let row = div()
             .absolute()
             .top(px(HEADER_H + layout.grid_h))
             .left_0()
             .right_0()
-            .h(px(tabs_h))
+            .h(px(row_h))
             .flex()
             .flex_row()
-            .items_end()
+            .items_center()
             .gap(px(14.0))
             .px(px(10.0))
             .overflow_hidden()
             .occlude()
             .text_size(px(FONT_SMALL))
+            .text_color(Hsla::from(t.text_muted))
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-            });
-        for tab in LaneTab::ALL {
-            let active = tab == self.lane_tab;
-            let color = if !tab.enabled() {
-                t.text_dim
-            } else if active {
-                t.text
-            } else {
-                t.text_muted
-            };
-            let item = div()
-                .id(SharedString::from(format!("lane-tab-{}", tab.label())))
-                .flex()
-                .items_center()
-                .h_full()
-                .px(px(2.0))
-                .border_b_2()
-                .border_color(Hsla::from(if active { t.accent } else { t.panel }))
-                .text_color(Hsla::from(color))
-                .child(tab.label())
-                .when(tab.enabled(), |d| {
-                    d.cursor_pointer().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.lane_tab = tab;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                })
-                .when_some(tab.tooltip(), |d, tip| d.hint(move || LaneTip(tip, t)));
-            row = row.child(item);
-        }
+            })
+            .child("Velocity")
+            .child(div().flex_1())
+            .children(self.typing_hint().map(SharedString::from))
+            .children(self.hover_text().map(SharedString::from));
         Some(row)
+    }
+
+    /// Name und Velocity der Note unter dem Zeiger, `None` ohne Note.
+    fn hover_text(&self) -> Option<String> {
+        let note = self.open.as_ref()?.notes.get(self.hover_note?)?;
+        Some(hover_text(note))
     }
 }

@@ -157,7 +157,7 @@ pub(super) fn paint_roll(
     window.with_content_mask(mask(frame.rect(0.0, 0.0, KEYS_W, grid_h)), |window| {
         paint_keys(input, &frame, grid_h, window, cx);
     });
-    // Fläche der Reiterzeile, die Reiter selbst sind Elemente der Ansicht darüber.
+    // Fläche der Titelzeile, ihr Text ist ein Element der Ansicht darüber.
     window.paint_quad(fill(frame.rect(0.0, grid_h, w, tabs_h), hsla(t.panel)));
     window.paint_quad(fill(frame.rect(0.0, grid_h, w, 1.0), hsla(t.border_strong)));
     window.with_content_mask(mask(frame.rect(0.0, lane_top, w, lane_h)), |window| {

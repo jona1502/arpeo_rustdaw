@@ -11,6 +11,7 @@ use gpui::{
 use super::super::tools::dialog::ToolKind;
 use super::super::tools::strum::SongTime;
 use super::PianoRollView;
+use super::header::HEADER_H;
 use crate::design::{FIELD_RADIUS, FONT_SMALL};
 
 /// Breite des Dialogs.
@@ -19,8 +20,6 @@ const DIALOG_W: f32 = 300.0;
 const ROW_H: f32 = 26.0;
 /// Abstand des Dialogs von der Kopfleiste und vom rechten Rand.
 const DIALOG_GAP: f32 = 8.0;
-/// Höhe der Kopfleiste, der Dialog beginnt darunter.
-const HEADER_H: f32 = 26.0;
 
 /// Einträge des Kontextmenüs der Velocity Spur.
 const LANE_MENU: [(&str, ToolKind); 4] = [
