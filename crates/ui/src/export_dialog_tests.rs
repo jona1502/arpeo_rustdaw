@@ -151,6 +151,8 @@ fn tracks() -> Vec<StemChoice> {
             state,
             own,
             frozen: false,
+            in_song: true,
+            in_loop: true,
         })
         .collect()
 }

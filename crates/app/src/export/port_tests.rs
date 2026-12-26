@@ -513,7 +513,7 @@ fn the_choices_name_every_track_with_its_state() {
     );
     let bus = &FileExporter::new(None).stem_choices(&r)[2];
     assert!(bus.possible(false));
-    assert_eq!(bus.note(false), Some("nicht im Solo"));
+    assert_eq!(bus.note(false, ExportRange::Song), Some("nicht im Solo"));
 }
 
 #[test]

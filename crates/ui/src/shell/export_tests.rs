@@ -35,6 +35,8 @@ impl Exporter for Fake {
                 state: StemState::Heard,
                 own: true,
                 frozen: false,
+                in_song: true,
+                in_loop: true,
             })
             .collect()
     }

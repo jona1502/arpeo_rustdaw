@@ -86,16 +86,28 @@ pub struct StemChoice {
     pub own: bool,
     /// Ob sie eingefroren ist, ihre Effekte stecken dann schon im Klang.
     pub frozen: bool,
+    /// Ob sie im Song klingt, so wie das gewählte Scratch Pad ihn spielt.
+    pub in_song: bool,
+    /// Ob sie im Loop Bereich klingt.
+    pub in_loop: bool,
 }
 
 impl StemChoice {
+    /// Ob sie in `range` klingt, von Mute und Solo abgesehen.
+    pub fn sounds(&self, range: ExportRange) -> bool {
+        match range {
+            ExportRange::Song => self.in_song,
+            ExportRange::Loop => self.in_loop,
+        }
+    }
+
     /// Ob es von ihr eine Datei geben kann, ohne Effekte (`dry`) oder mit.
     pub fn possible(&self, dry: bool) -> bool {
         self.state != StemState::Empty && (self.own || !dry)
     }
 
     /// Hinweis neben dem Namen.
-    pub fn note(&self, dry: bool) -> Option<&'static str> {
+    pub fn note(&self, dry: bool, _range: ExportRange) -> Option<&'static str> {
         match self.state {
             StemState::Empty => Some("leer"),
             _ if dry && !self.own => Some("Bus, nur mit Effekten"),
@@ -629,10 +641,20 @@ mod tests {
             state,
             own,
             frozen,
+            in_song: true,
+            in_loop: true,
         };
         let check = |c: StemChoice, wet: (bool, Option<&str>), dry: (bool, Option<&str>)| {
-            assert_eq!((c.possible(false), c.note(false)), wet, "{c:?}");
-            assert_eq!((c.possible(true), c.note(true)), dry, "{c:?}");
+            assert_eq!(
+                (c.possible(false), c.note(false, ExportRange::Song)),
+                wet,
+                "{c:?}"
+            );
+            assert_eq!(
+                (c.possible(true), c.note(true, ExportRange::Song)),
+                dry,
+                "{c:?}"
+            );
         };
         check(
             of(StemState::Heard, true, false),

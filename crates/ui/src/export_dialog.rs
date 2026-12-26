@@ -294,7 +294,7 @@ fn track_row(
     index: usize,
     choice: &StemChoice,
     on: bool,
-    dry: bool,
+    s: &ExportSettings,
     t: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let border = if on { t.accent } else { t.border_strong };
@@ -327,7 +327,7 @@ fn track_row(
                 .text_ellipsis()
                 .child(choice.name.clone()),
         )
-        .children(choice.note(dry).map(|note| {
+        .children(choice.note(s.dry, s.range).map(|note| {
             div()
                 .flex_none()
                 .text_color(Hsla::from(t.text_muted))
@@ -550,7 +550,7 @@ impl ExportDialog {
         let rows = self.tracks.iter().enumerate().map(|(i, choice)| {
             let track = choice.track;
             let possible = choice.possible(s.dry);
-            let row = track_row(i, choice, chosen.contains(&track), s.dry, &t);
+            let row = track_row(i, choice, chosen.contains(&track), s, &t);
             if !possible {
                 return row.opacity(0.5).cursor_default();
             }
