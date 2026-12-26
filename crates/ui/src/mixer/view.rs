@@ -52,6 +52,7 @@ use crate::transport::TogglePlay;
 use crate::widgets::floating::Floating;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 use crate::widgets::text_field::{FieldKey, TextField};
+use crate::widgets::track_label;
 
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
 const READOUT_W: f32 = FADER_THUMB_W + 8.0 + 2.0 * MINI_METER_BAR_W + MINI_METER_GAP;
@@ -846,11 +847,11 @@ impl MixerView {
                 .into_any_element(),
             _ => {
                 let full = SharedString::from(strip_title(StripKind::Track, Some(track)));
+                let start = track_label::start_in(&self.project, track);
                 let theme = self.theme;
                 base.id(format!("mixer-name-{}", id.0))
                     .debug_selector(|| format!("mixer-name-{}", id.0))
-                    .truncate()
-                    .child(full.clone())
+                    .child(track_label::label(&track.name, start, FONT_CHIP))
                     .hint(move || NameTip(full.clone(), theme))
                     .on_mouse_down(
                         MouseButton::Left,

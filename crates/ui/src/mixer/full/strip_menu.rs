@@ -26,6 +26,7 @@ use crate::song::track_manage_view::RenameTrack;
 use crate::transport::TogglePlay;
 use crate::widgets::floating::Floating;
 use crate::widgets::text_field::{FieldKey, TextField};
+use crate::widgets::track_label;
 
 const MENU_W: f32 = 160.0;
 const SWATCH_SIZE: f32 = 16.0;
@@ -249,11 +250,11 @@ impl FullMixerView {
                 .into_any_element(),
             _ => {
                 let full = SharedString::from(track.name.clone());
+                let start = track_label::start_in(self.project(), track);
                 let theme = t;
                 base.id(format!("full-mixer-name-{}", id.0))
                     .debug_selector(|| format!("full-mixer-name-{}", id.0))
-                    .truncate()
-                    .child(full.clone())
+                    .child(track_label::label(&track.name, start, FONT_LABEL))
                     .hint(move || NameTip(full.clone(), theme))
                     .on_mouse_down(
                         MouseButton::Left,

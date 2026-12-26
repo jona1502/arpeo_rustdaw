@@ -5,12 +5,13 @@
 
 use gpui::{
     AnyElement, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Point, Stateful, StatefulInteractiveElement, Styled, anchored, deferred, div,
-    px,
+    ParentElement, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, anchored,
+    deferred, div, px,
 };
-use rustdaw_model::{Track, TrackId};
+use rustdaw_model::{Project, Track, TrackId};
 
 use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_TRACK, TRACK_NAME_GAP, TRACK_SWATCH};
+use crate::mixer::view::NameTip;
 use crate::pages::song::SongPage;
 use crate::palette::OpenCommandPalette;
 use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
@@ -23,7 +24,9 @@ use crate::theme::Theme;
 use crate::timeline::plugin_params::PluginParams;
 use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
+use crate::widgets::floating::Floating;
 use crate::widgets::text_field::TextField;
+use crate::widgets::track_label;
 
 gpui::actions!(
     track,
@@ -151,9 +154,15 @@ pub fn swatch(track: &Track, cx: &mut Context<SongPage>) -> Stateful<Div> {
         )
 }
 
-/// Der Name der Spur: Text, den man greifen kann, oder das Eingabefeld
-/// in gleicher Schrift und Größe.
-pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) -> AnyElement {
+/// Der Name der Spur: Text, den man greifen kann, oder das Eingabefeld in gleicher Schrift und
+/// Größe. Zu lange Namen kürzt [`track_label`], der volle steht im Hinweis.
+pub fn name(
+    project: &Project,
+    track: &Track,
+    ui: &RowUi,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> AnyElement {
     let t = *t;
     let id = track.id;
     let base = div()
@@ -192,22 +201,25 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             )
             .on_mouse_down_out(cx.listener(|page, _, _, cx| page.commit_rename(cx)))
             .into_any_element(),
-        _ => base
-            .id(format!("track-name-{}", id.0))
-            .debug_selector(|| format!("track-name-{}", id.0))
-            .truncate()
-            .cursor_grab()
-            .child(track.name.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
-                    // Der Doppelklick gehört dem Einstellungsfenster, siehe `SongPage::row_click`.
-                    if event.click_count < 2 {
-                        page.begin_drag(id, f32::from(event.position.y), cx);
-                    }
-                }),
-            )
-            .into_any_element(),
+        _ => {
+            let full = SharedString::from(track.name.clone());
+            let start = track_label::start_in(project, track);
+            base.id(format!("track-name-{}", id.0))
+                .debug_selector(|| format!("track-name-{}", id.0))
+                .cursor_grab()
+                .child(track_label::label(&track.name, start, FONT_TRACK))
+                .hint(move || NameTip(full.clone(), t))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |page, event: &gpui::MouseDownEvent, _, cx| {
+                        // Der Doppelklick gehört dem Einstellungsfenster, siehe `SongPage::row_click`.
+                        if event.click_count < 2 {
+                            page.begin_drag(id, f32::from(event.position.y), cx);
+                        }
+                    }),
+                )
+                .into_any_element()
+        }
     }
 }
 

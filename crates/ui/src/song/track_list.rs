@@ -691,45 +691,62 @@ fn row(
     let cols = ui.cols;
     let collapsed = ui.is_collapsed(id);
     let frozen = ui.is_frozen(id);
-    let name = track_manage_view::name(track, ui, &t, cx);
-    // Eingeklappt oder zu schmal gibt es keinen Lautstärke Regler, dann bleibt der Name allein.
-    let volume_w = if collapsed {
-        None
+    let name = track_manage_view::name(project, track, ui, &t, cx);
+    let buttons = div()
+        .flex()
+        .flex_none()
+        .gap(px(TRACK_BUTTON_GAP))
+        .child(flag_button(track, TrackFlag::Mute, &t, cx))
+        .child(flag_button(track, TrackFlag::Solo, &t, cx))
+        .child(if has_rec_button(track) {
+            flag_button(track, TrackFlag::RecArm, &t, cx).into_any_element()
+        } else {
+            // Leeres Feld, damit M und S bei Bussen an derselben Stelle bleiben.
+            div().size(px(TRACK_BUTTON)).into_any_element()
+        })
+        .child(if has_monitor_button(track) {
+            monitor_button(track, ui.is_monitored(id), &t, cx).into_any_element()
+        } else {
+            div().size(px(TRACK_BUTTON)).into_any_element()
+        });
+    let freeze = frozen.then(|| freeze_mark(&t));
+    let head = div().flex().flex_1().min_w_0();
+    let head = if collapsed {
+        // Eingeklappt passt nur eine Zeile, ohne Lautstärke Regler.
+        head.items_center()
+            .child(name)
+            .children(freeze)
+            .child(buttons)
     } else {
-        track_volume::slider_width(cols.track)
-    };
-    let name = match volume_w {
-        None => name,
-        Some(width) => {
-            let dragging = ui.volume_drag == Some(id);
-            let bounds = ui.volume_bounds.cloned().unwrap_or_default();
-            div()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .gap(px(VOLUME_GAP))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .child(name)
-                        .when(dragging || ui.volume_hover == Some(id), |d| {
-                            d.child(track_volume_view::value(track, dragging, &t))
-                        }),
-                )
-                .child(
-                    div()
-                        .ml(px(TRACK_NAME_GAP))
-                        .child(track_volume_view::slider(
-                            track, width, dragging, &bounds, &t, cx,
-                        )),
-                )
-                .into_any_element()
-        }
+        // Der Name hat die obere Zeile für sich, darunter Regler und Knöpfe.
+        let dragging = ui.volume_drag == Some(id);
+        let bounds = ui.volume_bounds.cloned().unwrap_or_default();
+        let level = (dragging || ui.volume_hover == Some(id))
+            .then(|| track_volume_view::value(track, dragging, &t));
+        let slider = track_volume::slider_width(cols.track)
+            .map(|width| track_volume_view::slider(track, width, dragging, &bounds, &t, cx));
+        head.flex_col()
+            .justify_center()
+            .gap(px(NAME_GAP))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(NAME_LINE_H))
+                    .line_height(px(NAME_LINE_H))
+                    .child(name)
+                    .children(level)
+                    .children(freeze),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pl(px(TRACK_NAME_GAP))
+                    .children(slider)
+                    .child(div().flex_1())
+                    .child(buttons),
+            )
     };
     let name_cell = div()
         .flex()
@@ -741,27 +758,7 @@ fn row(
         .pr(px(TRACK_BUTTON_PAD_R))
         .child(chevron(id, collapsed, &t, cx))
         .child(swatch(project, track, &t, ui, cx))
-        .child(name)
-        .when(frozen, |d| d.child(freeze_mark(&t)))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(TRACK_BUTTON_GAP))
-                .child(flag_button(track, TrackFlag::Mute, &t, cx))
-                .child(flag_button(track, TrackFlag::Solo, &t, cx))
-                .child(if has_rec_button(track) {
-                    flag_button(track, TrackFlag::RecArm, &t, cx).into_any_element()
-                } else {
-                    // Leeres Feld, damit M und S bei Bussen an derselben Stelle bleiben.
-                    div().size(px(TRACK_BUTTON)).into_any_element()
-                })
-                .child(if has_monitor_button(track) {
-                    monitor_button(track, ui.is_monitored(id), &t, cx).into_any_element()
-                } else {
-                    div().size(px(TRACK_BUTTON)).into_any_element()
-                }),
-        );
+        .child(head);
 
     let mut insert_cell = div()
         .flex()
@@ -883,8 +880,10 @@ fn freeze_mark(t: &Theme) -> Div {
 
 /// Abstand des Pfeils vom linken Rand der Zeile.
 pub(crate) const CHEVRON_PAD_L: f32 = 6.0;
-/// Senkrechter Abstand zwischen Name und Lautstärke Regler.
-const VOLUME_GAP: f32 = 2.0;
+/// Höhe der Zeile mit dem Namen in einer aufgeklappten Spur.
+const NAME_LINE_H: f32 = 22.0;
+/// Senkrechter Abstand zwischen dem Namen und der Zeile mit Regler und Knöpfen.
+const NAME_GAP: f32 = 2.0;
 /// Breite und Höhe der Klickfläche des Pfeils.
 pub(crate) const CHEVRON_W: f32 = 16.0;
 /// Abstand zwischen Pfeil und Farbquadrat.

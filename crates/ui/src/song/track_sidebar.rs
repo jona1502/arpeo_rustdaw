@@ -26,6 +26,7 @@ use crate::song::track_list::rgb_hsla;
 use crate::song::track_view::{SIDEBAR_W, TrackView, TrackViewMode, insert_rows, send_rows};
 use crate::theme::Theme;
 use crate::widgets::segmented::segmented_sized;
+use crate::widgets::track_label;
 
 /// Höhe einer Reihe der Schalter über der Spurliste.
 const CONTROL_ROW_H: f32 = 22.0;
@@ -309,10 +310,12 @@ pub fn sidebar(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(px(FONT_LABEL))
                 .text_color(Hsla::from(t.text))
-                .child(tr.name.clone()),
+                .child(track_label::label(
+                    &tr.name,
+                    track_label::start_in(&page.project, tr),
+                    FONT_LABEL,
+                )),
         )
         .child(
             div()

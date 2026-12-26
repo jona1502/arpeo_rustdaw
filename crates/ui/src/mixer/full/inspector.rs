@@ -52,6 +52,7 @@ use crate::theme::Theme;
 use crate::widgets::field_bg;
 use crate::widgets::floating::Floating;
 use crate::widgets::knob::{Knob, KnobEvent};
+use crate::widgets::track_label;
 
 /// Breite der Inspektor Spalte, wie im Entwurf.
 pub const INSPECTOR_W: f32 = 370.0;
@@ -435,7 +436,11 @@ pub fn view(mixer: &mut FullMixerView, cx: &mut Context<FullMixerView>) -> Optio
         );
     };
     column = column
-        .child(head(Some(track), &t, cx))
+        .child(head(
+            Some((track, track_label::start_in(&project, track))),
+            &t,
+            cx,
+        ))
         .child(io_section(&t))
         .child(section_title("Insert Stack", &t))
         .child(insert_stack(track, &t, cx));
@@ -480,7 +485,13 @@ fn collapsed(t: &Theme, cx: &mut Context<FullMixerView>) -> AnyElement {
 }
 
 /// Kopfzeile: Farbe, Name und Art der Spur, rechts der Knopf zum Einklappen.
-fn head(track: Option<&Track>, t: &Theme, cx: &mut Context<FullMixerView>) -> impl IntoElement {
+///
+/// Zur Spur gehört die Stelle, ab der ihr Name eigen ist, siehe [`track_label`].
+fn head(
+    track: Option<(&Track, usize)>,
+    t: &Theme,
+    cx: &mut Context<FullMixerView>,
+) -> impl IntoElement {
     let tc = *t;
     let mut row = div()
         .flex()
@@ -490,7 +501,7 @@ fn head(track: Option<&Track>, t: &Theme, cx: &mut Context<FullMixerView>) -> im
         .h(px(HEAD_H))
         .border_b_1()
         .border_color(Hsla::from(t.border));
-    if let Some(track) = track {
+    if let Some((track, start)) = track {
         row = row
             .child(
                 div()
@@ -499,14 +510,11 @@ fn head(track: Option<&Track>, t: &Theme, cx: &mut Context<FullMixerView>) -> im
                     .rounded(px(3.0))
                     .bg(rgb_hsla(track.color)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(FONT_LABEL + 2.0))
-                    .child(SharedString::from(track.name.clone())),
-            )
+            .child(div().flex_1().min_w_0().child(track_label::label(
+                &track.name,
+                start,
+                FONT_LABEL + 2.0,
+            )))
             .child(
                 div()
                     .flex_none()

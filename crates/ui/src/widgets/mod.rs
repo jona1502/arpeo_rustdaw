@@ -12,6 +12,7 @@ pub mod mini_meter;
 pub mod segmented;
 pub mod slider;
 pub mod text_field;
+pub mod track_label;
 pub mod value_field;
 
 use gpui::Hsla;
