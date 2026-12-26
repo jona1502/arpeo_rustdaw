@@ -75,7 +75,20 @@ mod tests {
         mixer: false,
     };
 
-    const STEPS: EditorTab = EditorTab::Steps;
+    const STEPS: BeatView = BeatView {
+        tab: EditorTab::Steps,
+        maximized: false,
+    };
+
+    const PIANO: BeatView = BeatView {
+        tab: EditorTab::PianoRoll,
+        maximized: false,
+    };
+
+    const MAXIMIZED: BeatView = BeatView {
+        tab: EditorTab::Steps,
+        maximized: true,
+    };
 
     #[test]
     fn focus_on_the_shell_is_never_orphaned() {
@@ -86,10 +99,15 @@ mod tests {
     }
 
     #[test]
-    fn song_focus_is_lost_on_the_beat_page() {
+    fn timeline_focus_is_lost_only_under_a_maximized_editor() {
         let held = FocusIn { song: true, ..NONE };
-        assert!(!orphaned(Page::Song, None, STEPS, held));
-        assert!(orphaned(Page::Beat, None, STEPS, held));
+        for page in Page::ALL {
+            assert!(!orphaned(page, None, STEPS, held));
+            assert!(!orphaned(page, None, PIANO, held));
+        }
+        assert!(orphaned(Page::Beat, None, MAXIMIZED, held));
+        // Auf der Song Seite zählt der Editor nicht.
+        assert!(!orphaned(Page::Song, None, MAXIMIZED, held));
     }
 
     #[test]
@@ -187,7 +205,7 @@ mod tests {
     fn restore_falls_back_to_the_shell_when_the_element_is_gone() {
         let held = FocusIn { song: true, ..NONE };
         assert_eq!(
-            restore_target(Page::Beat, None, STEPS, held),
+            restore_target(Page::Beat, None, MAXIMIZED, held),
             Restore::Shell
         );
         let held = FocusIn {
@@ -212,8 +230,8 @@ mod tests {
     #[test]
     fn step_grid_focus_is_lost_when_the_beat_editor_leaves_steps() {
         let held = FocusIn { beat: true, ..NONE };
-        assert!(!orphaned(Page::Beat, None, EditorTab::Steps, held));
-        assert!(orphaned(Page::Beat, None, EditorTab::PianoRoll, held));
+        assert!(!orphaned(Page::Beat, None, STEPS, held));
+        assert!(orphaned(Page::Beat, None, PIANO, held));
     }
 
     #[test]
@@ -222,18 +240,13 @@ mod tests {
             piano: true,
             ..NONE
         };
-        assert!(!orphaned(Page::Beat, None, EditorTab::PianoRoll, held));
-        assert!(!orphaned(
-            Page::Beat,
-            Some(BottomTab::Mixer),
-            EditorTab::PianoRoll,
-            held
-        ));
-        assert!(orphaned(Page::Beat, None, EditorTab::Steps, held));
+        assert!(!orphaned(Page::Beat, None, PIANO, held));
+        assert!(!orphaned(Page::Beat, Some(BottomTab::Mixer), PIANO, held));
+        assert!(orphaned(Page::Beat, None, STEPS, held));
         // Die Beat Seite ist verborgen, ihr Reiter zählt nicht.
-        assert!(orphaned(Page::Song, None, EditorTab::PianoRoll, held));
+        assert!(orphaned(Page::Song, None, PIANO, held));
         assert_eq!(
-            restore_target(Page::Beat, None, EditorTab::PianoRoll, held),
+            restore_target(Page::Beat, None, PIANO, held),
             Restore::Previous
         );
     }
