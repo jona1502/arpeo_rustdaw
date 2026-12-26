@@ -13,6 +13,7 @@
 //! Der Gain hat Presets ([`Presets`]).
 //!
 //! Kein Teil der DAW, nur ein Beispiel Ziel von Cargo, damit `cargo test` es mitbaut.
+#![cfg(target_os = "linux")]
 
 use std::ffi::CStr;
 use std::fmt::Write as _;

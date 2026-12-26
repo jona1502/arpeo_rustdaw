@@ -65,6 +65,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0061 | Presets der Plugins | [0061-presets-der-plugins.md](0061-presets-der-plugins.md) |
 | 0062 | LV2 Fenster aus GTK | [0062-lv2-fenster-aus-gtk.md](0062-lv2-fenster-aus-gtk.md) |
 | 0063 | Sidechain und weitere Ausgänge der Plugins | [0063-sidechain-und-ausgaenge.md](0063-sidechain-und-ausgaenge.md) |
+| 0064 | Kabel der Plugins im Projekt | [0064-kabel-der-plugins-im-projekt.md](0064-kabel-der-plugins-im-projekt.md) |
 | 0065 | Presets von CLAP und aus Dateien | [0065-presets-aus-dateien-und-clap.md](0065-presets-aus-dateien-und-clap.md) |
 | 0066 | Studio Effekte mit gemeinsamer Reglertabelle | [0066-studio-effekte.md](0066-studio-effekte.md) |
 | 0067 | Anzeige der Absenkung je Insert Platz | [0067-anzeige-der-absenkung.md](0067-anzeige-der-absenkung.md) |
@@ -76,6 +77,7 @@ Jede Entscheidung mit Gewicht steht in einer eigenen Datei mit dem Namen `NNNN-t
 | 0074 | Latenz im Betrieb umschalten | [0074-latenz-im-betrieb.md](0074-latenz-im-betrieb.md) |
 | 0075 | Tune folgt einer Melodie | [0075-tune-melodie.md](0075-tune-melodie.md) |
 | 0076 | Lautheitsmesser | [0076-lautheitsmesser.md](0076-lautheitsmesser.md) |
+| 0078 | Testbau für Windows und macOS (Vorschlag) | [0078-windows-und-mac-testbau.md](0078-windows-und-mac-testbau.md) |
 
 ## Vorlage
 

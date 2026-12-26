@@ -15,6 +15,7 @@ fn plugin(name: &str, instrument: bool) -> Slot {
             path: "/p/x.clap".into(),
             instance: 7,
             instrument,
+            cables: Default::default(),
         }),
     }
 }

@@ -9,10 +9,16 @@
 //! Zahlen müssen endlich sein und in ihren Grenzen liegen, sonst ist die Zeile ein
 //! Protokollfehler.
 
-use crate::shm::EXTRA_OUTPUTS;
 use std::io::{self, BufRead};
 
 use crate::record::{escape, unescape};
+
+/// So viele Ausgänge eines Plugins neben dem Haupt Ausgang werden bedient.
+pub const EXTRA_OUTPUTS: u32 = 15;
+/// Nummer in [`crate::client::Control::number`]: Druck auf die ganze Tastatur (Channel Pressure).
+pub const CONTROL_PRESSURE: u8 = 128;
+/// Nummer in [`crate::client::Control::number`]: das Pitch Rad.
+pub const CONTROL_PITCH: u8 = 129;
 
 /// Längste Zeile in Bytes, ohne Zeilenende.
 pub const MAX_LINE: usize = 4096;
@@ -65,7 +71,7 @@ pub struct Caps {
     pub state: bool,
     /// Hat einen Eingang für den Sidechain.
     pub sidechain: bool,
-    /// Ausgänge neben dem Haupt Ausgang, höchstens [`crate::shm::EXTRA_OUTPUTS`].
+    /// Ausgänge neben dem Haupt Ausgang, höchstens [`EXTRA_OUTPUTS`].
     pub outputs: u8,
 }
 

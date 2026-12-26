@@ -9,6 +9,7 @@ use super::*;
 use crate::design::FONT_LABEL;
 use crate::song::pads::{PadEdit, PadRequest, READ_ONLY_NOTE};
 use crate::timeline::arrange::TextField;
+use crate::widgets::caret::typed;
 use rustdaw_model::{PadId, ScratchPad};
 
 /// Breite des Felds.
@@ -199,10 +200,8 @@ impl SongPage {
         let playing = self.project.active_pad == Some(id);
         let shown = self.pad_panel.selected == Some(id);
         let name = match &self.pad_panel.rename {
-            Some((renamed, field)) if *renamed == id => {
-                format!("{}\u{258F}", field.text())
-            }
-            _ => pad.name.clone(),
+            Some((renamed, field)) if *renamed == id => typed(field.text().to_owned()),
+            _ => div().child(pad.name.clone()),
         };
         let mark = if playing { "\u{25CF}" } else { "\u{25B6}" };
         let play = self.pad_button(("pad-play", ix), mark, PadRequest::Activate(Some(id)), cx);

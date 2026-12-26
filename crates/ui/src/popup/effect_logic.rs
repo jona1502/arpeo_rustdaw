@@ -6,6 +6,7 @@
 
 use crate::fx_look::{Plan, Width};
 use crate::fx_params::FxKind;
+use crate::popup::effect_cables::Wiring;
 use std::collections::HashMap;
 
 use rustdaw_model::{Project, Slot, TrackId};
@@ -81,6 +82,8 @@ pub struct EffectInfo {
     pub bypass: bool,
     /// Die Instanz, wenn es ein Plugin des Systems ist.
     pub instance: Option<u64>,
+    /// Seine Kabel. [`info`] lässt sie leer, die Shell füllt sie zum Zeichnen.
+    pub wiring: Option<Wiring>,
 }
 
 /// Titel des Fensters: "Bass · Insert C · EQ". Der Buchstabe folgt dem Platz (0 ist A, 9 ist J),
@@ -152,6 +155,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         effect: name.clone(),
         bypass: *bypass,
         instance: external.as_ref().map(|p| p.instance),
+        wiring: None,
     })
 }
 

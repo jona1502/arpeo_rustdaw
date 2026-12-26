@@ -176,6 +176,34 @@ fn entries(instruments: bool) -> Vec<Entry> {
     all
 }
 
+/// Wie gut der Eintrag zu den gesuchten Worten passt, kleiner ist besser, `None` gar nicht: der
+/// genaue Name, sein Anfang, der Anfang von Worten in Name oder Beschreibung, irgendwo darin, nur
+/// mit dem Ordner.
+fn rank(entry: &Entry, words: &[&str]) -> Option<u8> {
+    let name = fold(&entry.label);
+    let query = words.join(" ");
+    if name == query {
+        return Some(0);
+    }
+    if name.starts_with(&query) {
+        return Some(1);
+    }
+    let text = format!("{name} {}", fold(&entry.choice.detail()));
+    let parts = || text.split(|c: char| !c.is_alphanumeric());
+    if words.iter().all(|word| parts().any(|part| part == *word)) {
+        return Some(2);
+    }
+    let starts = |word: &str| parts().any(|part| part.starts_with(word));
+    if words.iter().all(|word| starts(word)) {
+        return Some(3);
+    }
+    if words.iter().all(|word| text.contains(word)) {
+        return Some(4);
+    }
+    let text = format!("{text} {}", fold(entry.folder));
+    words.iter().all(|word| text.contains(word)).then_some(5)
+}
+
 /// Unterordner eines Eintrags.
 fn vendor(choice: &Choice) -> &str {
     match choice.vendor().map(str::trim) {
@@ -203,21 +231,19 @@ pub struct Folders {
 
 impl Folders {
     /// Die sichtbaren Zeilen: ohne `query` die Ordner mit dem Inhalt des offenen, mit `query` alle
-    /// Treffer ohne Ordner. `instruments` nimmt Plugins dazu, die Noten brauchen.
+    /// Treffer ohne Ordner, die besten zuerst. `instruments` nimmt Plugins dazu, die Noten brauchen.
     pub fn rows(&self, instruments: bool, query: &str) -> Vec<Row> {
         let all = entries(instruments);
         let query = fold(query);
         let words: Vec<&str> = query.split_whitespace().collect();
         if !words.is_empty() {
-            return all
+            let mut hits: Vec<(u8, &Entry)> = all
                 .iter()
-                .filter(|e| {
-                    let text = format!("{} {} {}", e.label, e.choice.detail(), e.folder);
-                    let text = fold(&text);
-                    words.iter().all(|word| text.contains(word))
-                })
-                .map(|e| effect_row(e, 0))
+                .filter_map(|e| Some((rank(e, &words)?, e)))
                 .collect();
+            // Stabil, in jeder Gruppe bleibt es bei der Reihenfolge der Namen.
+            hits.sort_by_key(|(rank, _)| *rank);
+            return hits.into_iter().map(|(_, e)| effect_row(e, 0)).collect();
         }
         let mut names: Vec<&'static str> = Folder::ALL.map(Folder::label).to_vec();
         names.push(OWN_PLUGINS);
@@ -529,6 +555,24 @@ mod tests {
         assert_eq!(hits("tonhöhe"), ["Pitch", "Tune", "Vocoder"]);
         assert!(hits("gibt es nicht").is_empty());
         assert!(opened("EQ").rows(true, "  ").len() > 9, "nur Leerzeichen");
+    }
+
+    #[test]
+    fn the_best_hits_come_first() {
+        set_plugins(&[by("Firma", "Hallo"), by("Firma", "hall")]);
+        let hits = |query| -> Vec<String> {
+            let rows = Folders::default().rows(true, query);
+            rows.into_iter().map(|r| r.label).collect()
+        };
+        // Genau so, dann am Anfang des Namens, als ganzes Wort, am Anfang eines Worts, mitten darin,
+        // nur im Ordner.
+        let want = [
+            "hall", "Hallo", "Reverb", "Plate", "Raum", "Bandecho", "Delay",
+        ];
+        assert_eq!(hits("Hall"), want);
+        assert_eq!(hits("eq")[0], "EQ");
+        assert_eq!(hits("lin")[0], "Lin EQ");
+        assert_eq!(hits("eq  lin"), ["Lin EQ"], "Worte in jeder Reihenfolge");
     }
 
     #[test]

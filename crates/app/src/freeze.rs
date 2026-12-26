@@ -21,7 +21,7 @@ use rustdaw_model::{AssetId, Project, Slot, TrackId};
 
 use crate::clip_loader::Source;
 use crate::plan_build::{AssetTiming, build_plan, guides};
-use crate::plugin_rack::{NamedPlugin, OfflinePlugins, PluginRack};
+use crate::plugin_rack::{Connected, NamedPlugin, OfflinePlugins, PluginRack};
 
 /// Pegel der beiden Render Spuren: 2 hoch minus 4, damit das Zurückrechnen exakt ist.
 const RENDER_GAIN: f32 = 1.0 / 16.0;
@@ -137,8 +137,9 @@ pub fn render_track(
         let target = InsertTarget::Plan(chain);
         for i in inserts {
             if let Some(plugin) = &i.plugin {
-                // Jede Kopie der Spur hat ihre eigene Instanz.
-                if let Some(fx) = plugins.start(plugin, i.bypass)? {
+                // Jede Kopie der Spur hat ihre eigene Instanz. Kabel hat sie nie, damit ließe sich die
+                // Spur nicht einfrieren.
+                if let Some(fx) = plugins.start(plugin, i.bypass, Connected::default())? {
                     engine.render(&mut []);
                     tx.install_external(target, i.slot, fx).map_err(full)?;
                 }
@@ -938,6 +939,7 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_frozen_dir_follows_xdg_then_home() {
         use std::ffi::OsStr;

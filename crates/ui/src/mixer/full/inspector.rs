@@ -33,7 +33,7 @@ use crate::assets::{Icon, icon};
 use crate::design::{CHIP_RADIUS, FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_SMALL, ICON_S};
 use crate::fx_params::{Control, FxKind};
 use crate::fx_values::defaults;
-use crate::fxdrop::{FxDrag, FxTarget};
+use crate::fxdrop::{FxDrag, FxOwner, FxTarget};
 use crate::mixer::InsertChoice;
 use crate::mixer::full::eq_plot::{DB_TICKS, EqPlot, FREQ_TICKS, PLOT_POINTS, x_frac, y_frac};
 use crate::mixer::full::insert_move::reorder_edit;
@@ -210,13 +210,14 @@ impl FullMixerView {
     /// Meldet das Ziehen eines Inserts von `from` nach `to`, der offene Reiter wandert mit.
     fn move_insert(&mut self, track: TrackId, from: usize, to: usize, cx: &mut Context<Self>) {
         // Nur ein möglicher Zug verschiebt den Reiter, sonst zeigte er auf den falschen Effekt.
-        if reorder_edit(self.project(), track, from, to).is_none() {
+        if reorder_edit(self.project(), InsertOwner::Track(track), from, to).is_none() {
             return;
         }
         if self.inspector.nav.track() == Some(track) {
             self.inspector.nav.moved(from, to);
         }
-        self.emit_mixer(MixerEvent::MoveInsert { track, from, to }, cx);
+        let owner = FxOwner::Track(track);
+        self.emit_mixer(MixerEvent::MoveInsert { owner, from, to }, cx);
         cx.notify();
     }
 
@@ -637,7 +638,7 @@ fn insert_stack(track: &Track, t: &Theme, cx: &mut Context<FullMixerView>) -> im
                     .cursor_grab()
                     .text_size(px(FONT_CHIP))
                     .text_color(Hsla::from(t.text_dim))
-                    .child("\u{2807}")
+                    .child(grip(Hsla::from(t.text_dim)))
                     .drag_image(payload, move |drag| InsertDragPreview {
                         label: drag.name.clone(),
                         theme,
@@ -1023,4 +1024,14 @@ fn eq_view(plot: &EqPlot, t: &Theme) -> impl IntoElement {
         .child(plot_canvas)
         .children(db_labels)
         .children(freq_labels)
+}
+
+/// Griff zum Ziehen: vier Punkte untereinander.
+fn grip(color: Hsla) -> gpui::Div {
+    let dot = |_| div().size(px(2.0)).rounded_full().bg(color);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children((0..4).map(dot))
 }

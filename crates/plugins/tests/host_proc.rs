@@ -1,6 +1,7 @@
 //! Der echte Host Prozess `rustdaw-plugin-host` mit den Test Plugins aus
 //! `examples/test_plugins.rs`: Audio über geteilten Speicher, Parameter und Latenz über den
 //! Steuerkanal, Absturz und verpasste Fristen (ADR 0023, Stufe 2).
+#![cfg(target_os = "linux")]
 
 mod common;
 

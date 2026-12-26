@@ -72,8 +72,7 @@ fn private_dir_all(dir: &Path) -> std::io::Result<()> {
 
 /// Legt genau einen neuen Ordner mit 0700 an, ein vorhandener ist `AlreadyExists`.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new().mode(0o700).create(dir)
+    rustdaw_plugins::private_fs::create_private_dir(dir)
 }
 
 /// Wurzel der Sitzungen: `$XDG_DATA_HOME/arpeo/unsaved`, sonst
@@ -334,6 +333,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsaved_root_prefers_absolute_xdg_then_home() {
         let r = unsaved_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
@@ -343,6 +343,7 @@ mod tests {
         assert_eq!(unsaved_root(Some(OsStr::new("")), None), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_presets_lie_next_to_the_sessions() {
         let r = presets_root(Some(OsStr::new("/x")), Some(OsStr::new("/h"))).unwrap();
@@ -467,6 +468,7 @@ mod tests {
         assert_eq!(current.dirs(), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn new_session_folders_are_0700_but_the_existing_parent_is_untouched() {
         use std::os::unix::fs::PermissionsExt;

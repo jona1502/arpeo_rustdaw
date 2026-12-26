@@ -9,6 +9,7 @@
 //!   ungenutzt, wie bei Samplern, die aufnehmen können. Seine Oberfläche ist ein Bedienelement aus
 //!   GTK 3 und spielt einmal eine Note, sobald es zu sehen ist. Danach
 //!   läuft es einmal für [`DIALOG`] in einer eigenen Schleife, wie ein offener Dialog.
+#![cfg(target_os = "linux")]
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};

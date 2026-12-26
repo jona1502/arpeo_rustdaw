@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automation::AutoLane;
+use crate::cable::PluginCables;
 use crate::clip::Clip;
 use crate::frozen::FrozenTrack;
 use crate::id::TrackId;
@@ -51,6 +52,14 @@ pub struct PluginRef {
     /// Das Plugin ist ein Instrument und spielt die Noten der Spur.
     #[serde(default)]
     pub instrument: bool,
+    /// Sidechain Quelle und Ziele der weiteren Ausgänge. Ausgelagert, damit leere Plätze klein
+    /// bleiben.
+    #[serde(default, skip_serializing_if = "no_cables")]
+    pub cables: Box<PluginCables>,
+}
+
+fn no_cables(cables: &PluginCables) -> bool {
+    cables.is_empty()
 }
 
 /// Ein Insert Platz: leer, mit einem eingebauten Effekt oder mit einem Plugin des Systems.

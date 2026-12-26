@@ -753,7 +753,9 @@ mod tests {
         );
         // Zweimal stoppen ist harmlos, ein Start ohne Ordner meldet den Fehler.
         worker.stop_take();
-        worker.start_take(PathBuf::from("/proc/no/such/dir"), 0);
+        let file = dir.join("datei");
+        std::fs::write(&file, b"").unwrap();
+        worker.start_take(file.join("kein-ordner"), 0);
         std::thread::sleep(Duration::from_millis(200));
         assert!(matches!(worker.take_takes().as_slice(), [Err(_)]));
         drop(worker);

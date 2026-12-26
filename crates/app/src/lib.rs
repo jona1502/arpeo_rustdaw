@@ -63,6 +63,7 @@ pub mod plan_build;
 pub mod plan_lanes;
 pub mod plan_link;
 pub mod plan_live;
+pub mod play_heads;
 pub mod plugin_catalog;
 pub mod plugin_fx;
 #[cfg(feature = "gui")]

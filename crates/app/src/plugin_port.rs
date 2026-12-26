@@ -166,6 +166,8 @@ fn view(look: Look) -> PluginView {
             .collect(),
         presets: look.presets,
         preset: look.preset,
+        sidechain: look.caps.sidechain,
+        outputs: usize::from(look.caps.outputs),
         latency: look.latency,
         misses: look.misses,
         note: look.note,
@@ -223,7 +225,8 @@ impl PluginInstances for UiPluginInstances {
     }
 }
 
-#[cfg(test)]
+// Der falsche Scanner ist ein Shell Skript, und gescannt wird nur unter Linux (ADR 0078).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use rustdaw_plugins::scanner::ScanCommand;

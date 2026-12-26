@@ -53,7 +53,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Option<Args> {
     })
 }
 
-fn main() -> ExitCode {
+pub fn main() -> ExitCode {
     let code = run();
     rustdaw_plugins::harden::kill_descendants();
     code

@@ -1,5 +1,6 @@
 //! Instrumente, Zustand, Fenster und Neustart über den echten Host Prozess, mit dem Test
 //! Synthesizer aus `examples/test_plugins.rs` (ADR 0023, Stufe 3).
+#![cfg(target_os = "linux")]
 
 mod common;
 

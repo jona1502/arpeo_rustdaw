@@ -1,5 +1,6 @@
 //! VST3 über den echten Scanner und Host Prozess, mit den Plugins aus `examples/test_vst3.rs`
 //! (ADR 0059).
+#![cfg(target_os = "linux")]
 
 mod common;
 

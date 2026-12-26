@@ -6,27 +6,28 @@
 //! man es vom Ziehen in einer Liste erwartet. Ein Oberflächen Edit über die vorhandenen
 //! Modelltypen, `model` bleibt unverändert.
 
-use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot, TrackId};
+use rustdaw_model::{AutoTarget, INSERT_SLOTS, Project, Slot};
 
 use crate::history::{Commands, Edit};
+use crate::mixer::master::MASTER_NAME;
 use crate::popup::effect_logic::{InsertOwner, Key};
 
-/// Eine neue Reihenfolge der Insert Plätze einer Spur. Reglerwerte, Fenster und Automation hängen
+/// Eine neue Reihenfolge der Insert Plätze einer Spur oder des Masters. Reglerwerte, Fenster und Automation hängen
 /// am Platz und müssen mit ihrem Effekt umziehen, alle lesen den Umzug hier ab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotOrder {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Wem die Plätze gehören.
+    pub owner: InsertOwner,
     /// Je neuem Platz der alte.
     old: [usize; INSERT_SLOTS],
 }
 
 impl SlotOrder {
     /// Der Umzug, den `change` an den Plätzen vornimmt.
-    pub fn new(track: TrackId, change: impl FnOnce(&mut [usize])) -> Self {
+    pub fn new(owner: InsertOwner, change: impl FnOnce(&mut [usize])) -> Self {
         let mut old = std::array::from_fn(|slot| slot);
         change(&mut old);
-        Self { track, old }
+        Self { owner, old }
     }
 
     /// Der neue Platz zum alten, außerhalb unverändert.
@@ -34,9 +35,9 @@ impl SlotOrder {
         self.old.iter().position(|o| *o == old).unwrap_or(old)
     }
 
-    /// Wohin `key` zieht. Plätze anderer Spuren und des Masters bleiben.
+    /// Wohin `key` zieht. Plätze anderer Besitzer bleiben.
     pub fn moved(&self, (owner, slot): Key) -> Key {
-        if owner == InsertOwner::Track(self.track) {
+        if owner == self.owner {
             (owner, self.new_slot(slot))
         } else {
             (owner, slot)
@@ -46,37 +47,49 @@ impl SlotOrder {
     /// Die Plätze, deren Inhalt sich ändert.
     pub fn changed(&self) -> impl Iterator<Item = Key> + '_ {
         let changed = self.old.iter().enumerate().filter(|(new, old)| new != *old);
-        changed.map(|(slot, _)| (InsertOwner::Track(self.track), slot))
+        changed.map(|(slot, _)| (self.owner, slot))
     }
 
-    /// Ordnet die Plätze der Spur um, ihre Automation zieht mit.
+    /// Ordnet die Plätze um, ihre Automation zieht mit.
     pub fn apply(&self, project: &mut Project) {
-        let Some(track) = project.track_mut(self.track) else {
-            return;
+        let (inserts, lanes) = match self.owner {
+            InsertOwner::Track(id) => {
+                let Some(track) = project.track_mut(id) else {
+                    return;
+                };
+                (&mut track.inserts, &mut track.lanes)
+            }
+            InsertOwner::Master => (&mut project.master_inserts, &mut project.master_lanes),
         };
-        let inserts = std::mem::take(&mut track.inserts);
-        for (slot, &old) in track.inserts.iter_mut().zip(&self.old) {
-            if let Some(effect) = inserts.get(old) {
+        let before = inserts.clone();
+        for (slot, &old) in inserts.iter_mut().zip(&self.old) {
+            if let Some(effect) = before.get(old) {
                 slot.clone_from(effect);
             }
         }
-        for lane in &mut track.lanes {
-            if let AutoTarget::Insert { track, slot, .. } = &mut lane.target
-                && *track == self.track
-                && let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot)))
-            {
+        for lane in lanes {
+            let slot = match (&mut lane.target, self.owner) {
+                (AutoTarget::Insert { track, slot, .. }, InsertOwner::Track(id))
+                    if *track == id =>
+                {
+                    slot
+                }
+                (AutoTarget::MasterInsert { slot, .. }, InsertOwner::Master) => slot,
+                _ => continue,
+            };
+            if let Ok(new) = u8::try_from(self.new_slot(usize::from(*slot))) {
                 *slot = new;
             }
         }
     }
 }
 
-/// Verschiebt das Plugin einer Spur von Platz `from` nach Platz `to`, die Plätze dazwischen
+/// Verschiebt das Plugin einer Spur oder des Masters von Platz `from` nach Platz `to`, die Plätze dazwischen
 /// rücken nach. Zurücknehmen verschiebt von `to` zurück nach `from`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReorderSlotEdit {
-    /// Die Spur.
-    pub track: TrackId,
+    /// Wem die Plätze gehören.
+    pub owner: InsertOwner,
     /// Name der Spur, nur für das Label.
     pub name: String,
     /// Name des verschobenen Plugins, nur für das Label.
@@ -107,7 +120,7 @@ impl ReorderSlotEdit {
         } else {
             (self.to, self.from)
         };
-        SlotOrder::new(self.track, |slots| move_slot(slots, from, to))
+        SlotOrder::new(self.owner, |slots| move_slot(slots, from, to))
     }
 }
 
@@ -137,20 +150,26 @@ impl Edit for ReorderSlotEdit {
 /// leerem Platz `from`, Plätzen außerhalb von 0 bis 9 oder `from == to`.
 pub fn reorder_edit(
     project: &Project,
-    track: TrackId,
+    owner: InsertOwner,
     from: usize,
     to: usize,
 ) -> Option<ReorderSlotEdit> {
     if from == to || to >= INSERT_SLOTS {
         return None;
     }
-    let t = project.track(track)?;
-    let Slot::Plugin { name, .. } = t.inserts.get(from)? else {
+    let (title, slots) = match owner {
+        InsertOwner::Track(id) => {
+            let track = project.track(id)?;
+            (track.name.as_str(), &track.inserts)
+        }
+        InsertOwner::Master => (MASTER_NAME, &project.master_inserts),
+    };
+    let Slot::Plugin { name, .. } = slots.get(from)? else {
         return None;
     };
     Some(ReorderSlotEdit {
-        track,
-        name: t.name.clone(),
+        owner,
+        name: title.to_owned(),
         plugin: name.clone(),
         from,
         to,
@@ -160,9 +179,9 @@ pub fn reorder_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{Rgb, Track, TrackKind};
+    use rustdaw_model::{Rgb, Track, TrackId, TrackKind};
 
-    const T: TrackId = TrackId(0);
+    const T: InsertOwner = InsertOwner::Track(TrackId(0));
 
     fn plugin(name: &str) -> Slot {
         Slot::Plugin {
@@ -240,13 +259,47 @@ mod tests {
     }
 
     #[test]
+    fn the_master_moves_its_slots_and_lanes_and_nothing_else() {
+        use rustdaw_model::{AutoLane, ParamId};
+        let mut p = lead();
+        p.master_inserts[0] = plugin("EQ");
+        p.master_inserts[1] = plugin("Limiter");
+        let param = ParamId(2);
+        let targets = [
+            AutoTarget::MasterInsert { slot: 0, param },
+            AutoTarget::MasterInsert { slot: 1, param },
+            AutoTarget::MasterVolume,
+        ];
+        p.master_lanes = targets
+            .map(|target| AutoLane::new(p.next_lane_id(), target))
+            .to_vec();
+        let before = p.clone();
+        let edit = reorder_edit(&p, InsertOwner::Master, 0, 2).expect("edit");
+        assert_eq!(edit.label(), "EQ in Master verschieben");
+        edit.apply_project(&mut p);
+        assert_eq!(p.master_inserts[0], plugin("Limiter"));
+        assert_eq!(p.master_inserts[2], plugin("EQ"));
+        let now: Vec<_> = p.master_lanes.iter().map(|l| l.target).collect();
+        let want = [
+            AutoTarget::MasterInsert { slot: 2, param },
+            AutoTarget::MasterInsert { slot: 0, param },
+            AutoTarget::MasterVolume,
+        ];
+        assert_eq!(now, want);
+        assert_eq!(p.tracks, before.tracks);
+        edit.revert_project(&mut p);
+        assert_eq!(p, before);
+        assert_eq!(reorder_edit(&p, InsertOwner::Master, 5, 0), None);
+    }
+
+    #[test]
     fn impossible_moves_give_no_edit() {
         let p = lead();
         assert_eq!(reorder_edit(&p, T, 1, 1), None);
         assert_eq!(reorder_edit(&p, T, 5, 0), None, "leerer Platz");
         assert_eq!(reorder_edit(&p, T, 0, INSERT_SLOTS), None);
         assert_eq!(reorder_edit(&p, T, INSERT_SLOTS, 0), None);
-        assert_eq!(reorder_edit(&p, TrackId(7), 0, 1), None);
+        assert_eq!(reorder_edit(&p, InsertOwner::Track(TrackId(7)), 0, 1), None);
     }
 
     #[test]
