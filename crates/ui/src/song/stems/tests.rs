@@ -20,8 +20,11 @@ fn core(files: &[(&str, f64)]) -> Vec<u32> {
     core.iter().map(|t| t.clip.0).collect()
 }
 
-/// Die Gruppe aus Dateien mit Länge, erkanntem Tempo und Sicherheit.
-fn group(files: &[(&str, f64, Option<(f64, f32)>)]) -> Vec<u32> {
+/// Name, Länge, erkanntes Tempo und dessen Sicherheit.
+type File<'a> = (&'a str, f64, Option<(f64, f32)>);
+
+/// Die Gruppe aus `files`.
+fn group(files: &[File]) -> Vec<u32> {
     let plain: Vec<(&str, f64)> = files.iter().map(|f| (f.0, f.1)).collect();
     let targets = targets(&plain);
     let core: Vec<ClipId> = stem_core(&targets).iter().map(|t| t.clip).collect();
