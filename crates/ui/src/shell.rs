@@ -3862,8 +3862,9 @@ impl Shell {
                 .contains_focused(window, cx),
             piano: self.piano.read(cx).has_focus(window, cx),
             history: self.history_focus.contains_focused(window, cx),
+            // Offen verdeckt der Vollbild Mixer sein eigenes Namensfeld nicht.
             mixer: self.mixer.read(cx).has_focus(window, cx)
-                || self.full_mixer.read(cx).has_focus(window, cx),
+                || (!self.full_mixer_open && self.full_mixer.read(cx).has_focus(window, cx)),
         }
     }
 
