@@ -23,7 +23,7 @@ use gpui::{
     MouseUpEvent, ParentElement, Styled, Subscription, TextOverflow, Window, anchored, deferred,
     div, point, px,
 };
-use rustdaw_model::{KeyMode, Project};
+use rustdaw_model::{KeyMode, Project, TrackId};
 
 use crate::assets::{Icon, icon};
 use crate::design::{FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};

@@ -175,7 +175,8 @@ fn the_key_is_taken_behind_the_inserts_of_its_source() {
 
 #[test]
 fn a_built_in_compressor_takes_the_key_of_a_plan_track() {
-    use rustdaw_engine::{InsertKind, RackKind};
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::InsertKind;
     let run = |kind: InsertKind, keyed: bool| {
         let mut p = plan(vec![region(0, 0.9), region(1, 0.05)]);
         p.tracks[0].mute = true;
@@ -535,7 +536,8 @@ fn normalize_drops_cables_to_self_unknown_tracks_and_circles() {
 /// Quelle neu, gewechselt und weg, waehrend beide Spuren klingen: der Kompressor gleitet hinueber.
 #[test]
 fn changing_the_source_does_not_click() {
-    use rustdaw_engine::{InsertKind, RackKind};
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::InsertKind;
     let sine = |track: usize, hz: f32, level: f32| AudioRegion {
         audio: Arc::new(ClipAudio::mono(
             (0..LEN)

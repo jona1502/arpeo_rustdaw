@@ -5,7 +5,7 @@
 //! (das DSP gehört zu Spur A). Jede Änderung ist ein Projekt Edit mit `apply_project` und
 //! `revert_project`, den die Seite anwendet und als Ereignis meldet.
 
-use rustdaw_model::{INSERT_SLOTS, PluginCables, Project, Slot, Track, TrackId};
+use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
 use crate::mixer::full::insert_move::SlotOrder;
