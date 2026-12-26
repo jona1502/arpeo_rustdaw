@@ -524,8 +524,16 @@ impl Render for BeatPage {
                         .id("beat-steps")
                         .flex_1()
                         .min_h_0()
+                        .flex()
+                        .items_start()
                         .overflow_scroll()
-                        .child(self.grid.clone()),
+                        // So breit wie die Pads, damit sich alle Steps ins Bild scrollen lassen.
+                        .child(
+                            div()
+                                .debug_selector(|| "beat-grid".into())
+                                .flex_none()
+                                .child(self.grid.clone()),
+                        ),
                 )
                 .child(self.sample_strip(rows.get(cursor_row).cloned())),
         };
