@@ -66,7 +66,7 @@ pub trait Preferences {
     fn overview_strip(&self) -> bool;
     /// Merkt, ob die Übersichtsleiste sichtbar ist.
     fn set_overview_strip(&self, on: bool);
-    /// Lautstärke und Akzent des Metronoms, ohne Angabe [`ClickSettings::default`].
+    /// Lautstärke und Akzent des Metronoms und der Vorzähler, ohne Angabe [`ClickSettings::default`].
     fn click_settings(&self) -> ClickSettings;
     /// Merkt Lautstärke und Akzent des Metronoms.
     fn set_click_settings(&self, click: ClickSettings);
@@ -291,12 +291,14 @@ mod tests {
 
     #[test]
     fn memory_preferences_keep_the_click_settings() {
+        use crate::song::publish::CountIn;
         let prefs = MemoryPreferences::default();
         assert_eq!(prefs.click_settings(), ClickSettings::default());
         let quiet = ClickSettings {
             volume_db: -6,
             accent: false,
-            count_in: 0,
+            count_in: CountIn::ThreeBeats,
+            count_in_play: true,
         };
         prefs.set_click_settings(quiet);
         assert_eq!(prefs.click_settings(), quiet);

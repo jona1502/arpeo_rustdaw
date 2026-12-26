@@ -13,7 +13,7 @@ use super::popup::{
 use crate::bpm_ask::{BpmAnswer, remembered_label};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_STATUS};
 use crate::shell::Shell;
-use crate::song::publish::ClickSettings;
+use crate::song::publish::{ClickSettings, CountIn};
 use crate::theme::Theme;
 use crate::timeline::viewport::Snap;
 use rustdaw_model::TimeSig;
@@ -229,28 +229,49 @@ pub fn click_panel(click: ClickSettings, t: &Theme, cx: &mut Context<Shell>) -> 
                 })),
         );
     }
-    panel = panel
+    panel
         .child(separator(t))
-        .child(note("Vorzähler".to_owned(), t));
-    for (ix, bars) in ClickSettings::COUNT_INS.into_iter().enumerate() {
-        let selected = bars == click.count_in;
+        .child(
+            check_row("popup-click-accent", "Akzent auf der Eins", click.accent, t).on_click(
+                cx.listener(|shell, _, _window, cx| {
+                    shell.toggle_click_accent(cx);
+                }),
+            ),
+        )
+        // Der Vorzähler hat nur einen Ort, hier steht, welcher es ist.
+        .child(note(
+            "Vorzählen: Rechtsklick auf den Aufnahme Knopf".to_owned(),
+            t,
+        ))
+}
+
+/// Popup zum Aufnahme Knopf: was vor der Aufnahme gezählt wird.
+pub fn count_in_panel(click: ClickSettings, t: &Theme, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let mut panel = frame("popup-count-in", TransportPopup::CountIn, t, cx)
+        .child(note("Vor der Aufnahme zählen?".to_owned(), t));
+    for (ix, choice) in CountIn::ALL.into_iter().enumerate() {
+        let selected = choice == click.count_in;
         panel = panel.child(
-            row(("popup-click-count-in", ix), t)
+            row(("popup-count-in-item", ix), t)
                 .justify_between()
                 .when(selected, |r| r.text_color(Hsla::from(t.accent)))
-                .child(count_in_label(bars))
+                .child(count_in_label(choice))
                 .child(if selected { "●" } else { "" })
                 .on_click(cx.listener(move |shell, _, _window, cx| {
-                    shell.pick_click_count_in(bars, cx);
+                    shell.pick_count_in(choice, cx);
                 })),
         );
     }
     panel.child(separator(t)).child(
-        check_row("popup-click-accent", "Akzent auf der Eins", click.accent, t).on_click(
-            cx.listener(|shell, _, _window, cx| {
-                shell.toggle_click_accent(cx);
-            }),
-        ),
+        check_row(
+            "popup-count-in-play",
+            "Auch beim Abspielen",
+            click.count_in_play,
+            t,
+        )
+        .on_click(cx.listener(|shell, _, _window, cx| {
+            shell.toggle_count_in_play(cx);
+        })),
     )
 }
 

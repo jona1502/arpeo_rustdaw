@@ -167,6 +167,16 @@ pub trait EngineLink: 'static {
         false
     }
 
+    /// Ob das nächste Play aus dem Stand erst den Vorzähler zählt, den der Plan mitbringt. Gilt
+    /// für jedes folgende Play bis zum nächsten Aufruf. Wer keinen hat, ignoriert es
+    /// (Voreinstellung).
+    fn set_count_in(&mut self, _on: bool) {}
+
+    /// Die Zahl des Vorzählers, die gerade erklingt (3, 2, 1), `None` ohne Vorzähler.
+    fn count_in_beat(&self) -> Option<u32> {
+        None
+    }
+
     /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme, `None` ohne
     /// Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
     /// (Voreinstellung).
@@ -345,6 +355,9 @@ mod recording {
         spectra: VecDeque<SpectrumFrame>,
         reductions: Vec<((InsertOwner, usize), f32)>,
         held: bool,
+        beat: Option<u32>,
+        counts_in: bool,
+        counted_plays: Vec<bool>,
         pitch: Option<PitchFrame>,
         delay: Option<f32>,
     }
@@ -475,6 +488,16 @@ mod recording {
             self.0.borrow_mut().held = held;
         }
 
+        /// Die Zahl des Vorzählers, die `count_in_beat` meldet.
+        pub(crate) fn set_count_in_beat(&self, beat: Option<u32>) {
+            self.0.borrow_mut().beat = beat;
+        }
+
+        /// Je Play, ob es zählen sollte.
+        pub(crate) fn counted_plays(&self) -> Vec<bool> {
+            self.0.borrow().counted_plays.clone()
+        }
+
         /// Was `insert_pitch` für jeden Platz liefert.
         pub(crate) fn set_pitch(&self, frame: Option<PitchFrame>) {
             self.0.borrow_mut().pitch = frame;
@@ -495,6 +518,10 @@ mod recording {
         fn send(&mut self, cmd: Command) {
             let mut inner = self.0.borrow_mut();
             inner.order.push(format!("{cmd:?}"));
+            if cmd == Command::Play {
+                let counts = inner.counts_in;
+                inner.counted_plays.push(counts);
+            }
             inner.sent.push(cmd);
         }
 
@@ -574,6 +601,14 @@ mod recording {
 
         fn position_held(&self) -> bool {
             self.0.borrow().held
+        }
+
+        fn set_count_in(&mut self, on: bool) {
+            self.0.borrow_mut().counts_in = on;
+        }
+
+        fn count_in_beat(&self) -> Option<u32> {
+            self.0.borrow().beat
         }
 
         fn take_recordings(&mut self) -> Vec<Recorded> {

@@ -37,6 +37,25 @@ pub struct AssetSource {
     pub nominal_ticks: Tick,
 }
 
+/// Was vor der Aufnahme gezählt wird (ADR 0027, Nachtrag "3 2 1").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CountIn {
+    /// Nichts, es geht sofort los.
+    #[default]
+    Off,
+    /// Drei Schläge, abwechselnd hoher und tiefer Klick, auf dem nächsten geht es los.
+    ThreeBeats,
+    /// Ein Takt im Klang des Metronoms.
+    OneBar,
+    /// Zwei Takte im Klang des Metronoms.
+    TwoBars,
+}
+
+impl CountIn {
+    /// Alle Stufen in der Reihenfolge der Auswahl.
+    pub const ALL: [Self; 4] = [Self::Off, Self::ThreeBeats, Self::OneBar, Self::TwoBars];
+}
+
 /// Einstellungen des Metronoms außer dem Schalter: reiner Zustand der Oberfläche (gemerkt in
 /// `ui.conf`), nicht im Projekt. Sie reisen mit dem Song Stand zum Plan Bauer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,16 +65,15 @@ pub struct ClickSettings {
     pub volume_db: i8,
     /// Erster Schlag jedes Takts höher und lauter. Aus: alle Schläge gleich.
     pub accent: bool,
-    /// Vorzähler vor dem Start der Wiedergabe in Takten, eine der [`ClickSettings::COUNT_INS`].
-    pub count_in: u8,
+    /// Was vor der Aufnahme gezählt wird.
+    pub count_in: CountIn,
+    /// Auch vor dem Abspielen ohne Aufnahme zählen.
+    pub count_in_play: bool,
 }
 
 impl ClickSettings {
     /// Die Stufen der Lautstärke in dB, von leise nach laut.
     pub const VOLUMES: [i8; 4] = [-12, -6, 0, 6];
-
-    /// Die Stufen des Vorzählers in Takten, 0 ist aus.
-    pub const COUNT_INS: [u8; 3] = [0, 1, 2];
 
     /// Faktor auf den Standardpegel der Klicks.
     pub fn gain(self) -> f32 {
@@ -68,7 +86,8 @@ impl Default for ClickSettings {
         Self {
             volume_db: 0,
             accent: true,
-            count_in: 0,
+            count_in: CountIn::Off,
+            count_in_play: false,
         }
     }
 }
@@ -149,11 +168,7 @@ impl SongKey {
             bpm_bits: bpm.to_bits(),
             loop_range,
             metronome: false,
-            click: ClickSettings {
-                volume_db: 0,
-                accent: true,
-                count_in: 0,
-            },
+            click: ClickSettings::default(),
         }
     }
 
@@ -520,8 +535,7 @@ mod tests {
         feed.poll(base, false, t0, |r| named(r, "a"));
         let quiet = base.with_click(ClickSettings {
             volume_db: -6,
-            accent: true,
-            count_in: 0,
+            ..ClickSettings::default()
         });
         assert_eq!(
             feed.poll(quiet, false, ms(t0, 100), |r| named(r, "b")),
@@ -530,7 +544,7 @@ mod tests {
         let flat = base.with_click(ClickSettings {
             volume_db: -6,
             accent: false,
-            count_in: 0,
+            ..ClickSettings::default()
         });
         assert_eq!(
             feed.poll(flat, false, ms(t0, 200), |r| named(r, "c")),
@@ -543,8 +557,7 @@ mod tests {
     fn volume_steps_scale_the_gain_in_db() {
         let g = |db| ClickSettings {
             volume_db: db,
-            accent: true,
-            count_in: 0,
+            ..ClickSettings::default()
         };
         assert_eq!(g(0).gain(), 1.0);
         assert!((g(6).gain() - 1.995_262_3).abs() < 1e-5);

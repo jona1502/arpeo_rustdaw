@@ -92,3 +92,21 @@ Der Schalter bleibt reiner Zustand der Oberfläche (nicht im Projekt, nicht gesp
 * **Tastaturklavier** (Piano Roll): solange die Position trotz Play steht (`EngineLink::position_held`), wartet der Abspielkopf, und Anschläge werden nicht aufgenommen. Eine in den Start hinein gehaltene Taste beginnt dort. Beim Laden ist Play noch nicht geschickt, da wird ohnehin nichts aufgenommen.
 
 **Offen.** Ein Sprung während der Aufnahme bei laufender Wiedergabe verschiebt wie bisher nichts. Wie genau der Anfang der Datei sitzt, bestimmt wie bisher der erste Callback, die Wartezeit selbst zählt die Engine in Frames. Ein Wechsel der Engine (Gerät, Rate) während des Wartens wird nicht ausgeglichen. "MIDI erfassen" (ADR 0044) gibt Noten aus dem Vorzähler weiter die Startposition.
+
+## Nachtrag: Vor der Aufnahme zählen, "3 2 1" (26.12.2026)
+
+**Problem.** Der Vorzähler steckte im Popup des Metronoms, zählte vor jedem Start, auch vor dem reinen Abspielen, und war nur zu hören. Gewünscht ist ein Rechtsklick auf den Aufnahme Knopf mit "3 2 1" im Takt, tik tak tik.
+
+**Entscheidung.**
+
+* **Ein Ort.** Rechtsklick auf den Aufnahme Knopf: "Vor der Aufnahme zählen?" mit "Aus", "3 2 1", "1 Takt", "2 Takte" und dem Haken "Auch beim Abspielen" (Vorgabe aus). Das Popup des Metronoms verweist nur noch darauf. Gemerkt in `ui.conf`: `click_count_in=` 0, 1, 2 wie bisher oder `3-2-1`, `click_count_in_play=on` oder `off`. Wer schon einen Vorzähler hatte, behält ihn für die Aufnahme.
+* **"3 2 1"** (`metronome::add_three_beats`): drei Schläge der ersten Taktart im Tempo des Songanfangs, hoher, tiefer, hoher Klick, auch bei ausgeschaltetem Akzent oder Metronom, mit dessen Lautstärke. Der Song und damit die Aufnahme beginnt auf dem vierten Schlag. Die Takte klingen wie bisher.
+* **Welcher Start zählt.** Der Plan bringt den Vorzähler immer mit, das Play entscheidet: `Command::Play` der Engine zählt, `Command::PlayWithoutCountIn` nicht. Die Oberfläche setzt die Wahl unmittelbar vor jedem Play (`EngineLink::set_count_in`), die Brücke übersetzt danach. Wahl und Start sind so ein einziger Befehl im Ring, die Wahl kann nicht zu spät kommen und gilt für das nächste Abspielen nicht weiter. Ein eigener Plan nur für die Aufnahme hätte vor jeder Aufnahme und danach einen Tausch gebraucht. `protocol` bleibt unberührt. Wer die Stufe umstellt und sofort aufnimmt, wartet über das vorhandene "Lädt…", bis der neue Plan da ist.
+* **Aufnahme** heißt: der Aufnahme Knopf ist an, also Eingang, Master und Noten auf einer MIDI Spur (Knopf scharf, dann Play). Entschieden wird, wenn das Play wirklich hinausgeht, ein auf ladende Dateien wartendes Play zählt also mit, sobald die Aufnahme dazukommt.
+* **Die Zahl** steht groß über der Seite, bei Takten laufen die Schläge rückwärts. Sie nimmt keine Maus an. Der Audio Thread zählt die begonnenen Klicks und schreibt die Zahl am Ende jedes Blocks in ein Atomic (`PositionReader::count_in_beat`), die Oberfläche liest sie in ihrem Takt. Eine eigene Uhr gibt es nicht.
+* **Abbruch.** Stop, Leertaste, Escape (egal wo der Fokus liegt) und ein zweiter Klick auf den Aufnahme Knopf beenden Vorzähler und Aufnahme. Es entsteht kein Clip, die Datei bleibt wie bisher liegen.
+* **Leeres Projekt.** Das Testmuster schweigt jetzt im Vorzähler und beginnt mit dem Song (offen aus ADR 0019).
+
+Die Lage der Aufnahme rechnet unverändert mit der gemessenen Wartezeit.
+
+**Offen.** Das Tempo an der Startposition zählt nicht, der Vorzähler richtet sich nach Takt 1, wie bisher. Die Zahl folgt dem Rendern der Engine, der Klick ist um die Ausgabe Latenz später zu hören, bei großen Puffern erscheint sie also etwas früher.

@@ -152,13 +152,10 @@ impl ChromeState {
         known
     }
 
-    /// Stellt den Vorzähler in Takten ein (0, 1 oder 2). Andere Werte gelten nicht.
-    pub fn set_click_count_in(&mut self, bars: u8) -> bool {
-        let known = ClickSettings::COUNT_INS.contains(&bars);
-        if known {
-            self.click.count_in = bars;
-        }
-        known
+    /// Ob der nächste Start erst zählt: vor einer Aufnahme immer, vor dem reinen Abspielen nur
+    /// mit "Auch beim Abspielen". Was gezählt wird, sagt [`ClickSettings::count_in`].
+    pub fn counts_in(&self) -> bool {
+        self.recording || self.click.count_in_play
     }
 
     /// Schaltet den Akzent des Metronoms um.
@@ -294,8 +291,17 @@ mod tests {
         assert_eq!(s.click.volume_db, -6);
         s.toggle_click_accent();
         assert!(!s.click.accent);
-        assert!(s.set_click_count_in(2) && !s.set_click_count_in(3));
-        assert_eq!(s.click.count_in, 2);
+    }
+
+    #[test]
+    fn only_a_recording_counts_in_unless_playing_should_too() {
+        let mut s = state();
+        assert!(!s.counts_in());
+        s.recording = true;
+        assert!(s.counts_in());
+        s.recording = false;
+        s.click.count_in_play = true;
+        assert!(s.counts_in());
     }
 
     #[test]

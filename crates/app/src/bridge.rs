@@ -792,6 +792,8 @@ pub struct BridgeCore {
     /// führt und die Brücke auf 1.0 steht (siehe [`Self::apply_master_gain`]).
     master_fader: f32,
     playing: bool,
+    /// Ob ein Play aus dem Stand den Vorzähler des Plans zählt.
+    count_in: bool,
     bpm: f32,
     last_playhead: usize,
     pending: VecDeque<Event>,
@@ -944,6 +946,7 @@ impl BridgeCore {
             master: Arc::default(),
             master_fader: 1.0,
             playing: false,
+            count_in: true,
             bpm: ENGINE_DEFAULT_BPM,
             last_playhead: 0,
             pending: VecDeque::new(),
@@ -1350,6 +1353,19 @@ impl BridgeCore {
         self.playing && self.position.read().plan != 0 && !self.position.motion().moving
     }
 
+    /// Ob jedes folgende Play aus dem Stand den Vorzähler des Plans zählt. Die Wahl reist mit dem
+    /// Play selbst zur Engine, sie kann es nicht überholen.
+    pub fn set_count_in(&mut self, on: bool) {
+        self.count_in = on;
+    }
+
+    /// Die Zahl des Vorzählers, die gerade erklingt (3, 2, 1), `None` ohne Vorzähler. Nach Stop
+    /// sofort `None`, auch wenn die Engine ihn noch nicht gelesen hat.
+    pub fn count_in_beat(&self) -> Option<u32> {
+        let beat = self.position.count_in_beat();
+        (self.playing && beat > 0).then_some(beat)
+    }
+
     /// Beendet die Aufnahme des Masters. Das Ergebnis kommt über [`Self::take_master_takes`].
     pub fn stop_master_take(&mut self) {
         self.observe_master_take(self.position.motion());
@@ -1446,7 +1462,11 @@ impl BridgeCore {
         if matches!(cmd, Command::Play) {
             self.deliver_plans();
         }
-        if let Some(engine_cmd) = translate(cmd) {
+        let engine_cmd = match cmd {
+            Command::Play if !self.count_in => Some(EngineCommand::PlayWithoutCountIn),
+            _ => translate(cmd),
+        };
+        if let Some(engine_cmd) = engine_cmd {
             let _ = self.tx.send(engine_cmd);
         }
         // Integrierte Lautheit und True Peak gelten ab Play aus dem Stop oder ab einem Sprung.
@@ -2143,6 +2163,14 @@ impl rustdaw_ui::link::EngineLink for EngineBridge {
 
     fn position_held(&self) -> bool {
         self.core.borrow().position_held()
+    }
+
+    fn set_count_in(&mut self, on: bool) {
+        self.core.borrow_mut().set_count_in(on);
+    }
+
+    fn count_in_beat(&self) -> Option<u32> {
+        self.core.borrow().count_in_beat()
     }
 
     fn set_monitor(&mut self, track: usize, on: bool) {
