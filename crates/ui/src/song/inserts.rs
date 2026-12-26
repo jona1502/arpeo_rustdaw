@@ -9,6 +9,7 @@ use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
 use crate::mixer::full::insert_move::SlotOrder;
+use crate::popup::effect_logic::InsertOwner;
 use crate::song::effect_folders::Folder;
 use crate::song::plugin_choice::fits;
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
@@ -411,7 +412,7 @@ impl Edit for SetSlotEdit {
 impl MoveSlotEdit {
     /// Der Tausch der beiden Plätze, hin und zurück derselbe.
     fn order(&self) -> SlotOrder {
-        SlotOrder::new(self.track, |slots| {
+        SlotOrder::new(InsertOwner::Track(self.track), |slots| {
             if self.from < slots.len() && self.to < slots.len() {
                 slots.swap(self.from, self.to);
             }
