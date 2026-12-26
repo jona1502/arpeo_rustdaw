@@ -151,10 +151,14 @@ impl Exporter for FileExporter {
     ) -> Result<Vec<PathBuf>, String> {
         let settings = &request.settings;
         let project = &*request.project;
-        let rate = settings.rate();
-        if !settings.format.rates().contains(&rate) {
-            return Err(format!("Abtastrate {rate} wird nicht angeboten"));
+        // Die gewählte Rate selbst: `rate()` weicht für MP3 auf eine kleinere aus.
+        if !SAMPLE_RATES.contains(&settings.sample_rate) {
+            return Err(format!(
+                "Abtastrate {} wird nicht angeboten",
+                settings.sample_rate
+            ));
         }
+        let rate = settings.rate();
         let depths = settings.format.depths();
         if !depths.is_empty() && !depths.contains(&settings.depth) {
             return Err(format!(
