@@ -97,8 +97,7 @@ impl Band {
     }
 
     /// Geht zu den gewuenschten Werten: kleine Aenderungen gleiten, grosse blenden zu einem zweiten
-    /// Filter. Das zweite
-    /// laeuft leer an und schwingt ungehoert ein.
+    /// Filter, das leer anlaeuft und ungehoert einschwingt.
     fn follow(&mut self) {
         if self.is_off() || !is_far(self.applied, self.params) {
             self.apply();
@@ -149,7 +148,12 @@ impl Band {
                 *r = old_r + (*r - old_r) * g;
             }
             if !self.on.is_settled() {
-                let g = step(&mut self.on);
+                // Nur das Einblenden wartet auf das Filter.
+                let g = if self.on.target() > 0.0 {
+                    step(&mut self.on)
+                } else {
+                    ease(self.on.tick())
+                };
                 *l = dry_l + (*l - dry_l) * g;
                 *r = dry_r + (*r - dry_r) * g;
             }
