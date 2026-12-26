@@ -323,6 +323,23 @@ fn a_monitored_track_with_live_still_waits_in_its_group() {
     assert_eq!(heard_after(&mut e, &mut input), WAIT);
 }
 
+/// Wer sich hoert, wartet auch nicht auf die Quelle seines Sidechains. Ohne "Live" schon.
+#[test]
+fn a_monitored_track_with_live_does_not_wait_for_its_key() {
+    let mut plan = pair(0, &[0.0]);
+    plan.keys = vec![rustdaw_engine::PlanKey {
+        track: 1,
+        slot: 1,
+        source: 0,
+    }];
+    let (mut e, mut tx) = start(plan, TUNE, |tx| wait(tx, InsertTarget::Plan(0), 0));
+    let (mut input, ctl) = e.take_monitor().unwrap();
+    ctl.set_track(1, true);
+    assert_eq!(heard_after(&mut e, &mut input), WAIT);
+    live(&mut tx, TUNE, true);
+    assert_eq!(heard_after(&mut e, &mut input), 0);
+}
+
 #[test]
 fn a_monitored_track_with_live_still_waits_for_the_master_inserts() {
     let (mut e, mut tx, mut input, _ctl) = monitored(|tx| wait(tx, InsertTarget::Master, 0));

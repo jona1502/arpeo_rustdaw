@@ -54,6 +54,7 @@ fn external(name: &str) -> Slot {
             path: "/p/x.clap".into(),
             instance: 7,
             instrument: false,
+            cables: Default::default(),
         }),
     }
 }

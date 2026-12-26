@@ -5,7 +5,7 @@
 //! (das DSP gehört zu Spur A). Jede Änderung ist ein Projekt Edit mit `apply_project` und
 //! `revert_project`, den die Seite anwendet und als Ereignis meldet.
 
-use rustdaw_model::{INSERT_SLOTS, Project, Slot, Track, TrackId};
+use rustdaw_model::{INSERT_SLOTS, PluginCables, Project, Slot, Track, TrackId};
 
 use crate::history::{Commands, Edit};
 use crate::mixer::full::insert_move::SlotOrder;
@@ -359,7 +359,7 @@ pub struct MoveSlotEdit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InsertEdit {
     /// Einsetzen, Entfernen oder Bypass.
-    Set(SetSlotEdit),
+    Set(Box<SetSlotEdit>),
     /// Verschieben.
     Move(MoveSlotEdit),
 }
@@ -373,6 +373,17 @@ impl SetSlotEdit {
         {
             *slot = value.clone();
         }
+    }
+}
+
+fn cables(slot: &Slot) -> Option<&PluginCables> {
+    slot.external().map(|p| p.cables.as_ref())
+}
+
+fn plugin_name(slot: &Slot) -> &str {
+    match slot {
+        Slot::Plugin { name, .. } => name,
+        Slot::Empty => "",
     }
 }
 
@@ -397,6 +408,9 @@ impl Edit for SetSlotEdit {
             }
             (Slot::Plugin { name: plugin, .. }, Slot::Empty) => {
                 format!("{plugin} aus {name} entfernen")
+            }
+            (old, new) if cables(old) != cables(new) => {
+                format!("{} in {name} verkabeln", plugin_name(new))
             }
             (Slot::Plugin { name: plugin, .. }, Slot::Plugin { bypass: false, .. }) => {
                 format!("{plugin} in {name} nicht mehr umgehen")
@@ -558,8 +572,12 @@ pub fn action_edit(
     action: ChipAction,
 ) -> Option<InsertEdit> {
     match action {
-        ChipAction::ToggleBypass => bypass_edit(project, track, slot).map(InsertEdit::Set),
-        ChipAction::Remove => remove_edit(project, track, slot).map(InsertEdit::Set),
+        ChipAction::ToggleBypass => {
+            bypass_edit(project, track, slot).map(|e| InsertEdit::Set(Box::new(e)))
+        }
+        ChipAction::Remove => {
+            remove_edit(project, track, slot).map(|e| InsertEdit::Set(Box::new(e)))
+        }
         ChipAction::MoveLeft => move_edit(project, track, slot, Shift::Left).map(InsertEdit::Move),
         ChipAction::MoveRight => {
             move_edit(project, track, slot, Shift::Right).map(InsertEdit::Move)
@@ -611,6 +629,7 @@ mod tests {
             path: "/p/x.clap".into(),
             instance: 7,
             instrument: false,
+            cables: Default::default(),
         };
         let slot = Slot::Plugin {
             name: "X".into(),

@@ -305,6 +305,7 @@ fn a_plugin_parameter_follows_by_its_instance(cx: &mut TestAppContext) {
                         path: "/x.vst3".into(),
                         instance: 5,
                         instrument: false,
+                        cables: Default::default(),
                     }),
                 };
             });
@@ -479,6 +480,7 @@ fn no_jump_after_the_target_was_unreachable(cx: &mut TestAppContext) {
                         path: "/x.vst3".into(),
                         instance: 5,
                         instrument: false,
+                        cables: Default::default(),
                     }),
                 };
             });
