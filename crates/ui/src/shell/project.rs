@@ -28,6 +28,8 @@ use crate::step_grid::diff_steps;
 /// So lange nach einem Projektwechsel oder dem Umzug eines Effekts gehen die Reglerwerte noch einmal an die Engine: erst
 /// dann kennt die app die neuen Spuren sicher.
 const RESEND_AFTER: Duration = Duration::from_millis(400);
+/// So oft schaut das Schließen, ob ein abgebrochener Export fertig ist.
+const EXPORT_POLL: Duration = Duration::from_millis(20);
 
 /// So lange nach dem Verschieben bleiben die alten Dateien, nachdem die app den neuen Stand hat.
 const RELEASE_AFTER: Duration = Duration::from_secs(2);
@@ -239,7 +241,8 @@ impl Shell {
             self.say("Bitte warten, ein Dateivorgang läuft noch", cx);
             return false;
         }
-        if self.capturing || self.files.release.is_some() || self.is_unsaved(cx) {
+        let waits = self.capturing || self.is_rendering_export() || self.files.release.is_some();
+        if waits || self.is_unsaved(cx) {
             self.file_command(FileCommand::Close, cx);
             return false;
         }
@@ -614,7 +617,7 @@ async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindo
         FileCommand::Demo => replace_with(this, &command, loaded(demo_project()), cx).await,
         FileCommand::Open(path) => open(this, path, cx).await,
         FileCommand::Close => {
-            if confirm_leave(this, cx).await {
+            if stop_export(this, cx).await && confirm_leave(this, cx).await {
                 this.update_in(cx, |shell, window, cx| {
                     // Während der Frage kann eine Aufnahme begonnen haben.
                     match shell.blocked(&FileCommand::Close, cx) {
@@ -630,6 +633,35 @@ async fn run(this: &WeakEntity<Shell>, command: FileCommand, cx: &mut AsyncWindo
         }
         FileCommand::Recover => recover(this, cx).await,
     }
+}
+
+/// Fragt, ob ein laufender Export enden soll, und wartet, bis er seine halben Dateien weggeräumt
+/// hat. `false`, wenn er weiterlaufen soll.
+async fn stop_export(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> bool {
+    let running = |cx: &mut AsyncWindowContext| {
+        this.read_with(cx, |shell, _| shell.is_rendering_export())
+            .unwrap_or(false)
+    };
+    if !running(cx) {
+        return true;
+    }
+    let answer = cx.prompt(
+        PromptLevel::Warning,
+        "Der Export läuft noch",
+        Some("Beim Schließen wird er abgebrochen, es bleibt keine Datei zurück."),
+        &[
+            PromptButton::ok("Abbrechen und schließen"),
+            PromptButton::cancel("Weiter exportieren"),
+        ],
+    );
+    if !matches!(answer.await, Ok(0)) {
+        return false;
+    }
+    this.update(cx, |shell, _| shell.abort_export()).ok();
+    while running(cx) {
+        cx.background_executor().timer(EXPORT_POLL).await;
+    }
+    true
 }
 
 /// Meldet einen Fehler in einem Fenster und wartet, bis es zu ist.

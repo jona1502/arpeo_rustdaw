@@ -49,6 +49,18 @@ impl Shell {
         self.export.requested || self.export.dialog.is_some() || self.export.job.is_some()
     }
 
+    /// Ob gerade gerechnet oder geschrieben wird.
+    pub(super) fn is_rendering_export(&self) -> bool {
+        self.export.job.is_some()
+    }
+
+    /// Bittet den laufenden Export aufzuhören.
+    pub(super) fn abort_export(&self) {
+        if let Some(job) = &self.export.job {
+            job.cancel();
+        }
+    }
+
     /// Ein Export läuft oder ist gerade fertig, ohne dass wirklich einer rechnet.
     #[cfg(test)]
     pub(super) fn pretend_exporting(&mut self, job: Option<ExportProgress>) {
@@ -150,11 +162,7 @@ impl Shell {
                     shell.start_export(settings.clone(), window, cx)
                 }
                 ExportDialogEvent::ChooseDir => choose_dir(dialog.clone(), cx),
-                ExportDialogEvent::Abort => {
-                    if let Some(job) = &shell.export.job {
-                        job.cancel();
-                    }
-                }
+                ExportDialogEvent::Abort => shell.abort_export(),
                 ExportDialogEvent::Close => shell.close_export_dialog(window, cx),
             },
         );
