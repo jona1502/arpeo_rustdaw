@@ -1329,7 +1329,7 @@ impl BridgeCore {
         self.loudness_held = on;
     }
 
-    /// Start aus dem Stop oder Sprung: alle Messungen beginnen von vorn, außer bei "Werte
+    /// Start aus dem Stop oder Sprung in der Wiedergabe: alle Messungen beginnen von vorn, außer bei "Werte
     /// behalten". Steht der Schalter bei einem Messer auf dem Master, behält der ganze Master.
     fn restart_loudness(&mut self) {
         if self.loudness_held {
@@ -1547,8 +1547,15 @@ impl BridgeCore {
         if let Some(engine_cmd) = translate(cmd) {
             let _ = self.tx.send(engine_cmd);
         }
-        // Integrierte Lautheit und True Peak gelten ab Play aus dem Stop oder ab einem Sprung.
-        if matches!(cmd, Command::Seek { .. }) || (matches!(cmd, Command::Play) && !self.playing) {
+        // Integrierte Lautheit und True Peak gelten ab Play aus dem Stop oder ab einem Sprung in
+        // der Wiedergabe. Ein Sprung im Stop lässt sie stehen: Stop holt den Kopf an den Start
+        // zurück, danach zeigte die Messung nur noch den Rest im Ring und die Ausklänge.
+        let begins = match cmd {
+            Command::Play => !self.playing,
+            Command::Seek { .. } => self.playing,
+            _ => false,
+        };
+        if begins {
             self.restart_loudness();
         }
         match cmd {

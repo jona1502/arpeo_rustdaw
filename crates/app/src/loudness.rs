@@ -7,7 +7,7 @@
 //! und der Audio Thread wartet auf nichts.
 //!
 //! * **Zuruecksetzen.** Die integrierte Lautheit und der True Peak gelten seit dem letzten
-//!   Zuruecksetzen. `BridgeCore` setzt zurueck bei `Play` aus dem Stop, bei `Seek` und beim
+//!   Zuruecksetzen. `BridgeCore` setzt zurueck bei `Play` aus dem Stop, bei `Seek` in der Wiedergabe und beim
 //!   Wechsel der Engine (`adopt`, etwa nach einer anderen Rate). Der Wunsch geht ueber einen
 //!   Zaehler ([`LoudnessReader::request_reset`]), der Messthread fuehrt ihn bei seiner naechsten
 //!   Leerung aus, vor den neuen Frames. Frames, die schon im Ring lagen, zaehlen danach mit,

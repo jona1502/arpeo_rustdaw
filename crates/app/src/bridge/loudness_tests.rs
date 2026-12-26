@@ -176,7 +176,11 @@ fn a_removed_meter_is_gone_and_a_new_engine_gets_a_new_one() {
 fn the_values_survive_stop_and_the_return_to_the_start() {
     let (mut core, mut engine, _out) = setup(true);
     core.send(Command::Play);
-    render(&mut engine, 2.0);
+    // Lang genug, dass die halb stillen Blöcke am Stop kaum zählen. In Stücken, die der Ring fasst.
+    for _ in 0..9 {
+        render(&mut engine, 1.0);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let values = |core: &BridgeCore| {
         [(Some(TRACK), 2), (None, 1)].map(|(track, slot)| {
             let r = core.insert_loudness(track, slot).unwrap().reading;
