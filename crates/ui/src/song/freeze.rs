@@ -503,6 +503,31 @@ mod tests {
         f
     }
 
+    /// Automation der Effekte steckt in der Datei, die des Mixers wirkt live.
+    #[test]
+    fn the_hash_follows_the_automation_of_the_inserts_only() {
+        use rustdaw_model::{AutoLane, AutoMode, AutoTarget, LaneId, ParamId};
+        let p = project();
+        let id = TrackId(1);
+        let hash = |p: &Project| track_hash(p, id, &Leads::default());
+        let mut mixer = p.clone();
+        let volume = AutoLane::new(LaneId(1), AutoTarget::TrackVolume(id));
+        mixer.tracks[0].lanes.push(volume);
+        assert_eq!(hash(&mixer), hash(&p));
+        let target = AutoTarget::Insert {
+            track: id,
+            slot: 0,
+            param: ParamId(0),
+        };
+        let mut insert = p.clone();
+        insert.tracks[0]
+            .lanes
+            .push(AutoLane::new(LaneId(1), target));
+        assert_ne!(hash(&insert), hash(&p));
+        insert.tracks[0].lanes[0].mode = AutoMode::Off;
+        assert_eq!(hash(&insert), hash(&p), "ausgeschaltet wirkt sie nicht");
+    }
+
     #[test]
     fn the_hash_follows_clips_inserts_and_tempo_but_not_the_mixer() {
         let p = project();

@@ -772,6 +772,8 @@ mod clip_tempo_tests;
 mod export;
 #[cfg(test)]
 mod font_tests;
+#[cfg(test)]
+mod full_mixer_tests;
 mod insert_move;
 mod insert_open;
 #[cfg(test)]
