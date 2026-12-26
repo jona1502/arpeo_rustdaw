@@ -5,7 +5,7 @@ use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestCont
 use rustdaw_model::{Clip, ClipContent, Note, Rgb, Track, TrackKind};
 
 use super::*;
-use crate::link::RecordingLink;
+use crate::link::{LiveMsg, RecordingLink};
 use crate::mock::demo_rows;
 
 const BAR: u64 = 3840;
@@ -299,4 +299,157 @@ fn the_view_follows_the_playhead_like_the_timeline(cx: &mut TestAppContext) {
     shell.update(cx, |s, cx| s.piano.update(cx, |p, cx| p.toggle_follow(cx)));
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, cx| s.song_page.read(cx).follow_enabled(cx)));
+}
+
+/// Was die Engine bisher an Live Noten bekam, kurz geschrieben: `+60` und `-60` auf Spur 1.
+fn live(probe: &RecordingLink) -> Vec<String> {
+    let msgs = probe.live();
+    msgs.iter()
+        .map(|msg| match msg {
+            LiveMsg::On { track, pitch, .. } => format!("{track}+{pitch}"),
+            LiveMsg::Off { track, pitch } => format!("{track}-{pitch}"),
+            LiveMsg::AllOff { track } => format!("{track}aus"),
+        })
+        .collect()
+}
+
+/// Wartet, bis ein kurzer Anschlag sicher verklungen ist, und lässt die Uhr einmal laufen.
+fn ring_out(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    std::thread::sleep(crate::piano_roll::audition::MIN_SOUND + Duration::from_millis(20));
+    shell.update(cx, |s, cx| s.sync_typing(cx));
+    cx.run_until_parked();
+}
+
+/// Fensterpunkt auf der Klaviatur links.
+fn key(shell: &Entity<Shell>, cx: &mut VisualTestContext, pitch: u8) -> Point<Pixels> {
+    let grid = at(shell, cx, 0, pitch);
+    gpui::point(grid.x - px(40.0), grid.y)
+}
+
+#[gpui::test]
+fn a_click_on_a_key_plays_the_track_and_changes_nothing(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 0, BAR, quarters())], cx);
+    let before = undo_len(&shell, cx);
+    let spot = key(&shell, cx, 62);
+    cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+    assert_eq!(live(&probe), ["1+62"]);
+    cx.simulate_mouse_up(spot, MouseButton::Left, Modifiers::default());
+    ring_out(&shell, cx);
+    assert_eq!(live(&probe), ["1+62", "1-62"]);
+    assert_eq!(undo_len(&shell, cx), before);
+    // Angehört ist nicht gespielt: "MIDI erfassen" bekommt davon nichts.
+    assert!(shell.read_with(cx, |s, _| s.capture.is_empty()));
+}
+
+#[gpui::test]
+fn sweeping_over_the_keys_and_letting_go_outside_leaves_no_note(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 0, BAR, quarters())], cx);
+    let spots: Vec<_> = [60, 61, 62].map(|p| key(&shell, cx, p)).to_vec();
+    cx.simulate_mouse_down(spots[0], MouseButton::Left, Modifiers::default());
+    for spot in &spots[1..] {
+        cx.simulate_mouse_move(*spot, MouseButton::Left, Modifiers::default());
+    }
+    let outside = gpui::point(px(5.0), px(5.0));
+    cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    ring_out(&shell, cx);
+    assert_eq!(
+        live(&probe),
+        ["1+60", "1-60", "1+61", "1-61", "1+62", "1-62"]
+    );
+}
+
+#[gpui::test]
+fn placing_and_moving_a_note_plays_each_pitch_once(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 0, BAR, vec![])], cx);
+    let spot = at(&shell, cx, 1000, 60);
+    double_click(cx, spot);
+    ring_out(&shell, cx);
+    assert_eq!(live(&probe), ["1+60", "1-60"]);
+    let path: Vec<_> = [(1000, 60), (1400, 60), (1400, 61), (1900, 61), (1900, 62)]
+        .map(|(tick, pitch)| at(&shell, cx, tick, pitch))
+        .to_vec();
+    cx.simulate_mouse_down(path[0], MouseButton::Left, Modifiers::default());
+    for spot in &path[1..] {
+        cx.simulate_mouse_move(*spot, MouseButton::Left, Modifiers::default());
+    }
+    cx.simulate_mouse_up(path[4], MouseButton::Left, Modifiers::default());
+    ring_out(&shell, cx);
+    assert_eq!(
+        live(&probe)[2..],
+        ["1+60", "1-60", "1+61", "1-61", "1+62", "1-62"]
+    );
+    assert_eq!(stored(&shell, cx, 0).1[0].pitch, 62);
+}
+
+#[gpui::test]
+fn hiding_the_roll_or_leaving_the_clip_ends_a_held_note(cx: &mut TestAppContext) {
+    let clips = vec![clip(1, 0, BAR, quarters()), clip(2, 2 * BAR, BAR, vec![])];
+    let (shell, probe, cx) = open(clips, cx);
+    let spot = key(&shell, cx, 60);
+    // Reiter weg, während die Maustaste noch gedrückt ist.
+    cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+    shell.update(cx, |s, cx| {
+        s.show_bottom_tab(BottomTab::Mixer, cx);
+        s.sync_typing(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(live(&probe), ["1+60", "1-60"]);
+    shell.update(cx, |s, cx| s.open_piano_roll(cx));
+    draw(cx);
+    cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+    shell.update(cx, |s, cx| {
+        let track = s.song_page.read(cx).project().tracks[1].id;
+        s.song_page
+            .update(cx, |page, cx| page.select_clip(track, ClipId(2), cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(live(&probe).last().map(String::as_str), Some("1-60"));
+    // Ein neues Projekt hat die Spur nicht mehr, sein Plan beendet alle Stimmen in der Engine.
+    cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+    shell.update(cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| *p = Project::new("Neu"))
+        });
+    });
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, cx| s.piano.read(cx).is_auditioning()));
+}
+
+#[gpui::test]
+fn the_switch_silences_the_roll_and_is_remembered(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 0, BAR, quarters())], cx);
+    let button = cx
+        .debug_bounds("piano-audition")
+        .expect("Schalter")
+        .center();
+    assert!(
+        shell.read_with(cx, |s, _| s.prefs.note_audition()),
+        "Vorgabe an"
+    );
+    cx.simulate_click(button, Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shell.read_with(cx, |s, _| s.prefs.note_audition()));
+    let spot = key(&shell, cx, 60);
+    cx.simulate_click(spot, Modifiers::default());
+    assert!(live(&probe).is_empty());
+    let prefs = Rc::new(crate::prefs::MemoryPreferences::default());
+    shell.update(cx, |s, cx| s.set_preferences(prefs, cx));
+    cx.simulate_click(spot, Modifiers::default());
+    assert_eq!(live(&probe), ["1+60"], "die Einstellung gilt beim Start");
+}
+
+#[gpui::test]
+fn the_new_plan_waits_until_the_note_has_sounded(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(vec![clip(1, 0, BAR, vec![])], cx);
+    let spot = at(&shell, cx, 0, 60);
+    double_click(cx, spot);
+    // Der Tausch des Plans beendet in der Engine alle Stimmen, auch die der neuen Note.
+    let current = |s: &mut Shell, cx: &mut Context<Shell>| {
+        s.publish_song(Instant::now() + Duration::from_secs(1), cx);
+        let key = s.song_key(cx);
+        s.song_feed.is_current(key)
+    };
+    assert!(!shell.update(cx, current));
+    ring_out(&shell, cx);
+    assert!(shell.update(cx, current));
 }

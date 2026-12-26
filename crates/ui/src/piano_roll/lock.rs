@@ -100,6 +100,23 @@ mod tests {
     use crate::timeline::viewport::Snap;
     use rustdaw_model::{Tick, TimeSig};
 
+    #[test]
+    fn the_heard_pitch_is_the_one_the_note_gets() {
+        let group = [n(0, 60), n(0, 120)];
+        for lock in [None, Some(c_major())] {
+            for delta in [-70, -3, 0, 1, 2, 30] {
+                let moved = move_notes_locked(&group, &[0, 1], 0, delta, grid(), lock);
+                let mut heard: Vec<u8> = group
+                    .iter()
+                    .map(|note| moved_pitch(&group, note.pitch, delta, lock))
+                    .collect();
+                heard.sort_unstable();
+                let real: Vec<u8> = moved.iter().map(|note| note.pitch).collect();
+                assert_eq!(heard, real, "{delta} {lock:?}");
+            }
+        }
+    }
+
     fn n(start: u64, pitch: u8) -> Note {
         Note {
             start: Tick(start),

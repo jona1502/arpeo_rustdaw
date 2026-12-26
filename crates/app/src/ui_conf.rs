@@ -847,6 +847,16 @@ mod file_prefs {
         }
 
         #[test]
+        fn hearing_notes_defaults_to_on_and_persists() {
+            let dir = TempDir::new("prefs-audition");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert!(prefs.note_audition());
+            prefs.set_note_audition(false);
+            assert!(!FilePreferences::open(Some(path)).note_audition());
+        }
+
+        #[test]
         fn grid_settings_without_a_path_stay_in_memory() {
             use rustdaw_ui::timeline::viewport::Snap;
             let prefs = FilePreferences::open(None);
@@ -1104,6 +1114,19 @@ mod tests {
             assert_eq!((loaded.conf, loaded.warnings.len()), (conf, 0));
         }
         assert_eq!(parse("advanced_effects=halb\n").warnings.len(), 1);
+    }
+
+    #[test]
+    fn hearing_notes_round_trips() {
+        for on in [true, false] {
+            let conf = UiConf {
+                note_audition: Some(on),
+                ..UiConf::default()
+            };
+            let loaded = parse(&render(&conf));
+            assert_eq!((loaded.conf, loaded.warnings.len()), (conf, 0));
+        }
+        assert_eq!(parse("note_audition=halb\n").warnings.len(), 1);
     }
 
     #[test]
