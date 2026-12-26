@@ -453,3 +453,17 @@ fn the_new_plan_waits_until_the_note_has_sounded(cx: &mut TestAppContext) {
     ring_out(&shell, cx);
     assert!(shell.update(cx, current));
 }
+
+#[gpui::test]
+fn in_a_narrow_window_every_button_of_the_header_stays_in_view(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(vec![clip(1, 0, BAR, quarters())], cx);
+    for width in [1100.0, 1280.0, 1900.0] {
+        cx.simulate_resize(gpui::size(px(width), px(900.0)));
+        draw(cx);
+        let last = cx.debug_bounds("piano-names").expect("letzter Knopf");
+        assert!(last.right() <= px(width), "{width}: {last:?}");
+        // Und die Leiste verdeckt das Raster nicht.
+        let ruler = shell.read_with(cx, |s, cx| s.piano.read(cx).ruler_y());
+        assert!(last.bottom() <= ruler, "{width}: {last:?} über {ruler:?}");
+    }
+}
