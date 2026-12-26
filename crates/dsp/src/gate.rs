@@ -67,16 +67,14 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
-    /// Groesster Pegel je Stueck von [`PART_SECS`], das aelteste zuerst.
-    parts: [f32; PARTS],
+    /// Der letzte Verlauf in Stuecken von [`PART_SECS`], das aelteste zuerst.
+    parts: [Past; PARTS],
     part_samples: u32,
     part_left: u32,
-    /// Groesster Pegel im laufenden Stueck.
-    part: f32,
-    /// Groesster Pegel der Stuecke vor [`RISE_PARTS`].
-    before: f32,
-    /// So lange gilt ein Anschlag, in Samples. Er oeffnet immer so schnell wie eingestellt.
-    hit_left: u32,
+    /// Das laufende Stueck.
+    part: Past,
+    /// Alle Stuecke vor [`RISE_PARTS`] zusammen.
+    before: Past,
     /// So lange gilt ein Regler noch als gerade gedreht, in Samples.
     turned: u32,
     /// Die Absenkung geht wegen eines gedrehten Reglers zurueck, nicht wegen eines Anschlags.
@@ -87,21 +85,68 @@ pub struct Gate {
 
 /// So lange nach dem Drehen oeffnet das Gate fuer einen anliegenden Ton weich, in Sekunden.
 const TURNED_SECS: f32 = 0.05;
-/// Der Pegel von eben, an dem sich ein Anschlag zeigt, in Stuecken dieser Laenge in Sekunden.
-const PART_SECS: f32 = 0.002;
-const PARTS: usize = 16;
-/// Die juengsten Stuecke zaehlen nicht zu eben: so lange, 10 ms, darf ein Anschlag ansteigen. Die
-/// 22 ms davor sind laenger als die halbe Schwingung eines tiefen Tons, sonst gaelte jede als
-/// Anschlag.
-const RISE_PARTS: usize = 5;
-/// So lange gilt ein Anschlag nach dem letzten Anstieg, in Sekunden.
-const HIT_SECS: f32 = 0.02;
-/// Um so viel lauter als eben ist ein Anschlag, 1 dB.
-const HIT: f32 = 1.12;
+/// Laenge eines Stuecks des Verlaufs in Sekunden und ihre Zahl, zusammen 70 ms. Das reicht ueber
+/// tiefe Toene und die Schwebung eines Akkords.
+const PART_SECS: f32 = 0.005;
+const PARTS: usize = 14;
+/// Die juengsten Stuecke zaehlen nicht: so lange, 10 ms, darf ein Anschlag ansteigen.
+const RISE_PARTS: usize = 2;
 /// Kuerzester Anstieg dabei in Millisekunden.
 const SOFT_ATTACK_MS: f32 = 20.0;
 
+/// Hoechster Pegel und hoechste Schwelle in dB, solange das Gate zu war.
+#[derive(Clone, Copy)]
+struct Past {
+    level: f32,
+    threshold: f32,
+}
+
+impl Past {
+    const NONE: Self = Self {
+        level: f32::NEG_INFINITY,
+        threshold: f32::NEG_INFINITY,
+    };
+
+    fn max(self, other: Self) -> Self {
+        Self {
+            level: self.level.max(other.level),
+            threshold: self.threshold.max(other.threshold),
+        }
+    }
+}
+
 impl Gate {
+    /// Ob die Schwelle zum Signal kam und nicht das Signal zur Schwelle: sie hat sich seit eben
+    /// weiter gesenkt, als der Pegel gestiegen ist. Bei stehender Schwelle also nie.
+    fn threshold_came(&self, level_db: f32) -> bool {
+        let sunk = self.before.threshold - self.threshold_db;
+        sunk > (level_db - self.before.level).max(0.0)
+    }
+
+    /// Vergisst den Verlauf.
+    fn forget(&mut self) {
+        self.parts = [Past::NONE; PARTS];
+        self.part = Past::NONE;
+        self.before = Past::NONE;
+    }
+
+    /// Schreibt den Verlauf fort.
+    fn remember(&mut self, level: f32) {
+        if !self.open {
+            let threshold = self.threshold_db;
+            self.part = self.part.max(Past { level, threshold });
+        }
+        self.part_left = self.part_left.saturating_sub(1);
+        if self.part_left == 0 {
+            self.part_left = self.part_samples;
+            self.parts.rotate_left(1);
+            self.parts[PARTS - 1] = self.part;
+            self.part = Past::NONE;
+            let old = self.parts.iter().take(PARTS - RISE_PARTS);
+            self.before = old.fold(Past::NONE, |a, &b| a.max(b));
+        }
+    }
+
     /// Setzt einen Wert der Kennlinie und merkt sich, dass er sich bewegt hat.
     fn turn(&mut self, slot: fn(&mut Self) -> &mut f32, value: f32, lo: f32, hi: f32) {
         let before = *slot(self);
@@ -145,12 +190,11 @@ impl Gate {
             open: false,
             hold_left: 0,
             reduction_db: MAX_RANGE_DB,
-            parts: [0.0; PARTS],
+            parts: [Past::NONE; PARTS],
             part_samples: 1,
             part_left: 1,
-            part: 0.0,
-            before: 0.0,
-            hit_left: 0,
+            part: Past::NONE,
+            before: Past::NONE,
             turned: 0,
             soft: false,
             primed: false,
@@ -162,7 +206,7 @@ impl Gate {
 
     /// Schwelle in dB, begrenzt auf -80 bis 0.
     pub fn set_threshold_db(&mut self, db: f32) {
-        self.turn(|g| &mut g.threshold_db, db, -80.0, 0.0);
+        set_clamped(&mut self.threshold_db, db, -80.0, 0.0);
     }
 
     /// Tiefe in dB (0 bis 80): so weit senkt das geschlossene Gate ab.
@@ -198,7 +242,7 @@ impl Gate {
 
     /// Hysterese in dB (0 bis 24): das Gate schliesst erst so weit unter der Schwelle.
     pub fn set_hysteresis_db(&mut self, db: f32) {
-        self.turn(|g| &mut g.hysteresis_db, db, 0.0, 24.0);
+        set_clamped(&mut self.hysteresis_db, db, 0.0, 24.0);
     }
 
     /// Hochpass im Detektor in Hz (20 bis 2000), 0 oder weniger schaltet ihn aus.
@@ -299,21 +343,7 @@ impl Gate {
         let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
 
         self.turned = self.turned.saturating_sub(1);
-        self.hit_left = self.hit_left.saturating_sub(1);
-        self.part = self.part.max(self.env);
-        self.part_left = self.part_left.saturating_sub(1);
-        if self.part_left == 0 {
-            self.part_left = self.part_samples;
-            self.parts.rotate_left(1);
-            self.parts[PARTS - 1] = self.part;
-            self.part = 0.0;
-            let old = self.parts.iter().take(PARTS - RISE_PARTS);
-            self.before = old.fold(0.0, |a, &v| a.max(v));
-        }
-        if self.env > self.before * HIT {
-            self.hit_left = (HIT_SECS * self.sr) as u32;
-        }
-
+        let came = !self.open && self.threshold_came(level_db);
         // Zustand offen/zu mit Hysterese und Haltezeit.
         if self.open {
             if level_db >= self.threshold_db - self.hysteresis_db {
@@ -325,6 +355,12 @@ impl Gate {
             }
         } else if level_db > self.threshold_db {
             self.open = true;
+            // Was hier entschieden ist, gilt fuer die ganze Bewegung.
+            self.soft = came;
+            if !came {
+                // Der naechste Vergleich soll nicht den Anlauf dieses Anschlags sehen.
+                self.forget();
+            }
         }
 
         // Ziel der Absenkung (>= 0 dB) und Weg dorthin mit fester Steigung.
@@ -336,14 +372,11 @@ impl Gate {
             ((self.threshold_db - level_db) * (self.ratio - 1.0)).clamp(0.0, self.range_db)
         };
         self.primed = true;
-        // Weich, wenn der Regler oeffnet und kein Anschlag, dann bis zum Ende der Bewegung.
-        if self.hit_left > 0 {
-            self.soft = false;
-        } else if self.turned > 0 {
-            self.soft = true;
-        } else if self.reduction_db <= target {
-            self.soft = false;
+        if !self.open {
+            // Tiefe und Verhaeltnis bewegen nur das geschlossene Gate.
+            self.soft = came || self.turned > 0;
         }
+        self.remember(level_db);
         self.reduction_db = if target < self.reduction_db {
             let step = if self.soft {
                 self.attack_step.min(self.soft_step)
@@ -374,11 +407,8 @@ impl Effect for Gate {
         self.env = 0.0;
         self.open = false;
         self.hold_left = 0;
-        self.parts = [0.0; PARTS];
+        self.forget();
         self.part_left = self.part_samples;
-        self.part = 0.0;
-        self.before = 0.0;
-        self.hit_left = 0;
         self.turned = 0;
         self.soft = false;
         self.primed = false;
