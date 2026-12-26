@@ -32,7 +32,8 @@
 //! Knopf "Humanisieren…" den zum Humanisieren, Strg+L und "Legato…" den für Legato und Längen
 //! auf Rasterlänge. "Arp…" macht aus Akkorden ein Arpeggio (Muster, Rate, Gate, Oktaven),
 //! "Strum…" fächert Akkorde auf (Richtung, Versatz in ms über die Tempo Karte oder in Ticks,
-//! Velocity pro Note). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
+//! Velocity pro Note). Ein Rechtsklick auf eine Note öffnet das Menü zum Zerteilen in 2, 3, 4, 6
+//! oder 8 gleiche Teile (Alt mit der Ziffer, Logik in [`super::tools::split`]). Jeder Dialog gilt für die Auswahl, ohne Auswahl für alle Noten, und ist
 //! ein Undo Schritt (Logik in [`super::tools`], Verdrahtung in `tools`). In der Velocity Spur
 //! zieht Alt eine Linie, die Noten darunter folgen ihr, und ein Rechtsklick öffnet das Menü
 //! mit Skalieren, Festsetzen, Crescendo und Decrescendo. Mit Fokus
@@ -303,6 +304,8 @@ pub struct PianoRollView {
     tool_open: Option<ToolKind>,
     /// Fensterposition des offenen Kontextmenüs der Velocity Spur.
     lane_menu: Option<Point<Pixels>>,
+    /// Fensterposition des offenen Kontextmenüs der gewählten Noten.
+    note_menu: Option<Point<Pixels>>,
     /// Tempo Karte des Projekts, Strum rechnet damit Millisekunden in Ticks um.
     tempo: TempoMap,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -358,6 +361,7 @@ impl PianoRollView {
             tools: ToolSettings::default(),
             tool_open: None,
             lane_menu: None,
+            note_menu: None,
             tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -640,7 +644,7 @@ impl Render for PianoRollView {
         };
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);
-        let lane_menu = self.lane_menu_view(cx);
+        let menu = self.menu_view(cx);
         let lane_title = self.lane_title();
         let bounds = self.bounds.clone();
         let resizing = self.clip_drag.is_some()
@@ -689,6 +693,6 @@ impl Render for PianoRollView {
             )
             .children(lane_title)
             .children(dialog)
-            .children(lane_menu)
+            .children(menu)
     }
 }

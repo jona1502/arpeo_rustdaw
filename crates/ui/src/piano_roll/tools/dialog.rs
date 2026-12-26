@@ -8,6 +8,7 @@ use super::arp::{ArpOptions, ArpPattern, ArpRate, MAX_GATE, MAX_OCTAVES, MIN_GAT
 use super::humanize::{HumanizeOptions, humanize};
 use super::legato::{legato, set_lengths};
 use super::quantize::{QuantizeOptions, QuantizeTarget, quantize_with};
+use super::split::{PARTS, split};
 use super::strum::{
     MAX_MILLIS, MAX_SLOPE, MAX_TICKS, SongTime, StrumCurve, StrumDirection, StrumOptions,
     StrumUnit, strum,
@@ -51,6 +52,8 @@ pub enum ToolKind {
     Arp,
     /// Akkorde zeitlich auffächern.
     Strum,
+    /// Noten in gleiche Teile schneiden.
+    Split,
 }
 
 /// Was der Legato Dialog tut.
@@ -124,6 +127,8 @@ pub struct ToolSettings {
     pub strum_slope: i8,
     /// Verlauf der Anschlagzeiten beim Strum.
     pub strum_curve: StrumCurve,
+    /// Teile je Note beim Zerteilen, eine von [`PARTS`].
+    pub split_parts: u8,
 }
 
 impl Default for ToolSettings {
@@ -154,6 +159,7 @@ impl Default for ToolSettings {
             strum_ticks: 20,
             strum_slope: 0,
             strum_curve: StrumCurve::Linear,
+            split_parts: 2,
         }
     }
 }
@@ -171,6 +177,7 @@ impl ToolKind {
             ToolKind::Legato => "Legato und Längen",
             ToolKind::Arp => "Arpeggio",
             ToolKind::Strum => "Strum",
+            ToolKind::Split => "Noten zerteilen",
         }
     }
 }
@@ -270,6 +277,7 @@ impl ToolSettings {
                 row("Velocity pro Note", signed(self.strum_slope)),
                 row("Verlauf", self.strum_curve.label().to_owned()),
             ],
+            ToolKind::Split => vec![row("Teile je Note", self.split_parts.to_string())],
         };
         if has_selection && matches!(kind, ToolKind::Quantize | ToolKind::Humanize) {
             rows.push(only);
@@ -401,6 +409,7 @@ impl ToolSettings {
             (ToolKind::Strum, 4) => {
                 self.strum_curve = cycle(&StrumCurve::ALL, self.strum_curve, sign);
             }
+            (ToolKind::Split, 0) => self.split_parts = cycle(&PARTS, self.split_parts, sign),
             _ => {}
         }
     }
@@ -537,6 +546,10 @@ impl ToolSettings {
                     NotesEdit::STRUM,
                 )
             }
+            ToolKind::Split => (
+                split(notes, &on_selection, self.split_parts),
+                NotesEdit::SPLIT,
+            ),
         };
         (edited.notes != notes).then_some((edited, label))
     }

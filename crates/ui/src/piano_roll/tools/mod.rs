@@ -1,6 +1,6 @@
 //! Werkzeuge der Piano Roll: Quantisieren mit Stärke und Swing, Humanisieren, Velocity
-//! Werkzeuge, Legato, Arpeggio und Strum. Reine Logik ohne gpui, die Ansicht macht aus dem Ergebnis ein
-//! [`super::NotesEdit`].
+//! Werkzeuge, Legato, Arpeggio, Strum und Zerteilen. Reine Logik ohne gpui, die Ansicht macht aus
+//! dem Ergebnis ein [`super::NotesEdit`].
 //!
 //! Jede Funktion bekommt die (sortierte) Notenliste, die Indizes der zu ändernden Noten
 //! (`targets`) und die Indizes der aktuellen Auswahl (`selected`) und liefert eine neue,
@@ -15,6 +15,7 @@ pub mod dialog;
 pub mod humanize;
 pub mod legato;
 pub mod quantize;
+pub mod split;
 pub mod strum;
 pub mod velocity;
 

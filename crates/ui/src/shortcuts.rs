@@ -67,6 +67,14 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Strg+V", "Einfügen (bei Schritteingabe am Cursor)"),
             ("Strg+D", "Auswahl direkt hinter sich duplizieren"),
             (
+                "Alt+2 / Alt+3 / Alt+4 / Alt+6 / Alt+8",
+                "Gewählte Noten in gleiche Teile schneiden",
+            ),
+            (
+                "Rechtsklick auf eine Note",
+                "Menü: in 2, 3, 4, 6 oder 8 Teile schneiden",
+            ),
+            (
                 "Ziehen im leeren Raster",
                 "Gummiband: Noten im Rechteck wählen (mit Umschalt zur Auswahl hinzufügen)",
             ),

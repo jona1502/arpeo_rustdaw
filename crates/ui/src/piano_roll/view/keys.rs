@@ -11,6 +11,7 @@ use super::super::geometry::indices_of;
 use super::super::lock::active;
 use super::super::notes::{delete_notes, quantize};
 use super::super::tools::dialog::ToolKind;
+use super::super::tools::split::parts_of;
 use super::{NotesEdit, PianoRollView};
 
 /// Stärke in Prozent beim Quantisieren mit `q`.
@@ -182,7 +183,7 @@ impl PianoRollView {
     pub(super) fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
-        if self.tool_open.is_some() || self.lane_menu.is_some() {
+        if self.tool_open.is_some() || self.menu_open() {
             // Ein offener Dialog oder ein Menü nimmt Escape und Enter, sonst nichts.
             match key {
                 "escape" => {
@@ -198,6 +199,14 @@ impl PianoRollView {
             if self.cancel_drag(cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if m.alt
+            && !(m.control || m.shift || m.platform)
+            && let Some(parts) = parts_of(key)
+        {
+            self.split_selected(parts, cx);
+            cx.stop_propagation();
             return;
         }
         if m.alt

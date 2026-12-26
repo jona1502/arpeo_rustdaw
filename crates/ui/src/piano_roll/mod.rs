@@ -77,6 +77,8 @@ impl NotesEdit {
     pub const ARP: &'static str = "Arpeggio";
     /// Label für [`tools::strum::strum`].
     pub const STRUM: &'static str = "Strum";
+    /// Label für [`tools::split::split`].
+    pub const SPLIT: &'static str = "Noten zerteilen";
     /// Label für "An Skala anpassen" (`PianoRollView::snap_to_scale`).
     pub const SCALE_SNAP: &'static str = "An Skala anpassen";
 
