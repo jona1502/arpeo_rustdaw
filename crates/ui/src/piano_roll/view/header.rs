@@ -12,13 +12,33 @@ use super::super::tools::dialog::ToolKind;
 use super::PianoRollView;
 use crate::design::{FONT_CHIP, FONT_SMALL};
 
-/// Höhe der Kopfleiste mit den Auswahlknöpfen.
-pub(super) const HEADER_H: f32 = 26.0;
+/// Höhe einer Zeile der Kopfleiste.
+const HEADER_ROW_H: f32 = 26.0;
+/// So breit ist die Kopfleiste in einer Zeile, darunter bricht sie in zwei um.
+const HEADER_ONE_ROW_W: f32 = 1500.0;
+/// So viel mehr braucht sie bei Schritteingabe oder Tastaturklavier.
+const HEADER_MODE_W: f32 = 260.0;
 
 /// Breite von Spur und Instrument, längere Namen sind abgeschnitten.
 const TITLE_MAX_W: f32 = 240.0;
 
 impl PianoRollView {
+    /// Höhe der Kopfleiste. In einem schmalen Fenster hat sie zwei Zeilen, sonst wären die letzten
+    /// Knöpfe nicht zu erreichen.
+    pub(super) fn header_h(&self) -> f32 {
+        let width = self.bounds.get().size.width.as_f32();
+        let mode = if self.step_mode || self.typing_mode {
+            HEADER_MODE_W
+        } else {
+            0.0
+        };
+        if width > 0.0 && width < HEADER_ONE_ROW_W + mode {
+            2.0 * HEADER_ROW_H
+        } else {
+            HEADER_ROW_H
+        }
+    }
+
     /// Kopfleiste mit den Auswahlknöpfen. Jeder Klick schaltet den Wert weiter.
     pub(super) fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = self.theme;
@@ -28,10 +48,14 @@ impl PianoRollView {
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap(px(6.0))
+            .content_center()
+            .gap_x(px(6.0))
+            .gap_y(px(4.0))
             .px(px(8.0))
-            .h(px(HEADER_H))
+            .h(px(self.header_h()))
+            .overflow_hidden()
             .flex_none()
             .bg(Hsla::from(t.panel))
             .border_b_1()
@@ -95,9 +119,13 @@ impl PianoRollView {
             .when(self.step_mode, |d| d.child(self.octave_label()))
             .when(self.typing_mode, |d| d.child(self.typing_label()))
             .child(
-                self.styled_button("Namen".to_owned(), self.show_names, cx, |v, _| {
-                    v.show_names = !v.show_names
-                }),
+                div()
+                    .debug_selector(|| "piano-names".into())
+                    .child(
+                        self.styled_button("Namen".to_owned(), self.show_names, cx, |v, _| {
+                            v.show_names = !v.show_names
+                        }),
+                    ),
             )
     }
 
@@ -163,7 +191,7 @@ impl PianoRollView {
             .flex()
             .items_center()
             .px(px(8.0))
-            .h(px(HEADER_H - 6.0))
+            .h(px(HEADER_ROW_H - 6.0))
             .rounded(px(4.0))
             .bg(Hsla::from(bg))
             .border_1()
@@ -236,7 +264,7 @@ impl PianoRollView {
             .flex()
             .items_center()
             .px(px(8.0))
-            .h(px(HEADER_H - 6.0))
+            .h(px(HEADER_ROW_H - 6.0))
             .rounded(px(4.0))
             .bg(Hsla::from(bg))
             .border_1()

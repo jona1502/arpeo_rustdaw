@@ -14,7 +14,6 @@ use super::super::notes::hit_test;
 use super::super::tools::dialog::ToolKind;
 use super::super::tools::split::{PARTS, split};
 use super::super::tools::strum::SongTime;
-use super::header::HEADER_H;
 use super::{NotesEdit, PianoRollView};
 use crate::design::{FIELD_RADIUS, FONT_SMALL};
 
@@ -140,7 +139,7 @@ impl PianoRollView {
         let rows = self.tools.rows(kind, !self.selected.is_empty());
         let mut panel = panel_frame(self)
             .absolute()
-            .top(px(HEADER_H + DIALOG_GAP))
+            .top(px(self.header_h() + DIALOG_GAP))
             .right(px(DIALOG_GAP))
             .w(px(DIALOG_W))
             .child(
