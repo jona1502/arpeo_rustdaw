@@ -2,8 +2,8 @@
 //! exportieren lässt, ohne gpui. Das Rechnen und Schreiben erledigt die app ([`Exporter`]).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rustdaw_model::{Project, Slot, TrackId};
 
@@ -22,6 +22,90 @@ pub enum ExportRange {
     Song,
     /// Der Loop Bereich der Zeitleiste.
     Loop,
+}
+
+/// Welche Dateien entstehen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExportContent {
+    /// Der fertige Song in einer Datei.
+    #[default]
+    Song,
+    /// Dazu eine Datei je Spur.
+    SongAndStems,
+    /// Nur eine Datei je Spur.
+    Stems,
+}
+
+impl ExportContent {
+    /// Alle Möglichkeiten in der Reihenfolge des Fensters.
+    pub const ALL: [ExportContent; 3] = [Self::Song, Self::SongAndStems, Self::Stems];
+
+    /// Name im Fenster.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Song => "Song",
+            Self::SongAndStems => "Song und Stems",
+            Self::Stems => "Nur Stems",
+        }
+    }
+
+    /// Ob der fertige Song dabei ist.
+    pub fn song(self) -> bool {
+        self != Self::Stems
+    }
+
+    /// Ob Stems dabei sind.
+    pub fn stems(self) -> bool {
+        self != Self::Song
+    }
+}
+
+/// Wie eine Spur im Song gerade klingt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StemState {
+    /// Zu hören.
+    Heard,
+    /// Stumm geschaltet.
+    Muted,
+    /// Eine andere Spur steht auf Solo.
+    NotSolo,
+    /// Ohne Inhalt.
+    Empty,
+}
+
+/// Eine Spur in der Auswahl der Stems.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StemChoice {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Ihr Name.
+    pub name: String,
+    /// Wie sie gerade klingt.
+    pub state: StemState,
+    /// Ob sie eigenen Inhalt hat, nur dann geht sie ohne Effekte.
+    pub own: bool,
+    /// Ob sie eingefroren ist, ihre Effekte stecken dann schon im Klang.
+    pub frozen: bool,
+}
+
+impl StemChoice {
+    /// Ob es von ihr eine Datei geben kann, ohne Effekte (`dry`) oder mit.
+    pub fn possible(&self, dry: bool) -> bool {
+        self.state != StemState::Empty && (self.own || !dry)
+    }
+
+    /// Hinweis neben dem Namen.
+    pub fn note(&self, dry: bool) -> Option<&'static str> {
+        match self.state {
+            StemState::Empty => Some("leer"),
+            _ if dry && !self.own => Some("Bus, nur mit Effekten"),
+            StemState::Muted => Some("stumm"),
+            StemState::NotSolo => Some("nicht im Solo"),
+            StemState::Heard if dry && self.frozen => Some("eingefroren, mit Effekten"),
+            StemState::Heard if !self.own => Some("Bus, enthält die Spuren darin"),
+            StemState::Heard => None,
+        }
+    }
 }
 
 /// Auflösung der Datei.
@@ -155,8 +239,12 @@ pub struct ExportSettings {
     pub dither: bool,
     /// Ausklang der Effekte hinter dem Bereich.
     pub tail: bool,
-    /// Zusätzlich eine Datei je Spur.
-    pub stems: bool,
+    /// Der Song, die Stems oder beides.
+    pub content: ExportContent,
+    /// Die Spuren, die einen Stem bekommen.
+    pub stem_tracks: Vec<TrackId>,
+    /// Stems ohne Effekte: vor Inserts und Fader, ein Instrument bleibt.
+    pub dry: bool,
     /// Zielordner.
     pub dir: PathBuf,
     /// Name ohne Endung und ohne Angabe des Formats.
@@ -174,7 +262,9 @@ impl ExportSettings {
             bitrate: ExportBitrate::default(),
             dither: true,
             tail: true,
-            stems: false,
+            content: ExportContent::default(),
+            stem_tracks: Vec::new(),
+            dry: false,
             dir,
             name,
         }
@@ -203,6 +293,11 @@ impl ExportSettings {
     /// Der Dateiname mit Endung.
     pub fn file_name(&self) -> String {
         format!("{}.{}", self.file_stem(), self.format.extension())
+    }
+
+    /// Der Ordner der Stems im Zielordner.
+    pub fn stem_folder(&self) -> String {
+        format!("{} Stems", self.name.trim())
     }
 
     /// Der Dateiname ohne Endung: Name, Rate und Auflösung oder Bitrate.
@@ -234,7 +329,7 @@ pub struct ExportRequest {
     pub settings: ExportSettings,
 }
 
-/// Fortschritt (0 bis 1) und Abbruch, geteilt mit dem Hintergrund Thread.
+/// Fortschritt (0 bis 1), woran gerade gerechnet wird, und Abbruch, geteilt mit dem Hintergrund Thread.
 #[derive(Clone, Debug, Default)]
 pub struct ExportProgress(Arc<ProgressState>);
 
@@ -242,6 +337,7 @@ pub struct ExportProgress(Arc<ProgressState>);
 struct ProgressState {
     fraction: AtomicU32,
     cancelled: AtomicBool,
+    step: Mutex<String>,
 }
 
 impl ExportProgress {
@@ -263,6 +359,17 @@ impl ExportProgress {
     /// Der Fortschritt.
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.fraction.load(Ordering::Relaxed))
+    }
+
+    /// Sagt, woran gerade gerechnet wird, etwa "Stem 2 von 5: Kick".
+    pub fn set_step(&self, step: String) {
+        *self.0.step.lock().unwrap_or_else(|e| e.into_inner()) = step;
+    }
+
+    /// Woran gerade gerechnet wird, leer am Anfang.
+    pub fn step(&self) -> String {
+        let step = self.0.step.lock().unwrap_or_else(|e| e.into_inner());
+        step.clone()
     }
 
     /// Bittet den Export aufzuhören.
@@ -325,7 +432,9 @@ pub trait Exporter: Send + Sync {
     fn missing(&self, _format: ExportFormat) -> Option<String> {
         None
     }
-    /// Exportiert und liefert die geschriebenen Dateien. Nach einem Abbruch
+    /// Alle Spuren des Songs für die Auswahl der Stems, in ihrer Reihenfolge.
+    fn stem_choices(&self, request: &ExportRequest) -> Vec<StemChoice>;
+    /// Exportiert und liefert die geschriebenen Dateien, erst den Song, dann die Stems. Nach einem Abbruch
     /// ([`ExportProgress::cancel`]) oder Fehler liegt nichts da.
     fn export(
         &self,
@@ -349,6 +458,10 @@ impl Exporter for NoExporter {
 
     fn default_name(&self, project: &str) -> String {
         project.to_owned()
+    }
+
+    fn stem_choices(&self, _: &ExportRequest) -> Vec<StemChoice> {
+        Vec::new()
     }
 
     fn export(&self, _: &ExportRequest, _: &ExportProgress) -> Result<Vec<PathBuf>, String> {
@@ -438,7 +551,8 @@ mod tests {
         let s = ExportSettings::new("/x".into(), "n".into(), 48_000);
         assert_eq!(s.range, ExportRange::Song);
         assert_eq!(s.depth, ExportDepth::Pcm24);
-        assert!(s.dither && s.tail && !s.stems);
+        assert!(s.dither && s.tail && !s.dry);
+        assert_eq!(s.content, ExportContent::Song);
     }
 
     #[test]
@@ -485,6 +599,46 @@ mod tests {
     }
 
     #[test]
+    fn stems_go_into_a_folder_named_after_the_song() {
+        let s = ExportSettings::new("/x".into(), " Lied 2026 ".into(), 48_000);
+        assert_eq!(s.stem_folder(), "Lied 2026 Stems");
+        let parts = ExportContent::ALL.map(|c| (c.song(), c.stems()));
+        assert_eq!(parts, [(true, false), (true, true), (false, true)]);
+        for c in &ExportContent::ALL[1..] {
+            assert!(c.label().contains("Stems"));
+        }
+    }
+
+    #[test]
+    fn a_track_says_why_it_is_not_ticked_or_not_possible() {
+        let of = |state, own, frozen| StemChoice {
+            track: TrackId(1),
+            name: "x".into(),
+            state,
+            own,
+            frozen,
+        };
+        let check = |c: StemChoice, wet: (bool, Option<&str>), dry: (bool, Option<&str>)| {
+            assert_eq!((c.possible(false), c.note(false)), wet, "{c:?}");
+            assert_eq!((c.possible(true), c.note(true)), dry, "{c:?}");
+        };
+        check(
+            of(StemState::Heard, true, false),
+            (true, None),
+            (true, None),
+        );
+        let muted = (true, Some("stumm"));
+        check(of(StemState::Muted, true, true), muted, muted);
+        let empty = (false, Some("leer"));
+        check(of(StemState::Empty, false, false), empty, empty);
+        let bus = (true, Some("Bus, enthält die Spuren darin"));
+        let only_wet = (false, Some("Bus, nur mit Effekten"));
+        check(of(StemState::Heard, false, false), bus, only_wet);
+        let frozen = (true, Some("eingefroren, mit Effekten"));
+        check(of(StemState::Heard, true, true), (true, None), frozen);
+    }
+
+    #[test]
     fn progress_is_clamped_and_cancel_is_shared() {
         let a = ExportProgress::new();
         let b = a.clone();
@@ -492,6 +646,9 @@ mod tests {
         assert_eq!(b.get(), 1.0);
         a.set(f32::NAN);
         assert_eq!(b.get(), 0.0);
+        assert_eq!(b.step(), "");
+        a.set_step("Stem 1 von 2: Kick".into());
+        assert_eq!(b.step(), "Stem 1 von 2: Kick");
         assert!(!a.is_cancelled());
         b.cancel();
         assert!(a.is_cancelled());

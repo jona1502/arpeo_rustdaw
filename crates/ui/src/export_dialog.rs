@@ -19,8 +19,8 @@ use crate::design::{
     FIELD_RADIUS, FONT_CHIP, FONT_LABEL, FONT_POPUP_TITLE, POPUP_PAD_X, POPUP_RADIUS,
 };
 use crate::song::export::{
-    ExportBitrate, ExportDepth, ExportFormat, ExportRange, ExportSettings, export_blockers,
-    rate_label,
+    ExportBitrate, ExportContent, ExportDepth, ExportFormat, ExportRange, ExportSettings,
+    export_blockers, rate_label,
 };
 use crate::theme::Theme;
 
@@ -366,9 +366,23 @@ impl ExportDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.tail = !s.tail, cx))),
             )
             .child(
-                check_row("export-stems", "Zusätzlich eine Datei je Spur", s.stems, &t).on_click(
-                    cx.listener(|this, _, _, cx| this.change(|s| s.stems = !s.stems, cx)),
-                ),
+                check_row(
+                    "export-stems",
+                    "Zusätzlich eine Datei je Spur",
+                    s.content.stems(),
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.change(
+                        |s| {
+                            s.content = match s.content {
+                                ExportContent::Song => ExportContent::SongAndStems,
+                                _ => ExportContent::Song,
+                            }
+                        },
+                        cx,
+                    )
+                })),
             );
         let dir = labelled("Ordner")
             .child(

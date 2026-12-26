@@ -5,7 +5,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 use crate::commands::{FILE_EXPORT, FILE_LOAD_DEMO};
 use crate::mock::{MockEngine, demo_rows};
-use crate::song::export::{ExportFormat, ExportRange};
+use crate::song::export::{ExportFormat, ExportRange, StemChoice};
 
 /// Merkt sich die Aufträge und antwortet wie eingestellt.
 struct Fake {
@@ -24,6 +24,19 @@ impl Exporter for Fake {
 
     fn default_name(&self, project: &str) -> String {
         format!("{project} heute")
+    }
+
+    fn stem_choices(&self, request: &ExportRequest) -> Vec<StemChoice> {
+        let tracks = request.project.tracks.iter();
+        tracks
+            .map(|t| StemChoice {
+                track: t.id,
+                name: t.name.clone(),
+                state: StemState::Heard,
+                own: true,
+                frozen: false,
+            })
+            .collect()
     }
 
     fn missing(&self, format: ExportFormat) -> Option<String> {

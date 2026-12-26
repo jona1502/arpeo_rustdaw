@@ -10,7 +10,7 @@ use super::*;
 use crate::chrome::volume::db_to_gain;
 use crate::export_dialog::{ExportDialog, ExportDialogEvent};
 use crate::song::export::{
-    ExportFormat, ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter,
+    ExportFormat, ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter, StemState,
 };
 
 /// Wie oft der Fortschritt ins Fenster geht.
@@ -190,7 +190,11 @@ impl Shell {
         if self.export.job.is_some() {
             return;
         }
-        let request = self.export_request(settings, cx);
+        let mut request = self.export_request(settings, cx);
+        // Bis das Fenster eine Wahl anbietet, gelten die hörbaren Spuren.
+        let tracks = self.export.port.stem_choices(&request).into_iter();
+        let heard = tracks.filter(|t| t.state == StemState::Heard);
+        request.settings.stem_tracks = heard.map(|t| t.track).collect();
         let progress = ExportProgress::new();
         self.export.job = Some(progress.clone());
         let port = self.export.port.clone();
