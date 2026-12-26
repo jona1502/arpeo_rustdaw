@@ -38,5 +38,8 @@ codegen-units = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.dev.package.rustdaw-dsp]
+opt-level = 3
+
 [profile.dev.package.rustdaw-io]
 opt-level = 3

@@ -74,6 +74,8 @@ pub struct DeEsser {
     choice: Switched<(DetectorFilter, DeEsserMode, bool)>,
     /// Ob der Hoermodus vor der laufenden Blende an war.
     listened: bool,
+    /// Ob die laufende Blende ueber Stille statt ueber das ganze Signal geht, `None` ohne Blende.
+    muted: Option<bool>,
     /// Vor dem ersten Sample gelten neue Werte ohne Uebergang.
     primed: bool,
     threshold_db: f32,
@@ -121,6 +123,7 @@ impl DeEsser {
             q: 2.0,
             choice: Switched::new((DetectorFilter::BandPass, DeEsserMode::Wideband, false), 1),
             listened: false,
+            muted: None,
             primed: false,
             threshold_db: -30.0,
             ratio: 4.0,
@@ -275,10 +278,13 @@ impl DeEsser {
         };
         if share >= 1.0 {
             self.listened = listen;
+            self.muted = None;
             return (sanitize(out_l), sanitize(out_r));
         }
         // Wer das Band abhoert, soll beim Umschalten nicht kurz das ganze Signal hoeren.
-        let dry = if self.listened && self.choice.wanted().2 {
+        // Das gilt fuer die ganze Blende, sonst springt das Signal beim schnellen Hin und Her.
+        let stays = self.listened && self.choice.wanted().2;
+        let dry = if *self.muted.get_or_insert(stays) {
             0.0
         } else {
             1.0
@@ -304,6 +310,7 @@ impl Effect for DeEsser {
         self.gr = 0.0;
         self.primed = false;
         self.choice.snap();
+        self.muted = None;
         self.update_filters();
     }
 
@@ -336,7 +343,7 @@ impl Effect for DeEsser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, power_at, rms, sine, to_db};
+    use crate::testutil::{SR, power_at, rms, sine, to_db, turn_click};
 
     fn de_esser() -> DeEsser {
         let mut d = DeEsser::new(SR);
@@ -509,5 +516,14 @@ mod tests {
         d.set_release_ms(-1e9);
         let out = run(&mut d, &high);
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn toggling_listen_quickly_does_not_click() {
+        // Vor dem schnellen Hin und Her steht der Hoermodus auf an.
+        for hz in [41.3, 223.7] {
+            let click = turn_click(|| DeEsser::new(SR), |d, t| d.set_listen(t < 0.5), hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }
