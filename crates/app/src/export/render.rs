@@ -15,19 +15,23 @@
 //! Sends: ein Bus trägt alles, was in ihn läuft. Dazu bleiben nur die Inhalte, die in die Spur
 //! laufen, alles andere, was auf den Master ginge, geht in einen stummen Bus. Die Summe aller
 //! Spuren, die auf den Master gehen, ist so der Mix, ohne Master Inserts.
+//!
+//! Trocken bleibt nur der eigene Inhalt der Spur, vor Inserts, Fader, Pan und Automation. Von
+//! den Plugins spielen nur Instrumente. Ein weiterer Ausgang eines Instruments zählt zum Inhalt
+//! der Spur, auf der er spielt.
 
 use std::fmt;
 
 use rustdaw_engine::{
     Command, CommandSender, Engine, INSERT_SLOTS, InsertTarget, PLAN_MIX_TRACKS, Plan, PlanTarget,
-    PlanTrack, command_queue,
+    PlanTrack, TempoTable, command_queue,
 };
 use rustdaw_io::AudioBuffer;
-use rustdaw_model::{AssetId, Project, TrackId};
+use rustdaw_model::{AssetId, Clip, ClipContent, Project, Slot, Track, TrackId};
 
 use crate::clip_loader::Source;
 use crate::freeze::{InsertSetting, MAX_TAIL_SECONDS};
-use crate::plan_build::{AssetTiming, build_plan};
+use crate::plan_build::{AssetTiming, build_plan, is_frozen_midi, note_span};
 use crate::plugin_rack::{Connected, OfflinePlugins, PluginRack};
 
 /// Verworfene Frames vor dem Song, ein Vielfaches der Blockgröße, damit die Stücke der Engine
@@ -41,6 +45,12 @@ const SILENCE_SECONDS: f32 = 2.5;
 const AUDIBLE: f32 = 1e-5;
 /// Ausblendung eines am Bereichsende abgeschnittenen Clips in Frames.
 const CUT_FADE: u64 = 64;
+
+/// Pegel einer trockenen Spur in der Engine. Der Begrenzer hinter dem Master fasst sie so erst
+/// weit über 0 dBFS an, danach wird wieder angehoben.
+const DRY_GAIN: f32 = 0.25;
+/// Die feste Master Stufe der Engine.
+const ENGINE_MASTER: f32 = 0.8;
 
 /// Alles, was den Klang des Exports bestimmt.
 #[derive(Clone, Copy)]
@@ -59,6 +69,15 @@ pub struct ExportJob<'a> {
     pub master_gain: f32,
     /// Die Plugins des Projekts. Zum Rendern starten eigene Instanzen mit deren Zustand.
     pub rack: Option<&'a PluginRack>,
+}
+
+/// Welches Signal eine Stem Datei trägt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stem {
+    /// Die Spur, Index im Projekt.
+    pub track: usize,
+    /// Trocken: nur der eigene Inhalt der Spur, vor Inserts, Fader und Pan. Ein Instrument bleibt.
+    pub dry: bool,
 }
 
 /// Wie lang die Datei wird.
@@ -176,14 +195,14 @@ fn on_solo_path(plan: &Plan) -> Vec<bool> {
 fn audible(plan: &Plan) -> Vec<bool> {
     let path = on_solo_path(plan);
     (0..plan.tracks.len())
-        .map(|i| {
-            let lane = plan
-                .lanes
-                .iter()
-                .any(|l| l.target == PlanTarget::TrackMute(i));
-            (lane || !plan.tracks[i].mute) && path[i]
-        })
+        .map(|i| unmuted(plan, i) && path[i])
         .collect()
+}
+
+/// Ob Spur `i` ohne Rücksicht auf ein Solo spielt. Eine Mute Lane zählt als hörbar.
+fn unmuted(plan: &Plan, i: usize) -> bool {
+    let mut lanes = plan.lanes.iter();
+    !plan.tracks[i].mute || lanes.any(|l| l.target == PlanTarget::TrackMute(i))
 }
 
 /// Nimmt alles weg, was ab `end` beginnt, und schneidet dort ab, was darüber hinaus läuft.
@@ -205,42 +224,113 @@ fn truncate(plan: &mut Plan, end: u64) {
     }
 }
 
-/// Die Spuren, die eine Stem Datei bekommen (Index im Projekt): hörbar (Mute, Solo) und mit
-/// eigenem Inhalt oder Inhalt, der in sie läuft.
-pub fn stem_tracks(job: &ExportJob, span: (u64, u64), audio: &mut Audio) -> Vec<usize> {
-    let mut plan = plan_of(job, audio);
-    truncate(&mut plan, span.1);
-    let heard = audible(&plan);
-    let mut content = vec![false; plan.tracks.len()];
-    for track in plan
-        .regions
-        .iter()
-        .map(|r| r.track)
-        .chain(plan.notes.iter().map(|n| n.track))
-    {
-        if let Some(c) = content.get_mut(track) {
-            *c = true;
+/// Was eine Spur als Stem taugt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StemInfo {
+    /// Im Mix zu hören (Mute, Solo).
+    pub audible: bool,
+    /// Hat eigenen Inhalt, oder es läuft welcher hinein.
+    pub content: bool,
+    /// Hat eigenen Inhalt, geht also auch trocken.
+    pub own: bool,
+    /// Der Inhalt klingt im Song, so wie das gewählte Scratch Pad ihn spielt.
+    pub in_song: bool,
+    /// Der Inhalt klingt im Loop Bereich.
+    pub in_loop: bool,
+}
+
+/// Ob im Platz ein Instrument steckt, das Noten spielt.
+fn is_instrument(slot: Option<&Slot>) -> bool {
+    slot.and_then(Slot::external).is_some_and(|p| p.instrument)
+}
+
+/// Welche Spuren zwischen den Samples `from` und `to` eigene Clips oder Noten spielen.
+fn sounding(project: &Project, tempo: &TempoTable, (from, to): (u64, u64)) -> Vec<bool> {
+    let meets = |start: u64, end: u64| start < to && end > from;
+    let plays = |track: &Track, clip: &Clip| match &clip.content {
+        ClipContent::Audio { .. } => meets(
+            tempo.tick_to_sample(clip.start.0),
+            tempo.tick_to_sample(clip.end().0),
+        ),
+        ClipContent::Midi { notes } => {
+            let mut spans = notes.iter().filter_map(|n| note_span(tempo, clip, n));
+            !is_frozen_midi(track) && spans.any(|(on, off, _)| meets(on, off))
         }
-    }
-    // Ein weiterer Ausgang geht vor Fader und Mute ab.
-    let taps = |j: usize| plan.taps.iter().filter(move |t| t.track == j);
-    let arrives = |j: usize, i: usize| {
-        (heard[j] && reaches(&plan, j, i, Ways::Audio))
-            || taps(j).any(|t| reaches(&plan, t.target, i, Ways::Audio))
     };
-    (0..plan.tracks.len())
-        .filter(|&i| heard[i] && (0..plan.tracks.len()).any(|j| content[j] && arrives(j, i)))
+    let tracks = project.tracks.iter();
+    tracks
+        .map(|t| t.clips.iter().any(|c| plays(t, c)))
         .collect()
 }
 
-/// Stellt den Plan so um, dass nur Spur `stem` nach ihrem Fader auf den Master geht (siehe
-/// Moduldoku).
-fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
+/// Je Spur, was sie als Stem taugt, ohne Audio zu laden.
+pub fn stem_infos(job: &ExportJob) -> Vec<StemInfo> {
+    let plan = plan_of(job, &mut |_| None);
+    let tracks = &job.project.tracks;
+    let heard = audible(&plan);
+    let clips: Vec<bool> = tracks.iter().map(|t| !t.clips.is_empty()).collect();
+    let taps = |j: usize| plan.taps.iter().filter(move |t| t.track == j);
+    // Ein Solo woanders leert keinen Bus, es macht ihn nur stumm. Ein weiterer Ausgang geht vor
+    // Fader und Mute ab.
+    let arrives = |j: usize, i: usize| {
+        (unmuted(&plan, j) && reaches(&plan, j, i, Ways::Audio))
+            || taps(j).any(|t| reaches(&plan, t.target, i, Ways::Audio))
+    };
+    let played = |i: usize| {
+        let mut taps = plan.taps.iter().filter(|t| t.target == i);
+        taps.any(|t| clips[t.track] && is_instrument(tracks[t.track].inserts.get(t.slot)))
+    };
+    let count = tracks.len().min(plan.tracks.len());
+    // Ob in `i` etwas klingt, wenn `sources` eigene Clips spielen.
+    let filled = |sources: &[bool], i: usize| {
+        sources[i] || i < count && (0..count).any(|j| sources[j] && arrives(j, i))
+    };
+    let pad = crate::pad_plan::played(job.project);
+    let song = match &pad {
+        Some(pad) => sounding(&pad.project, &plan.tempo, (0, u64::MAX)),
+        None => clips.clone(),
+    };
+    // Ein gewähltes Pad hat keine Schleife, dort zählt es selbst.
+    let within = match plan.loop_range {
+        Some(range) => sounding(job.project, &plan.tempo, range),
+        None => song.clone(),
+    };
+    (0..tracks.len())
+        .map(|i| StemInfo {
+            audible: i < count && heard[i],
+            content: filled(&clips, i),
+            own: clips[i] || i < count && played(i),
+            in_song: filled(&song, i),
+            in_loop: filled(&within, i),
+        })
+        .collect()
+}
+
+/// Der stumme Bus für alles, was nicht in die Datei soll: ein neuer Platz, bei voller Belegung
+/// eine unbeteiligte Spur.
+fn add_sink(plan: &mut Plan, feeds: &[bool]) -> Result<usize, RenderError> {
     let count = plan.tracks.len();
-    if stem >= count {
-        return Err(RenderError::Failed("Spur nicht gefunden".to_owned()));
-    }
-    let feeds: Vec<bool> = (0..count)
+    let sink = if count < PLAN_MIX_TRACKS {
+        plan.tracks.push(PlanTrack::default());
+        count
+    } else {
+        (0..PLAN_MIX_TRACKS)
+            .find(|&i| !feeds[i])
+            .ok_or_else(|| RenderError::Failed("Zu viele Spuren für Stems".to_owned()))?
+    };
+    plan.tracks[sink] = PlanTrack {
+        gain: 0.0,
+        ..PlanTrack::default()
+    };
+    plan.lanes.retain(|l| l.target.track() != Some(sink));
+    Ok(sink)
+}
+
+/// Stellt den Plan so um, dass nur Spur `stem` nach ihrem Fader auf den Master geht (siehe
+/// Moduldoku). Ist sie stumm oder abseits eines Solos, wurde sie ausdrücklich gewählt und klingt
+/// trotzdem.
+fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
+    let feeds: Vec<bool> = (0..plan.tracks.len())
         .map(|i| reaches(plan, i, stem, Ways::All))
         .collect();
     plan.regions.retain(|r| feeds[r.track]);
@@ -255,25 +345,13 @@ fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
         let path = on_solo_path(plan);
         for (track, on) in plan.tracks.iter_mut().zip(&path) {
             track.solo = false;
-            track.mute |= !on;
+            track.mute |= path[stem] && !on;
         }
         plan.lanes
-            .retain(|l| !matches!(l.target, PlanTarget::TrackMute(i) if !path[i]));
+            .retain(|l| !matches!(l.target, PlanTarget::TrackMute(i) if path[stem] && !path[i]));
     }
-    // Der stumme Bus: ein neuer Platz, bei voller Belegung eine unbeteiligte Spur.
-    let sink = if count < PLAN_MIX_TRACKS {
-        plan.tracks.push(PlanTrack::default());
-        count
-    } else {
-        (0..PLAN_MIX_TRACKS)
-            .find(|&i| !feeds[i])
-            .ok_or_else(|| RenderError::Failed("Zu viele Spuren für Stems".to_owned()))?
-    };
-    plan.tracks[sink] = PlanTrack {
-        gain: 0.0,
-        ..PlanTrack::default()
-    };
-    plan.lanes.retain(|l| l.target.track() != Some(sink));
+    plan.tracks[stem].mute = false;
+    let sink = add_sink(plan, &feeds)?;
     for (i, track) in plan.tracks.iter_mut().enumerate() {
         if i == stem {
             track.output = None;
@@ -281,6 +359,49 @@ fn isolate(plan: &mut Plan, stem: usize) -> Result<(), RenderError> {
         } else if i != sink && track.output.is_none() {
             track.output = Some(sink);
         }
+    }
+    Ok(())
+}
+
+/// Stellt den Plan so um, dass nur der eigene Inhalt der Spur `stem` herauskommt, trocken (siehe
+/// Moduldoku). `instrument` sagt je Spur und Platz, ob dort eines spielt, andere Effekte setzt
+/// der Aufrufer nicht ein.
+fn isolate_dry(
+    plan: &mut Plan,
+    stem: usize,
+    instrument: &dyn Fn(usize, usize) -> bool,
+) -> Result<(), RenderError> {
+    let feeds: Vec<bool> = (0..plan.tracks.len())
+        .map(|i| {
+            let mut taps = plan
+                .taps
+                .iter()
+                .filter(|t| (t.track, t.target) == (i, stem));
+            i == stem || taps.any(|t| instrument(i, t.slot))
+        })
+        .collect();
+    plan.regions.retain(|r| r.track == stem);
+    plan.notes.retain(|n| feeds[n.track]);
+    plan.keys.clear();
+    plan.taps
+        .retain(|t| feeds[t.track] && instrument(t.track, t.slot));
+    plan.lanes.retain(|l| {
+        matches!(l.target, PlanTarget::External { track, slot, .. }
+            if feeds[track] && instrument(track, usize::from(slot)))
+    });
+    let sink = add_sink(plan, &feeds)?;
+    for (i, track) in plan
+        .tracks
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, _)| *i != sink)
+    {
+        *track = PlanTrack {
+            gain: if i == stem { DRY_GAIN } else { 1.0 },
+            inserts: track.inserts.filter(|_| feeds.get(i) == Some(&true)),
+            output: (i != stem).then_some(sink),
+            ..PlanTrack::default()
+        };
     }
     Ok(())
 }
@@ -357,11 +478,11 @@ fn push_inserts(
     Ok(())
 }
 
-/// Rendert den Bereich. `stem` `None` ist der Mix, sonst das Signal der Spur nach ihrem Fader.
+/// Rendert den Bereich. `stem` `None` ist der Mix.
 /// `progress` bekommt Werte von 0 bis 1 und liefert `false`, um abzubrechen.
 pub fn render(
     job: &ExportJob,
-    stem: Option<usize>,
+    stem: Option<Stem>,
     span: (u64, u64),
     length: Length,
     audio: &mut Audio,
@@ -374,7 +495,9 @@ pub fn render(
     plan.song_end = None;
 
     // Kette je Spur, wie ihr Index.
-    let chains: Vec<(usize, &[InsertSetting])> = job
+    let dry = stem.is_some_and(|s| s.dry);
+    let plays = |i: &InsertSetting| i.plugin.as_ref().is_some_and(|p| p.reference.instrument);
+    let chains: Vec<(usize, Vec<InsertSetting>)> = job
         .project
         .tracks
         .iter()
@@ -382,7 +505,8 @@ pub fn render(
         .take(PLAN_MIX_TRACKS)
         .filter_map(|(i, t)| {
             let (_, set) = job.inserts.iter().find(|(id, _)| *id == t.id)?;
-            (!set.is_empty()).then_some((i, set.as_slice()))
+            let set: Vec<_> = set.iter().filter(|s| !dry || plays(s)).cloned().collect();
+            (!set.is_empty()).then_some((i, set))
         })
         .collect();
     for &(i, _) in &chains {
@@ -390,14 +514,25 @@ pub fn render(
             track.inserts = Some(i);
         }
     }
-    if let Some(stem) = stem {
-        isolate(&mut plan, stem)?;
+    match stem {
+        Some(stem) if stem.track >= plan.tracks.len() => {
+            return Err(RenderError::Failed("Spur nicht gefunden".to_owned()));
+        }
+        Some(Stem { track, dry: true }) => isolate_dry(&mut plan, track, &|i, slot| {
+            let mut chain = chains.iter().filter(|(c, _)| *c == i);
+            chain.any(|(_, set)| set.iter().any(|s| s.slot == slot))
+        })?,
+        Some(Stem { track, .. }) => isolate(&mut plan, track)?,
+        None => {}
     }
     let lane = plan
         .lanes
         .iter()
         .any(|l| l.target == PlanTarget::MasterVolume);
-    let gain = if lane || !job.master_gain.is_finite() {
+    let gain = if dry {
+        // Pan Mitte teilt mit gleicher Leistung auf beide Seiten.
+        1.0 / (DRY_GAIN * ENGINE_MASTER * std::f32::consts::FRAC_1_SQRT_2)
+    } else if lane || !job.master_gain.is_finite() {
         1.0
     } else {
         job.master_gain.clamp(0.0, 2.0)
@@ -414,7 +549,8 @@ pub fn render(
     tx.set_plan(Box::new(plan))
         .map_err(|_| RenderError::Failed("Plan Warteschlange voll".to_owned()))?;
     let mut plugins = OfflinePlugins::new(job.rack, job.sample_rate);
-    for &(i, set) in &chains {
+    for (i, set) in &chains {
+        let i = *i;
         if used.get(i) == Some(&true) {
             push_inserts(
                 &mut tx,

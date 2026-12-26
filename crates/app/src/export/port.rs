@@ -2,23 +2,24 @@
 //! Stems in eigenen Engines und schreibt sie (ADR 0054).
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustdaw_io::{FlacDepth, WavFormat, WriteOptions, write_flac, write_wav_with};
+use rustdaw_io::{AudioBuffer, FlacDepth, WavFormat, WriteOptions, write_flac, write_wav_with};
 use rustdaw_model::{ClipContent, Project, Slot};
 use rustdaw_ui::fx_params::FxKind;
 use rustdaw_ui::fx_values::defaults;
 use rustdaw_ui::song::export::{
     ExportDepth, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportSettings,
-    Exporter, SAMPLE_RATES, export_blockers,
+    Exporter, SAMPLE_RATES, StemChoice, StemState, export_blockers,
 };
 use rustdaw_ui::song::freeze::SlotValues;
 
 use super::files::{Parts, sanitize_name};
 use super::mp3::Encoder;
-use super::render::{ExportJob, Length, render, span, stem_tracks};
+use super::render::{ExportJob, Length, Stem, StemInfo, render, span, stem_infos};
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS, LoadState};
 use crate::freeze::InsertSetting;
 use crate::insert_model::insert_kind;
@@ -35,6 +36,13 @@ const LOAD_POLL: Duration = Duration::from_millis(50);
 const LOAD_SHARE: f32 = 0.05;
 /// Anteil je Datei, den das Packen als MP3 bekommt.
 const MP3_SHARE: f32 = 0.2;
+/// Dasselbe für das Ablegen und Schreiben ohne MP3.
+const COPY_SHARE: f32 = 0.05;
+/// Ab diesem Betrag übersteuert ein Stem. Etwas über 1, sonst senkte schon der Rundungsfehler
+/// eines Clips mit 0 dBFS alles ab.
+const OVER: f32 = 1.0001;
+/// So laut ist die lauteste Spitze danach, in dB.
+const STEM_CEILING_DB: f32 = -0.1;
 /// Was fehlt, wenn es kein Programm für MP3 gibt.
 const NO_MP3: &str = "MP3 braucht das Paket lame: sudo pacman -S lame";
 /// Längste Grundnamen und Spurnamen in Bytes.
@@ -127,6 +135,20 @@ impl Exporter for FileExporter {
         missing.then(|| NO_MP3.to_owned())
     }
 
+    fn stem_choices(&self, request: &ExportRequest) -> Vec<StemChoice> {
+        let timings = timings(request);
+        // Für die Auswahl zählt nur, was wohin läuft, nicht wie es klingt.
+        stem_choices(&ExportJob {
+            project: &request.project,
+            assets: &timings,
+            sample_rate: request.settings.rate(),
+            inserts: &[],
+            master_inserts: &[],
+            master_gain: 1.0,
+            rack: None,
+        })
+    }
+
     fn export(
         &self,
         request: &ExportRequest,
@@ -134,10 +156,14 @@ impl Exporter for FileExporter {
     ) -> Result<Vec<PathBuf>, String> {
         let settings = &request.settings;
         let project = &*request.project;
-        let rate = settings.sample_rate;
-        if !settings.format.rates().contains(&rate) {
-            return Err(format!("Abtastrate {rate} wird nicht angeboten"));
+        // Die gewählte Rate selbst: `rate()` weicht für MP3 auf eine kleinere aus.
+        if !SAMPLE_RATES.contains(&settings.sample_rate) {
+            return Err(format!(
+                "Abtastrate {} wird nicht angeboten",
+                settings.sample_rate
+            ));
         }
+        let rate = settings.rate();
         let depths = settings.format.depths();
         if !depths.is_empty() && !depths.contains(&settings.depth) {
             return Err(format!(
@@ -167,15 +193,7 @@ impl Exporter for FileExporter {
         // Gedehnte Dateien darf bis zum Ende kein Aufräumen löschen.
         let _held = crate::stretch_refs::hold(request.assets.iter().map(|a| a.path.clone()));
         let loader = load(request, progress)?;
-        let timings: Vec<AssetTiming> = request
-            .assets
-            .iter()
-            .map(|a| AssetTiming {
-                id: a.id,
-                duration_seconds: a.duration_seconds,
-                nominal_ticks: a.nominal_ticks,
-            })
-            .collect();
+        let timings = timings(request);
         let inserts: Vec<_> = project
             .tracks
             .iter()
@@ -200,79 +218,251 @@ impl Exporter for FileExporter {
         };
         let mut audio = |a| loader.source(a);
         let range = span(&job, settings.range == ExportRange::Loop).map_err(|e| e.to_string())?;
-        let stems = if settings.stems {
-            stem_tracks(&job, range, &mut audio)
-        } else {
-            Vec::new()
-        };
-        let files = (1 + stems.len()) as f32;
+        let items = items(&job, settings)?;
         let body = usize::try_from(range.1 - range.0).map_err(|e| e.to_string())?;
-        let report = |done: usize, f: f32| {
-            progress.set(LOAD_SHARE + (0.99 - LOAD_SHARE) * (done as f32 + f) / files);
+        // 32 Bit Fließkomma trägt alles über 0 dBFS, die anderen Formate schnitten es ab.
+        let float = settings.format == ExportFormat::Wav && settings.depth == ExportDepth::Float32;
+        let levels = settings.content.stems() && !float;
+        // Jede Datei klingt anders lang aus, gleich lang sollen trotzdem alle sein, und
+        // übersteuert ein Stem, werden alle leiser. Dann wartet jede fertige auf der Platte, bis
+        // die längste und die lauteste bekannt sind.
+        let waits = levels || settings.tail && items.len() > 1;
+        // So viel vom Balken bekommt das Schreiben. Das Packen als MP3 dauert spürbar.
+        let writing = match (&mp3, waits) {
+            (Some(_), _) => MP3_SHARE,
+            (None, true) => COPY_SHARE,
+            (None, false) => 0.0,
+        };
+        let count = items.len() as f32;
+        // `at` zählt in Dateien, erst alles Rendern, dann alles Schreiben oder je Datei beides.
+        let report = |at: f32| {
+            progress.set(LOAD_SHARE + (0.99 - LOAD_SHARE) * at / count);
             !progress.is_cancelled()
         };
-
-        // Das Packen als MP3 dauert spürbar und bekommt seinen Teil des Balkens.
-        let packing = if mp3.is_some() { MP3_SHARE } else { 0.0 };
-        let write = |part: &std::path::Path, buffer: &rustdaw_io::AudioBuffer, k: usize| {
-            let Some(encoder) = &mp3 else {
-                return write(part, buffer, settings, k as u64);
-            };
-            let report = |f: f32| report(k, 1.0 - packing + packing * f);
-            encoder.encode(buffer, settings.bitrate.kbit(), part, &report)
+        let rendered = |k: usize, f: f32| {
+            let share = f * (1.0 - writing);
+            report(if waits {
+                k as f32 * (1.0 - writing) + share
+            } else {
+                k as f32 + share
+            })
+        };
+        let written = |k: usize, f: f32| {
+            let share = f * writing;
+            report(if waits {
+                count * (1.0 - writing) + k as f32 * writing + share
+            } else {
+                k as f32 + (1.0 - writing) + share
+            })
+        };
+        let write = |part: &Path, buffer: &AudioBuffer, k: usize| match &mp3 {
+            None => write(part, buffer, settings, k as u64),
+            Some(encoder) => {
+                let kbit = settings.bitrate.kbit();
+                encoder.encode(buffer, kbit, part, &|f| written(k, f))
+            }
         };
 
+        let failed = |e: std::io::Error| folder_error(&settings.dir, &e);
+        let ext = settings.format.extension();
+        let mut parts = Parts::new(&settings.dir, ext).map_err(failed)?;
+        let part_of = |parts: &mut Parts, item: &Item| match &item.stem {
+            None => Ok(parts.add_mix()),
+            Some((_, name)) => parts.add_stem(name).map_err(failed),
+        };
         let length = if settings.tail {
             Length::Tail
         } else {
             Length::Exact(body)
         };
-        let mix = render(&job, None, range, length, &mut audio, &|f| {
-            report(0, f * (1.0 - packing))
-        })
-        .map_err(|e| e.to_string())?;
-        let mut parts = Parts::new(&settings.dir).map_err(|e| folder_error(&settings.dir, &e))?;
-        write(&parts.add(""), &mix, 0)?;
-        let frames = mix.left.len();
-        drop(mix);
-        for (k, &track) in stems.iter().enumerate() {
+        let mut longest = 0;
+        let mut loudest = 0.0f32;
+        let mut lowered = 0.0;
+        for (k, item) in items.iter().enumerate() {
             check()?;
-            let buffer = render(
-                &job,
-                Some(track),
-                range,
-                Length::Exact(frames),
-                &mut audio,
-                &|f| report(k + 1, f * (1.0 - packing)),
-            )
-            .map_err(|e| e.to_string())?;
-            let name = project.tracks.get(track).map_or("", |t| t.name.as_str());
-            let tail = format!(" - {:02} {}", track + 1, sanitize_name(name, TRACK_BYTES));
-            write(&parts.add(&tail), &buffer, k + 1)?;
+            progress.set_step(item.step.clone());
+            let stem = item.stem.as_ref().map(|(stem, _)| *stem);
+            let buffer = render(&job, stem, range, length, &mut audio, &|f| rendered(k, f))
+                .map_err(|e| match stem {
+                    Some(_) => format!("{}: {e}", item.step),
+                    None => e.to_string(),
+                });
+            // Ein Abbruch bleibt ein Abbruch.
+            check()?;
+            let buffer = buffer?;
+            if waits {
+                longest = longest.max(buffer.left.len());
+                if stem.is_some() {
+                    loudest = loudest.max(peak(&buffer));
+                }
+                let path = parts.spool(k).map_err(failed)?;
+                put_aside(&path, &buffer).map_err(failed)?;
+            } else {
+                write(&part_of(&mut parts, item)?, &buffer, k)?;
+            }
+        }
+        if waits {
+            let lower = if levels { headroom(loudest) } else { 1.0 };
+            if lower < 1.0 {
+                lowered = -20.0 * lower.log10();
+            }
+            for (k, item) in items.iter().enumerate() {
+                check()?;
+                progress.set_step(format!("{} wird geschrieben", item.step));
+                let path = parts.spool(k).map_err(failed)?;
+                let gain = if item.stem.is_some() { lower } else { 1.0 };
+                let buffer = take_back(&path, rate, longest, gain).map_err(failed)?;
+                write(&part_of(&mut parts, item)?, &buffer, k)?;
+                written(k, 1.0);
+            }
         }
         check()?;
-        let base = ExportSettings {
+        let named = ExportSettings {
             name: sanitize_name(&settings.name, NAME_BYTES),
             ..settings.clone()
-        }
-        .file_stem();
+        };
         let paths = parts
-            .publish(&base, settings.format.extension())
-            .map_err(|e| folder_error(&settings.dir, &e))?;
+            .publish(&named.file_stem(), &named.stem_folder())
+            .map_err(failed)?;
+        progress.set_stems_lowered(lowered);
         progress.set(1.0);
         Ok(paths)
     }
 }
 
-fn folder_error(dir: &std::path::Path, e: &std::io::Error) -> String {
+/// Dauer und Ticks der Dateien.
+fn timings(request: &ExportRequest) -> Vec<AssetTiming> {
+    let assets = request.assets.iter();
+    assets
+        .map(|a| AssetTiming {
+            id: a.id,
+            duration_seconds: a.duration_seconds,
+            nominal_ticks: a.nominal_ticks,
+        })
+        .collect()
+}
+
+/// Eine Datei, die entsteht.
+struct Item {
+    /// Das Signal der Spur und der Dateiname ohne Endung, `None` für den Song.
+    stem: Option<(Stem, String)>,
+    /// Was im Fenster steht, solange sie entsteht.
+    step: String,
+}
+
+/// Alle Dateien in ihrer Reihenfolge, der Song zuerst. Die Stems zählen nach der Reihenfolge der
+/// Spuren, gleiche Namen unterscheidet damit die Nummer.
+fn items(job: &ExportJob, settings: &ExportSettings) -> Result<Vec<Item>, String> {
+    let mut items = Vec::new();
+    if settings.content.song() {
+        items.push(Item {
+            stem: None,
+            step: "Song".to_owned(),
+        });
+    }
+    if !settings.content.stems() {
+        return Ok(items);
+    }
+    let choices = stem_choices(job);
+    let chosen: Vec<(usize, &StemChoice)> = choices
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| settings.stem_tracks.contains(&c.track) && c.possible(settings.dry))
+        .collect();
+    if chosen.is_empty() {
+        return Err("Keine Spur für die Stems gewählt".to_owned());
+    }
+    let count = chosen.len();
+    let digits = count.to_string().len().max(2);
+    for (k, (track, choice)) in chosen.into_iter().enumerate() {
+        let number = k + 1;
+        let name = sanitize_name(&choice.name, TRACK_BYTES);
+        let stem = Stem {
+            track,
+            dry: settings.dry,
+        };
+        items.push(Item {
+            stem: Some((stem, format!("{number:0digits$} {name}"))),
+            step: format!("Stem {number} von {count}: {}", choice.name),
+        });
+    }
+    Ok(items)
+}
+
+/// Alle Spuren mit dem, was die Auswahl im Fenster zeigt.
+fn stem_choices(job: &ExportJob) -> Vec<StemChoice> {
+    let tracks = job.project.tracks.iter().zip(stem_infos(job));
+    tracks
+        .map(|(track, info)| StemChoice {
+            track: track.id,
+            name: track.name.clone(),
+            state: match info {
+                StemInfo { content: false, .. } => StemState::Empty,
+                StemInfo { audible: true, .. } => StemState::Heard,
+                _ if track.mute => StemState::Muted,
+                _ => StemState::NotSolo,
+            },
+            own: info.own,
+            frozen: false,
+            in_song: info.in_song,
+            in_loop: info.in_loop,
+        })
+        .collect()
+}
+
+/// Der größte Betrag im Puffer. Was keine Zahl ist, zählt nicht.
+fn peak(buffer: &AudioBuffer) -> f32 {
+    let samples = buffer.left.iter().chain(&buffer.right);
+    let finite = samples.map(|s| s.abs()).filter(|s| s.is_finite());
+    finite.fold(0.0, f32::max)
+}
+
+/// Der Faktor, mit dem die Spitze `loudest` nicht übersteuert, 1 wenn sie es nicht tut.
+fn headroom(loudest: f32) -> f32 {
+    if loudest > OVER {
+        10f32.powf(STEM_CEILING_DB / 20.0) / loudest
+    } else {
+        1.0
+    }
+}
+
+/// Legt einen fertigen Puffer als rohe Samples ab, erst links, dann rechts.
+fn put_aside(path: &Path, buffer: &AudioBuffer) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+    for sample in buffer.left.iter().chain(&buffer.right) {
+        out.write_all(&sample.to_le_bytes())?;
+    }
+    out.flush()
+}
+
+/// Holt ihn mal `gain` zurück, hinten mit Stille auf `frames` Frames verlängert, und löscht die
+/// Ablage.
+fn take_back(path: &Path, rate: u32, frames: usize, gain: f32) -> std::io::Result<AudioBuffer> {
+    let raw = std::fs::read(path)?;
+    std::fs::remove_file(path)?;
+    let (left, right) = raw.split_at(raw.len() / 2);
+    let side = |bytes: &[u8]| {
+        let samples = bytes.as_chunks::<4>().0.iter();
+        let mut side: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b) * gain).collect();
+        side.resize(frames, 0.0);
+        side
+    };
+    Ok(AudioBuffer {
+        sample_rate: rate,
+        left: side(left),
+        right: side(right),
+    })
+}
+
+fn folder_error(dir: &Path, e: &std::io::Error) -> String {
     format!("{} nicht beschreibbar: {e}", dir.display())
 }
 
 /// Alle Dateien der Audio Clips ganz im Speicher, auf die Rate des Exports. Ein Strom braucht
 /// den Lese Thread und hat beim schnellen Rendern Lücken.
 fn load(request: &ExportRequest, progress: &ExportProgress) -> Result<ClipLoader, String> {
-    let mut loader = ClipLoader::new(request.settings.sample_rate, DEFAULT_WORKERS)
-        .map_err(|e| e.to_string())?;
+    let mut loader =
+        ClipLoader::new(request.settings.rate(), DEFAULT_WORKERS).map_err(|e| e.to_string())?;
     loader.set_stream_threshold(f64::INFINITY);
     for asset in used_assets(&request.project) {
         // Ohne Datei bleibt der Clip still, wie live.
@@ -356,8 +546,8 @@ fn settings_of<'a>(
 }
 
 fn write(
-    path: &std::path::Path,
-    buffer: &rustdaw_io::AudioBuffer,
+    path: &Path,
+    buffer: &AudioBuffer,
     settings: &ExportSettings,
     seed: u64,
 ) -> Result<(), String> {
