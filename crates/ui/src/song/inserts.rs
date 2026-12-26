@@ -156,7 +156,7 @@ pub const EFFECTS: [Effect; 49] = [
     },
     Effect {
         short: "Loudness",
-        long: "Lautheit und True Peak messen",
+        long: "LUFS und True Peak",
         folder: Folder::Metering,
     },
     Effect {

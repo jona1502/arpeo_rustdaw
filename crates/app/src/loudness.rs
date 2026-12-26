@@ -277,6 +277,12 @@ impl LoudnessCore {
     pub fn attach(&mut self, mut tap: MasterTap) {
         while tap.read(&mut self.buf) == READ_FRAMES {}
         self.dropped_base = tap.dropped_frames();
+        self.start(tap);
+    }
+
+    /// Misst einen neuen Abgriff von seinem ersten Frame an. Der eines Platzes entsteht mit dem
+    /// Effekt, was darin wartet, ist also nie alt.
+    fn start(&mut self, tap: MasterTap) {
         let rate = tap.sample_rate();
         // `as` saettigt, die Rate der Engine ist immer endlich und positiv.
         self.meter = LiveLoudness::new(rate.round() as u32);
@@ -437,7 +443,7 @@ impl LoudnessWorker {
                         Ok(Job::Master(tap)) => master.attach(tap),
                         Ok(Job::Slot(reader, tap)) => {
                             let mut core = LoudnessCore::new(&reader);
-                            core.attach(tap);
+                            core.start(tap);
                             slots.push(core);
                         }
                         Err(RecvTimeoutError::Timeout) => {}
