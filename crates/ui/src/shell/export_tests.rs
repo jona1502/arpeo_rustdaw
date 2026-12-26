@@ -136,6 +136,26 @@ fn the_stems_command_opens_the_dialog_with_only_stems(cx: &mut TestAppContext) {
     });
 }
 
+/// Die Absenkung steht vorn, ein langer Pfad dahinter darf sie nicht aus dem Bild schieben.
+#[gpui::test]
+fn the_message_says_when_all_stems_became_quieter(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(cx, Err("unbenutzt".into()));
+    let mut text = |db: f32| {
+        shell.update_in(cx, |shell, window, cx| {
+            let progress = ExportProgress::new();
+            progress.set_stems_lowered(db);
+            let files = vec![PathBuf::from("/b/x.wav")];
+            shell.finish_export(Ok(files), &progress, window, cx);
+            shell.status.as_ref().expect("Meldung").0.to_string()
+        })
+    };
+    assert_eq!(text(0.0), "Exportiert: /b/x.wav");
+    assert_eq!(
+        text(3.24),
+        "Alle Stems 3,2 dB leiser, damit nichts übersteuert. Exportiert: /b/x.wav"
+    );
+}
+
 #[test]
 fn the_message_tells_song_and_stems_apart() {
     let of = |files: &[&str]| {
