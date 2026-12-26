@@ -921,14 +921,14 @@ mod tests {
     }
 
     #[test]
-    fn the_hash_without_a_melody_stays_as_it_was() {
+    fn a_track_without_a_melody_has_the_plain_hash() {
         let (p, leads) = led();
         let t = p.track(TrackId(2)).unwrap();
-        let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, p.tempo_map);
+        let mut text = format!("{FORMAT}|{:?}|{:?}|{:?}", t.kind, t.inserts, p.tempo_map);
         for c in &t.clips {
             text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
         }
-        let was = Some(fnv1a(text.as_bytes()));
-        assert_eq!(track_hash(&p, TrackId(2), &leads), was);
+        let plain = Some(fnv1a(text.as_bytes()));
+        assert_eq!(track_hash(&p, TrackId(2), &leads), plain);
     }
 }

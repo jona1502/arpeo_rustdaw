@@ -928,7 +928,6 @@ impl FullMixerView {
         };
         let thumb = format!("full-mixer-thumb-{name}");
         let fader = div()
-            .debug_selector(move || format!("full-mixer-fader-{name}"))
             .relative()
             .flex_none()
             .w(px(FADER_THUMB_W))
@@ -951,6 +950,7 @@ impl FullMixerView {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("full-mixer-fader-{name}"))
                     .absolute()
                     .left(px(bar_x))
                     .top_0()
