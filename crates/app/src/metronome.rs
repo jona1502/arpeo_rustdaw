@@ -299,6 +299,48 @@ mod tests {
     }
 
     #[test]
+    fn three_beats_alternate_high_and_low_even_without_the_accent() {
+        let mut p = project(90.0);
+        p.tempo_map.set_time_sig(1, TimeSig::new(6, 8).unwrap());
+        let mut plan = plan(&p, true);
+        let click = Click {
+            gain: 0.5,
+            accent: false,
+        };
+        add_three_beats(&mut plan, &p, click);
+        // 90 BPM: 32 000 Samples je Viertel, die Schläge von 6/8 sind Achtel.
+        let at: Vec<u64> = plan.count_in.iter().map(|c| c.start_sample).collect();
+        assert_eq!(at, [0, 16_000, 32_000]);
+        assert_eq!(plan.count_in_frames, 48_000);
+        let g: Vec<f32> = plan.count_in.iter().map(|c| c.gain).collect();
+        assert_eq!(g, [ACCENT_GAIN * 0.5, BEAT_GAIN * 0.5, ACCENT_GAIN * 0.5]);
+        let [tik, tak, tik2] = &plan.count_in[..] else {
+            panic!("drei Klicks");
+        };
+        assert!(Arc::ptr_eq(&tik.audio, &tik2.audio));
+        assert!(!Arc::ptr_eq(&tik.audio, &tak.audio), "anderer Ton");
+    }
+
+    #[test]
+    fn three_beats_are_heard_before_the_song_starts_on_the_next_beat() {
+        let p = project(120.0);
+        let mut plan = plan(&p, false);
+        plan.regions[0].start_sample = 0;
+        plan.regions[0].audio = Arc::new(ClipAudio::mono(vec![0.5; 10]));
+        add_three_beats(&mut plan, &p, Click::default());
+        let out = render(plan, 80_000);
+        for beat in 0..3 {
+            assert!(peak(&out, beat * 24_000, 1_000) > 0.05, "Schlag {beat}");
+            assert!(peak(&out, beat * 24_000 + 10_000, 13_990) < 1e-4);
+        }
+        let song = out.iter().rposition(|x| x.abs() > 1e-3).expect("Song");
+        assert!(
+            (72_000..72_010).contains(&song),
+            "der Song beginnt auf {song}"
+        );
+    }
+
+    #[test]
     fn the_count_in_follows_the_click_settings_and_zero_bars_is_off() {
         let p = project(120.0);
         let mut plan = plan(&p, false);

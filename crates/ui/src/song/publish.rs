@@ -520,8 +520,7 @@ mod tests {
         feed.poll(base, false, t0, |r| named(r, "a"));
         let quiet = base.with_click(ClickSettings {
             volume_db: -6,
-            accent: true,
-            count_in: 0,
+            ..ClickSettings::default()
         });
         assert_eq!(
             feed.poll(quiet, false, ms(t0, 100), |r| named(r, "b")),
@@ -530,7 +529,7 @@ mod tests {
         let flat = base.with_click(ClickSettings {
             volume_db: -6,
             accent: false,
-            count_in: 0,
+            ..ClickSettings::default()
         });
         assert_eq!(
             feed.poll(flat, false, ms(t0, 200), |r| named(r, "c")),
@@ -543,8 +542,7 @@ mod tests {
     fn volume_steps_scale_the_gain_in_db() {
         let g = |db| ClickSettings {
             volume_db: db,
-            accent: true,
-            count_in: 0,
+            ..ClickSettings::default()
         };
         assert_eq!(g(0).gain(), 1.0);
         assert!((g(6).gain() - 1.995_262_3).abs() < 1e-5);

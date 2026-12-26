@@ -78,10 +78,11 @@ mod tests {
     }
 
     #[test]
-    fn count_in_labels_name_the_bars() {
-        assert_eq!(count_in_label(0), "Aus");
-        assert_eq!(count_in_label(1), "1 Takt");
-        assert_eq!(count_in_label(2), "2 Takte");
+    fn count_in_labels_name_the_beats_and_bars() {
+        assert_eq!(
+            CountIn::ALL.map(count_in_label),
+            ["Aus", "3 2 1", "1 Takt", "2 Takte"]
+        );
     }
 
     #[test]

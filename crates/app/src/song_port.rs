@@ -901,12 +901,18 @@ mod tests {
         let (off, _) = planned(o.next_update());
         assert!(off.count_in.is_empty() && off.count_in_frames == 0);
         let mut counted = clip_snapshot(2, &a);
-        counted.click.count_in = 1;
+        counted.click.count_in = CountIn::OneBar;
         o.receive(counted);
         let (with, _) = planned(o.next_update());
         assert_eq!(with.id, 2, "neuer Plan");
         assert!(with.count_in_frames > 0 && !with.count_in.is_empty());
         assert!(with.clicks.is_empty());
+        let mut three = clip_snapshot(3, &a);
+        three.click.count_in = CountIn::ThreeBeats;
+        o.receive(three);
+        let (three, _) = planned(o.next_update());
+        assert_eq!(three.count_in.len(), 3);
+        assert_eq!(three.count_in_frames, with.count_in_frames / 4 * 3);
     }
 
     #[test]

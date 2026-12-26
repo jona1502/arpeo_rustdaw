@@ -810,13 +810,36 @@ mod file_prefs {
             let path = dir.0.join("ui.conf");
             let prefs = FilePreferences::open(Some(path.clone()));
             assert_eq!(prefs.click_settings(), ClickSettings::default());
-            let quiet = ClickSettings {
-                volume_db: -12,
-                accent: false,
-                count_in: 2,
-            };
-            prefs.set_click_settings(quiet);
-            assert_eq!(FilePreferences::open(Some(path)).click_settings(), quiet);
+            for (count_in, count_in_play) in
+                CountIn::ALL.into_iter().zip([true, false, true, false])
+            {
+                let quiet = ClickSettings {
+                    volume_db: -12,
+                    accent: false,
+                    count_in,
+                    count_in_play,
+                };
+                prefs.set_click_settings(quiet);
+                let reopened = FilePreferences::open(Some(path.clone()));
+                assert_eq!(reopened.click_settings(), quiet);
+            }
+        }
+
+        #[test]
+        fn an_older_count_in_stays_for_the_recording_only() {
+            let dir = TempDir::new("prefs-count-in");
+            let path = dir.0.join("ui.conf");
+            for (old, count_in) in [
+                ("0", CountIn::Off),
+                ("1", CountIn::OneBar),
+                ("2", CountIn::TwoBars),
+            ] {
+                let text = format!("click_db=0\nclick_accent=on\nclick_count_in={old}\n");
+                assert!(super::super::parse(&text).warnings.is_empty());
+                std::fs::write(&path, text).unwrap();
+                let click = FilePreferences::open(Some(path.clone())).click_settings();
+                assert_eq!((click.count_in, click.count_in_play), (count_in, false));
+            }
         }
 
         #[test]
@@ -1029,13 +1052,15 @@ mod tests {
         let conf = UiConf {
             click_db: Some(-6),
             click_accent: Some(false),
-            click_count_in: Some(2),
+            click_count_in: Some(CountInSetting::Bars(2)),
+            click_count_in_play: Some(true),
             ..UiConf::default()
         };
         let text = render(&conf);
         assert!(text.contains("click_db=-6\n"), "{text}");
         assert!(text.contains("click_accent=off\n"), "{text}");
         assert!(text.contains("click_count_in=2\n"), "{text}");
+        assert!(text.contains("click_count_in_play=on\n"), "{text}");
         let loaded = parse(&text);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(loaded.conf, conf);
@@ -1046,7 +1071,15 @@ mod tests {
         assert_eq!(parse("click_db=laut\n").warnings.len(), 1);
         assert_eq!(parse("click_db=-7\n").conf.click_db, None);
         assert_eq!(parse("click_accent=halb\n").warnings.len(), 1);
-        assert_eq!(parse("click_count_in=1\n").conf.click_count_in, Some(1));
+        let count_in = |text: &str| parse(text).conf.click_count_in;
+        assert_eq!(
+            count_in("click_count_in=1\n"),
+            Some(CountInSetting::Bars(1))
+        );
+        assert_eq!(
+            count_in("click_count_in=3-2-1\n"),
+            Some(CountInSetting::ThreeBeats)
+        );
         assert_eq!(parse("click_count_in=\n").conf.click_count_in, None);
         assert_eq!(parse("click_count_in=3\n").warnings.len(), 1);
         assert_eq!(parse("click_count_in=3\n").conf.click_count_in, None);

@@ -242,3 +242,24 @@ fn a_late_error_of_an_older_take_leaves_the_running_one_alone() {
     let (take, data) = rig.stop();
     assert_plays(&take, &data, 1.0);
 }
+
+/// Die Wahl gilt je Play: die Aufnahme zählt und nennt die Schläge, das Abspielen danach nicht.
+#[test]
+fn only_the_plays_that_should_count_in_do() {
+    let mut rig = Rig::new("choice", 1.0, 1.0);
+    rig.core.set_count_in(false);
+    rig.core.send(Command::Play);
+    rig.run(0.02);
+    assert!(!rig.core.position_held(), "läuft sofort");
+    assert_eq!(rig.core.count_in_beat(), None);
+    rig.core.send(Command::Stop);
+    rig.core.set_count_in(true);
+    rig.core.send(Command::Play);
+    rig.run(0.5);
+    assert!(rig.core.position_held(), "zählt");
+    rig.core.send(Command::Stop);
+    rig.core.set_count_in(false);
+    rig.core.send(Command::Play);
+    rig.run(0.02);
+    assert!(!rig.core.position_held(), "danach wieder ohne");
+}
