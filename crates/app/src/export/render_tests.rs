@@ -475,6 +475,9 @@ fn the_tracks_tell_whether_they_sound_and_what_they_hold() {
     p.tracks[2].solo = true;
     let heard: Vec<bool> = of(&p).iter().map(|s| s.0).collect();
     assert_eq!(heard, [false, false, true, true, false, false]);
+    // Das Solo nimmt dem Hall Bus nichts weg: ohne es liefe die erste Spur hinein.
+    let filled: Vec<bool> = of(&p).iter().map(|s| s.1).collect();
+    assert_eq!(filled, [true, true, true, true, true, false]);
 }
 
 /// Die Spuren, die von sich aus eine Datei bekommen.

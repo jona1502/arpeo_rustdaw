@@ -410,11 +410,22 @@ fn the_choices_name_every_track_with_its_state() {
     );
     p.tracks[0].mute = false;
     p.tracks[1].solo = true;
-    r.project = Arc::new(p);
+    r.project = Arc::new(p.clone());
     assert_eq!(
         of(&r)[..3],
         [(NotSolo, true), (Heard, true), (Heard, false)]
     );
+    // Ein Bus außerhalb des Solos ist nicht leer und lässt sich wählen.
+    p.tracks[0].solo = true;
+    p.tracks[1].solo = false;
+    r.project = Arc::new(p);
+    assert_eq!(
+        of(&r)[..3],
+        [(Heard, true), (NotSolo, true), (NotSolo, false)]
+    );
+    let bus = &FileExporter::new(None).stem_choices(&r)[2];
+    assert!(bus.possible(false));
+    assert_eq!(bus.note(false), Some("nicht im Solo"));
 }
 
 #[test]
