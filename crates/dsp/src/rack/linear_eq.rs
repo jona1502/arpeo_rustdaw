@@ -435,7 +435,7 @@ impl LinearEq {
         let parts = self.answer[skip..].chunks_exact(size).enumerate();
         for (part, x) in parts.skip(first).take(count) {
             for side in 0..2 {
-                self.conv.load(self.slot, level, part, side, x);
+                self.conv.load((self.slot, level, part), side, x, 0);
             }
         }
     }

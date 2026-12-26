@@ -90,6 +90,7 @@ fn a_plugin_is_found_by_its_instance_in_any_slot() {
         path: "/hall.clap".into(),
         instance: 77,
         instrument: false,
+        cables: Default::default(),
     };
     p.master_inserts[4] = slot("Hall", Some(plugin));
     assert!(target.exists(&p));

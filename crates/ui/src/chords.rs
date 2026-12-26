@@ -39,7 +39,7 @@ pub struct ChordSpan {
 /// Ergebnis der Analyse eines Bereichs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChordReport {
-    /// Name der Tonart wie "C Dur", `None` ohne tonales Material.
+    /// Name der Tonart wie "C Major", `None` ohne tonales Material.
     pub key: Option<String>,
     /// Dieselbe Tonart als Grundton und Geschlecht.
     pub key_sym: Option<(u8, KeyMode)>,
@@ -424,7 +424,7 @@ mod tests {
 
     fn report(spans: Vec<ChordSpan>) -> ChordReport {
         ChordReport {
-            key: Some("C Dur".to_string()),
+            key: Some("C Major".to_string()),
             key_sym: None,
             spans,
         }

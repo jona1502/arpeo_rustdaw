@@ -25,6 +25,7 @@ use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::NameInput;
 use crate::transport::TogglePlay;
+use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
 
 const MENU_W: f32 = 160.0;
@@ -241,7 +242,7 @@ impl FullMixerView {
                 .whitespace_nowrap()
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.control))
-                .child(format!("{}\u{258F}", input.text()))
+                .child(typed(input.text().to_owned()))
                 .on_key_down(cx.listener(|this, event, _, cx| {
                     this.on_rename_key(event, cx);
                     cx.stop_propagation();

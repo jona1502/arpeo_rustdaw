@@ -64,15 +64,15 @@ pub(super) const NOTES: &[&str] = &[
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "H",
 ];
 const SCALES: &[&str] = &[
-    "Chromatisch",
-    "Dur",
-    "Moll",
-    "Dur Pentatonik",
-    "Harmonisch Moll",
-    "Moll Pentatonik",
+    "Chromatic",
+    "Major",
+    "Minor",
+    "Major Pentatonic",
+    "Harmonic Minor",
+    "Minor Pentatonic",
     "Blues",
-    "Dorisch",
-    "Mixolydisch",
+    "Dorian",
+    "Mixolydian",
     "Eigene",
 ];
 /// Halbtoene je Tonleiter als Bits ab dem Grundton, "Eigene" steht in den Schaltern.
@@ -203,6 +203,8 @@ const CHANGE_LIMIT: f32 = 4.0;
 /// Nachbarnote der Leiter: Beginn bei 0 % (bei 100 % ist er 0) und Breite des Uebergangs. Die
 /// Entfernung wird ueber diese Zeit geglaettet.
 const CATCH: (f32, f32) = (1.0, 0.85);
+/// So lange nach dem Beginn darf ein Ton wegen eines neu erkannten Versatzes noch springen.
+const EARLY_SECS: f32 = 0.35;
 const FLEX_SECS: f32 = 0.03;
 /// Zwischen diesen Altern wird ein Ton vom Lauf zum gehaltenen Ton.
 const RELAX: (f32, f32) = (0.1, 0.4);
@@ -530,14 +532,21 @@ impl Tuner {
         let hard = self.choice(MODE) == 1;
         // Wer durchweg zu hoch oder zu tief singt, meint trotzdem die Noten. Auch das wechselt nie
         // mitten in einem Ton.
-        if new || self.melody.wavers() {
+        let early = self.melody.age() < EARLY_SECS;
+        if new || early || self.melody.wavers() {
+            let was = self.lean;
             self.lean = if self.auto() {
-                Some(self.finder.offset())
-                    .filter(|o| o.abs() < LEAN)
-                    .unwrap_or(0.0)
+                let small = Some(self.finder.offset()).filter(|o| o.abs() < LEAN);
+                small.unwrap_or(0.0)
             } else {
                 self.finder.lean(self.notes)
             };
+            // Gerade begonnen, aber mit falschem Versatz: neu waehlen. Eine Melodie gibt die Noten
+            // selbst vor.
+            let moved = !new && early && (self.lean - was).abs() > LEAN;
+            if moved && self.path.is_none() && self.melody.correct(pitch - self.lean, self.notes) {
+                self.centre = (pitch + self.shift, pitch + self.shift);
+            }
         }
         let lean = self.lean;
         let patience = if hard {
@@ -928,7 +937,12 @@ impl Effect for Tuner {
         self.now = 0;
         self.live = f32::from(self.is_live());
         self.dry = Dry::On;
-        self.finder.reset();
+        // Wie weit die Stimme danebenliegt, bleibt bekannt.
+        if self.auto() {
+            self.finder.reset();
+        } else {
+            self.finder.rest();
+        }
         self.melody.clear();
         self.guide.clear();
         (self.target, self.tone, self.path) = (None, None, None);
@@ -1000,6 +1014,10 @@ impl RackEffect for Tuner {
         let Some(value) = PARAMS.get(index).and_then(|p| p.accept(value)) else {
             return;
         };
+        if index == FINE {
+            // Die gemerkten Noten galten gegen die alte Stimmung.
+            self.finder.shift((self.values[FINE] - value) / 100.0);
+        }
         self.values[index] = value;
         match index {
             FINE => self.pitch.set(value / 100.0, -1.0, 1.0, !self.primed),
@@ -1501,8 +1519,8 @@ mod tests {
         for (name, most, flutter) in [
             ("-30 Cent", 1.0, 1),
             // Bis der Versatz bekannt ist, sind die ersten Toene falsch.
-            ("-80 Cent", 14.0, 3),
-            ("-120 Cent", 22.0, 4),
+            ("-80 Cent", 10.0, 2),
+            ("-120 Cent", 16.0, 2),
             ("rutscht 100", 4.0, 2),
             ("zittert 40", 5.0, 6),
         ] {
@@ -1515,6 +1533,81 @@ mod tests {
             let s = bench::judge(&mut fx, &take).0;
             println!("{name}: {s:.2?}");
             assert!(s.wrong_note < most && s.flutter <= flutter, "{name}: {s:?}");
+        }
+    }
+
+    /// Anteil falscher Noten beim ersten Durchlauf und beim zweiten nach `reset`.
+    fn twice(name: &str) -> [f64; 2] {
+        let style = bench::untrained().iter().find(|s| s.0 == name).unwrap().1;
+        let take = bench::sing(&bench::tune(57.0), style, 4);
+        let mut fx = build(&[HARD, (ROOT, 9.0), (SCALE, 1.0)]);
+        let first = bench::judge(&mut fx, &take).0.wrong_note;
+        fx.reset();
+        [first, bench::judge(&mut fx, &take).0.wrong_note]
+    }
+
+    /// Stop und Neustart: der Versatz der Stimme muss nicht neu gelernt werden.
+    #[test]
+    fn a_second_pass_knows_how_far_off_the_voice_is() {
+        for name in ["-50 Cent", "-80 Cent", "-120 Cent"] {
+            let [first, second] = twice(name);
+            println!("{name}: falsche Note {first:.2} %, danach {second:.2} %");
+            assert!(second < 1.0, "{name}: {second}");
+        }
+    }
+
+    /// Singt nacheinander Phrasen aus je `notes` Toenen, jede mit eigenem Versatz in Cent, und
+    /// liefert je Phrase den Anteil falscher Noten. Dazwischen schlaeft die Kette ein und die
+    /// Engine setzt zurueck.
+    fn phrases(notes: usize, offs: &[f64]) -> Vec<f64> {
+        let tune = bench::tune(57.0);
+        let mut fx = build(&[HARD, (ROOT, 9.0), (SCALE, 1.0)]);
+        let wrong = (offs.iter().enumerate()).map(|(n, &off)| {
+            let from = n * notes % (tune.len() - notes);
+            let plain = bench::untrained()[0].1;
+            let style = Style { off, ..plain };
+            let take = bench::sing(&tune[from..from + notes], style, n as u32 + 1);
+            let wrong = bench::judge(&mut fx, &take).0.wrong_note;
+            fx.reset();
+            wrong
+        });
+        let wrong: Vec<f64> = wrong.collect();
+        println!("je {notes} Toene, {offs:?} Cent: falsch {wrong:.0?} %");
+        wrong
+    }
+
+    /// Kurze Phrasen mit Pausen sagen zusammen, wie weit die Stimme danebenliegt.
+    #[test]
+    fn short_phrases_add_up_to_how_far_off_the_voice_is() {
+        for (notes, off) in [(2, -80.0), (3, 80.0)] {
+            let wrong = phrases(notes, &[off; 5]);
+            assert!(wrong[1..].iter().all(|w| *w < 3.0), "{off}: {wrong:.0?}");
+        }
+        // Weit daneben, der Weg darf auch ueber viele Phrasen nicht weiterwandern.
+        let wrong = phrases(3, &[-120.0; 10]);
+        assert!(wrong[1..].iter().all(|w| *w < 3.0), "{wrong:.0?}");
+    }
+
+    /// Wer trifft, wird nach einer anderen Stimme spaetestens ab der zweiten Phrase in Ruhe
+    /// gelassen. Umgekehrt dauert es laenger, neun Toene: richtige Saenger gehen vor.
+    #[test]
+    fn another_voice_is_heard_afresh() {
+        for (notes, before) in [(2, -120.0), (3, -80.0), (4, 80.0)] {
+            let mut offs = vec![before; 3];
+            offs.extend([0.0; 3]);
+            let wrong = phrases(notes, &offs);
+            assert!(wrong[4..].iter().all(|w| *w < 3.0), "{before}: {wrong:.0?}");
+        }
+        let wrong = phrases(3, &[0.0, 0.0, 0.0, -80.0, -80.0, -80.0, -80.0]);
+        assert!(wrong[6..].iter().all(|w| *w < 3.0), "{wrong:.0?}");
+    }
+
+    /// Wer trifft, trifft auch in noch so kurzen Phrasen.
+    #[test]
+    fn a_voice_in_tune_is_never_moved() {
+        for notes in [1, 3] {
+            let wrong = phrases(notes, &[0.0; 6]);
+            assert!(wrong.iter().all(|w| *w < 3.0), "{notes}: {wrong:.0?}");
         }
     }
 

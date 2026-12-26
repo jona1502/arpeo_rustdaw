@@ -7,9 +7,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rustdaw_model::{Clip, ClipContent};
+use rustdaw_model::{Clip, ClipContent, TempoMap, Tick};
 
-use super::import::AssetTable;
+use super::import::{AssetInfo, AssetTable};
 use crate::timeline::peaks::{PeakSource, PlaceholderPeaks};
 
 /// Spitzenwerte aus den Dateien der [`AssetTable`], sonst der Platzhalter.
@@ -58,6 +58,51 @@ pub fn resample(peaks: &[f32], from: f64, to: f64, columns: usize, out: &mut Vec
     }
 }
 
+/// Rechnet Anteile eines Clips in Anteile seiner Datei um, so wie der Ton sie spielt: der Offset
+/// als Anteil von `nominal_ticks`, ab da in Sekunden über die Tempo Karte.
+struct Shares<'a> {
+    clip: &'a Clip,
+    info: &'a AssetInfo,
+    /// `None`: ein Tempo im ganzen Song, Ticks und Sekunden sind dasselbe Maß.
+    map: Option<&'a TempoMap>,
+}
+
+impl<'a> Shares<'a> {
+    fn of(clip: &'a Clip, info: &'a AssetInfo, map: &'a TempoMap) -> Self {
+        let many = map.tempo_points().len() > 1 && info.duration_seconds > 0.0;
+        Self {
+            clip,
+            info,
+            map: many.then_some(map),
+        }
+    }
+
+    fn linear(&self) -> bool {
+        self.map.is_none()
+    }
+
+    fn at(&self, share: f64) -> f64 {
+        let total = self.info.nominal_ticks.0 as f64;
+        let offset = self.clip.offset.0 as f64;
+        let ticks = share * self.clip.length.0 as f64;
+        match self.map {
+            None => (offset + ticks) / total,
+            Some(map) => {
+                let start = self.clip.start;
+                let at = Tick(start.0.saturating_add(ticks.round().max(0.0) as u64));
+                let seconds = map.tick_to_seconds(at) - map.tick_to_seconds(start);
+                offset / total + seconds / self.info.duration_seconds
+            }
+        }
+    }
+
+    /// Anteile der Datei unter Spalte `c` von `columns` im Ausschnitt `from..to`.
+    fn column(&self, from: f64, to: f64, c: usize, columns: usize) -> (f64, f64) {
+        let edge = |c: usize| self.at(from + (to - from) * c as f64 / columns.max(1) as f64);
+        (edge(c), edge(c + 1))
+    }
+}
+
 impl PeakSource for AssetPeaks {
     fn peaks(&self, clip: &Clip, columns: usize, out: &mut Vec<f32>) {
         if let ClipContent::Audio { asset, .. } = clip.content {
@@ -66,10 +111,18 @@ impl PeakSource for AssetPeaks {
                 && info.nominal_ticks.0 > 0
                 && !info.peaks.is_empty()
             {
-                let total = info.nominal_ticks.0 as f64;
-                let from = clip.offset.0 as f64 / total;
-                let to = clip.offset.saturating_add(clip.length).0 as f64 / total;
-                resample(&info.peaks, from, to, columns, out);
+                let shares = Shares::of(clip, info, assets.tempo());
+                if shares.linear() {
+                    resample(&info.peaks, shares.at(0.0), shares.at(1.0), columns, out);
+                } else {
+                    let mut one = Vec::new();
+                    out.clear();
+                    for c in 0..columns {
+                        let (from, to) = shares.column(0.0, 1.0, c, columns);
+                        resample(&info.peaks, from, to, 1, &mut one);
+                        out.extend(&one);
+                    }
+                }
                 return;
             }
         }
@@ -94,16 +147,18 @@ impl PeakSource for AssetPeaks {
         let Some(levels) = info.detail.as_ref().filter(|_| info.nominal_ticks.0 > 0) else {
             return false;
         };
-        // Anteile des Clips auf Anteile der Datei umrechnen: Beginn und Länge des Clips in
-        // Ticks, bezogen auf die Länge der Datei bei der Tempo Karte des Imports.
-        let total = info.nominal_ticks.0 as f64;
-        let (offset, length) = (clip.offset.0 as f64, clip.length.0 as f64);
-        levels.columns(
-            (offset + from * length) / total,
-            (offset + to * length) / total,
-            columns,
-            out,
-        );
+        let shares = Shares::of(clip, info, assets.tempo());
+        if shares.linear() {
+            levels.columns(shares.at(from), shares.at(to), columns, out);
+        } else {
+            let mut one = Vec::new();
+            out.clear();
+            for c in 0..columns {
+                let (a, b) = shares.column(from, to, c, columns);
+                levels.columns(a, b, 1, &mut one);
+                out.extend(&one);
+            }
+        }
         !out.is_empty()
     }
 }

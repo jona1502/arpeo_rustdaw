@@ -90,6 +90,18 @@ pub struct SongSnapshot {
     pub metronome: bool,
     /// Lautstärke und Akzent des Metronoms.
     pub click: ClickSettings,
+    /// Wo die Wiedergabe gerade ist, `None` im Stillstand. Nur ungefähr und schnell veraltet: die
+    /// app lädt damit vor, was gleich klingt.
+    pub playing: Option<PlayPoint>,
+}
+
+/// Eine Position der laufenden Wiedergabe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayPoint {
+    /// Die Position.
+    pub tick: Tick,
+    /// Wann sie galt.
+    pub at: Instant,
 }
 
 impl SongSnapshot {
@@ -280,6 +292,7 @@ pub fn build_snapshot(
         assets,
         metronome: false,
         click: ClickSettings::default(),
+        playing: None,
     }
 }
 
@@ -365,6 +378,7 @@ mod tests {
             assets: Vec::new(),
             metronome: false,
             click: ClickSettings::default(),
+            playing: None,
         }
     }
 

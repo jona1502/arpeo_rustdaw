@@ -85,3 +85,19 @@ Der Nutzer legte mit "+ Spur" eine Spur an, zog eine MP3 darauf und bekam einen 
 * **Schichten.** `ui` kennt `analysis` nicht (TECHSTACK). `ui::song::peak_levels::PeakLevels` ist ein eigener kleiner Typ (Ebenen aus `(min, max)` je Block, Ebenenwahl, Abbildung auf Spalten), die app wandelt ihre Pyramide hinein. `AudioInfo::detail` und `AssetInfo::detail` sind `Option`, Demo Assets und einfache Leseschichten haben `None`.
 * **Zeichnen.** `PeakSource::detail` liefert Min/Max Spalten für den sichtbaren Ausschnitt eines Clips. Die Spalten (2 px) hängen an einem Raster ab Clip Beginn und flimmern beim Scrollen nicht. Die Ebene ist die gröbste, deren Blöcke nicht größer als eine Spalte sind. `offset` und `length` des Clips werden über `AssetInfo::nominal_ticks` auf Anteile der Datei abgebildet, Spalten hinter dem Dateiende sind still. Der Clip Gain skaliert beide Ränder (`gain::scale_range`), die Übersteuerungsmarke bleibt. Ohne Feindaten gilt weiter der Pfad mit dem `PeakCache` und dem Platzhalter.
 * **Offen.** Die groben `peaks` bleiben vorerst für die Rückfallebene und werden mit dem Pyramiden Pfad nicht mehr gebraucht, sobald Spur A die Peaks im Projekt speichert.
+
+## Nachtrag: Audio bleibt beim Tempo Wechsel gleich lang
+
+* **Problem.** Die Länge eines Clips und `nominal_ticks` seiner Datei galten für das Tempo beim Import. Setzte die Erkennung danach ein anderes Tempo (oder der Nutzer von Hand), blieben beide stehen. Die Wellenform lief dem Ton davon, und bei höherem Tempo fehlte das Ende der Datei.
+* **Regel.** Ohne Dehnung bleibt Audio in Sekunden gleich. Bei jeder Änderung der Tempo Karte rechnet `ui::song::retime::Retimer` Länge, Offset und Blenden aller Audio Clips um. Der Beginn bleibt auf dem Raster. MIDI, Automation und Marker behalten ihre Ticks.
+* **Takes.** Bereich und Comp einer Gruppe bleiben auf dem Raster, die Takes rücken darunter auf ihre Sekunden, die Clips des Comps leiten sich neu ab.
+* **Stücke auf einer Spur.** Zwei Clips, die sich vorher nicht überlappten, tun es auch bei höherem Tempo nicht: der vordere endet am Beginn des nächsten.
+* **Undo.** Tempo und Audio sind ein Schritt (`Retimed`), der jeden Tick vorher und nachher kennt. Viele Schritte am Mausrad runden zusammen nur einmal: der `Retimer` merkt sich die genauen Sekunden, solange niemand den Clip ändert.
+* **Bild und Ton.** `AssetTable::follow_tempo` hält `nominal_ticks` auf der geltenden Karte. Mit mehreren Tempo Punkten rechnet die Wellenform wie der Plan in Sekunden über die Karte. Ein Test vergleicht beide Spalte für Spalte (`rustdaw_app`, `clip_place_tests`).
+* **Gespeicherte Projekte** ändert das Öffnen nicht. Ein durch den alten Fehler zu kurzer Clip ist von einem absichtlich gekürzten nicht sicher zu unterscheiden, er lässt sich am rechten Rand wieder aufziehen.
+* **Grenze.** Wird ein Clip an eine Stelle mit anderem Tempo gezogen oder dort geschnitten, rechnen die Werkzeuge der Zeitleiste weiter in Ticks. Das betrifft nur Songs mit mehreren Tempo Punkten.
+
+## Nachtrag: Wo eine Ablage beginnt
+
+* Die erste Ablage in ein Projekt ohne Clips und jede Datei über 60 Sekunden (`MAX_LOOP_SECONDS`, ein ganzer Song) beginnen bei 0, egal wo die Maus steht. Kürzere Dateien (Loops) beginnen wie bisher am gerasteten Tick unter der Maus. Mit Alt gilt immer die Maus.
+* Liegen MIDI Dateien in derselben Ablage, beginnen beide weiter an derselben Stelle.

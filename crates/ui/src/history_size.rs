@@ -8,15 +8,23 @@
 use std::mem::size_of;
 
 use rustdaw_model::{
-    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, Project, ScratchPad, Section, Slot,
-    TakeGroup, TempoMap, Timeline, Track, TrackTimeline,
+    AutoLane, AutoPoint, Clip, ClipContent, Markers, Note, PluginCables, Project, ScratchPad,
+    Section, Slot, TakeGroup, TempoMap, Timeline, Track, TrackTimeline,
 };
 
-/// Heap eines Insert Platzes: der Name des Plugins.
+/// Heap eines Insert Platzes: der Name des Plugins, seine Kennung, Datei und Kabel.
 pub fn slot_heap(slot: &Slot) -> usize {
     match slot {
         Slot::Empty => 0,
-        Slot::Plugin { name, .. } => name.len(),
+        Slot::Plugin { name, external, .. } => {
+            let plugin = external.as_ref().map_or(0, |p| {
+                p.id.len()
+                    + p.path.as_os_str().len()
+                    + size_of::<PluginCables>()
+                    + std::mem::size_of_val(p.cables.outputs.as_slice())
+            });
+            name.len() + plugin
+        }
     }
 }
 

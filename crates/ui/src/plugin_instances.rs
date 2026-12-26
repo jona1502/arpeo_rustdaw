@@ -62,6 +62,10 @@ pub struct PluginView {
     pub presets: Arc<[String]>,
     /// Welches davon zuletzt geladen wurde.
     pub preset: Option<usize>,
+    /// Ob es einen Eingang für den Sidechain hat.
+    pub sidechain: bool,
+    /// Stereo Ausgänge neben dem Haupt Ausgang.
+    pub outputs: usize,
     /// Latenz in Frames.
     pub latency: u32,
     /// So oft war es im Betrieb zu langsam.

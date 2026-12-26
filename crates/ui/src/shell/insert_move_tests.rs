@@ -81,8 +81,8 @@ impl Setup<'_> {
     }
 
     fn drag(&mut self, from: usize, to: usize) {
-        let track = self.track;
-        self.mixer(MixerEvent::MoveInsert { track, from, to });
+        let owner = FxOwner::Track(self.track);
+        self.mixer(MixerEvent::MoveInsert { owner, from, to });
     }
 
     /// Eine Aktion aus dem Menü des Chips in der Spurliste.
@@ -313,6 +313,74 @@ fn the_master_keeps_its_knobs_over_undo_and_redo(cx: &mut TestAppContext) {
     t.undo();
     t.redo();
     assert_eq!(t.first(b, COMP), -40.0);
+}
+
+/// Ziehen mit Strg in Spurliste und Mixern: Werte, Bypass, Fenster und Automation wandern mit.
+#[gpui::test]
+fn the_master_reorders_with_everything_in_one_step(cx: &mut TestAppContext) {
+    let mut t = setup(cx, false, &["Comp"]);
+    let track = t.key(0);
+    let key = |slot| (InsertOwner::Master, slot);
+    t.act(|s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                p.master_inserts[0] = Slot::built_in("Comp");
+                p.master_inserts[1] = Slot::built_in("Limiter");
+                let target = AutoTarget::MasterInsert {
+                    slot: 0,
+                    param: ParamId(3),
+                };
+                let id = p.next_lane_id();
+                p.master_lanes = vec![AutoLane::new(id, target)];
+            });
+        });
+        s.effects.request(key(0));
+    });
+    t.turn(track, COMP, -11.0);
+    t.turn(key(0), COMP, -40.0);
+    t.turn(key(1), LIMITER, -6.0);
+    t.mixer(MixerEvent::MasterBypass { slot: 0 });
+    let state = |t: &mut Setup| {
+        t.shell.read_with(t.cx, |s, cx| {
+            let p = s.song_page.read(cx).project();
+            let bypass =
+                [0, 1, 2].map(|i| matches!(p.master_inserts[i], Slot::Plugin { bypass: true, .. }));
+            let AutoTarget::MasterInsert { slot, .. } = p.master_lanes[0].target else {
+                panic!("Ziel");
+            };
+            (bypass, slot, s.effects.keys().to_vec())
+        })
+    };
+    let before = ([true, false, false], 0, vec![key(0)]);
+    assert_eq!(state(&mut t), before);
+    let drag = FxDrag {
+        source: FxSource::Slot {
+            owner: FxOwner::Master,
+            slot: 0,
+        },
+        label: "Comp".into(),
+    };
+    t.mixer(MixerEvent::FxDrop {
+        target: FxTarget::MasterSlot(2),
+        drag,
+        ctrl: true,
+    });
+    let after = ([false, false, true], 2, vec![key(2)]);
+    assert_eq!(state(&mut t), after);
+    assert_eq!(
+        (t.first(key(2), COMP), t.first(key(0), LIMITER)),
+        (-40.0, -6.0)
+    );
+    t.undo();
+    assert_eq!(state(&mut t), before);
+    assert_eq!(
+        (t.first(key(0), COMP), t.first(key(1), LIMITER)),
+        (-40.0, -6.0)
+    );
+    t.redo();
+    assert_eq!(state(&mut t), after);
+    assert_eq!(t.first(key(2), COMP), -40.0);
+    assert_eq!(t.first(track, COMP), -11.0, "die Spur bleibt");
 }
 
 #[gpui::test]
