@@ -337,7 +337,7 @@ pub fn plan_sends(project: &Project, track: &Track) -> [Option<PlanSend>; MAX_SE
 
 /// Ob die MIDI Spur eingefroren ist: dann klingt ihre Datei, und die Noten geben nur noch die
 /// Melodie für andere vor (`rustdaw_ui::song::freeze::apply`).
-fn is_frozen_midi(track: &Track) -> bool {
+pub(crate) fn is_frozen_midi(track: &Track) -> bool {
     let audio = |c: &Clip| matches!(c.content, ClipContent::Audio { .. });
     track.kind == TrackKind::Midi && track.clips.iter().any(audio)
 }
@@ -360,7 +360,7 @@ pub fn guides(project: &Project, sample_rate: u32, tempo: &TempoTable) -> Vec<Gu
 }
 
 /// Beginn und Ende einer Note in Samples samt Tonhöhe, am Clip Ende abgeschnitten.
-fn note_span(tempo: &TempoTable, clip: &Clip, n: &Note) -> Option<(u64, u64, u8)> {
+pub(crate) fn note_span(tempo: &TempoTable, clip: &Clip, n: &Note) -> Option<(u64, u64, u8)> {
     if n.start >= clip.length {
         return None;
     }

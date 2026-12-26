@@ -24,14 +24,14 @@ use std::fmt;
 
 use rustdaw_engine::{
     Command, CommandSender, Engine, INSERT_SLOTS, InsertTarget, PLAN_MIX_TRACKS, Plan, PlanTarget,
-    PlanTrack, command_queue,
+    PlanTrack, TempoTable, command_queue,
 };
 use rustdaw_io::AudioBuffer;
-use rustdaw_model::{AssetId, Project, Slot, TrackId};
+use rustdaw_model::{AssetId, Clip, ClipContent, Project, Slot, Track, TrackId};
 
 use crate::clip_loader::Source;
 use crate::freeze::{InsertSetting, MAX_TAIL_SECONDS};
-use crate::plan_build::{AssetTiming, build_plan};
+use crate::plan_build::{AssetTiming, build_plan, is_frozen_midi, note_span};
 use crate::plugin_rack::{Connected, OfflinePlugins, PluginRack};
 
 /// Verworfene Frames vor dem Song, ein Vielfaches der Blockgröße, damit die Stücke der Engine
@@ -233,11 +233,34 @@ pub struct StemInfo {
     pub content: bool,
     /// Hat eigenen Inhalt, geht also auch trocken.
     pub own: bool,
+    /// Der Inhalt klingt im Song, so wie das gewählte Scratch Pad ihn spielt.
+    pub in_song: bool,
+    /// Der Inhalt klingt im Loop Bereich.
+    pub in_loop: bool,
 }
 
 /// Ob im Platz ein Instrument steckt, das Noten spielt.
 fn is_instrument(slot: Option<&Slot>) -> bool {
     slot.and_then(Slot::external).is_some_and(|p| p.instrument)
+}
+
+/// Welche Spuren zwischen den Samples `from` und `to` eigene Clips oder Noten spielen.
+fn sounding(project: &Project, tempo: &TempoTable, (from, to): (u64, u64)) -> Vec<bool> {
+    let meets = |start: u64, end: u64| start < to && end > from;
+    let plays = |track: &Track, clip: &Clip| match &clip.content {
+        ClipContent::Audio { .. } => meets(
+            tempo.tick_to_sample(clip.start.0),
+            tempo.tick_to_sample(clip.end().0),
+        ),
+        ClipContent::Midi { notes } => {
+            let mut spans = notes.iter().filter_map(|n| note_span(tempo, clip, n));
+            !is_frozen_midi(track) && spans.any(|(on, off, _)| meets(on, off))
+        }
+    };
+    let tracks = project.tracks.iter();
+    tracks
+        .map(|t| t.clips.iter().any(|c| plays(t, c)))
+        .collect()
 }
 
 /// Je Spur, was sie als Stem taugt, ohne Audio zu laden.
@@ -258,11 +281,27 @@ pub fn stem_infos(job: &ExportJob) -> Vec<StemInfo> {
         taps.any(|t| clips[t.track] && is_instrument(tracks[t.track].inserts.get(t.slot)))
     };
     let count = tracks.len().min(plan.tracks.len());
+    // Ob in `i` etwas klingt, wenn `sources` eigene Clips spielen.
+    let filled = |sources: &[bool], i: usize| {
+        sources[i] || i < count && (0..count).any(|j| sources[j] && arrives(j, i))
+    };
+    let pad = crate::pad_plan::played(job.project);
+    let song = match &pad {
+        Some(pad) => sounding(&pad.project, &plan.tempo, (0, u64::MAX)),
+        None => clips.clone(),
+    };
+    // Ein gewähltes Pad hat keine Schleife, dort zählt es selbst.
+    let within = match plan.loop_range {
+        Some(range) => sounding(job.project, &plan.tempo, range),
+        None => song.clone(),
+    };
     (0..tracks.len())
         .map(|i| StemInfo {
             audible: i < count && heard[i],
-            content: clips[i] || i < count && (0..count).any(|j| clips[j] && arrives(j, i)),
+            content: filled(&clips, i),
             own: clips[i] || i < count && played(i),
+            in_song: filled(&song, i),
+            in_loop: filled(&within, i),
         })
         .collect()
 }

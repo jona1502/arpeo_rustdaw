@@ -404,8 +404,8 @@ fn stem_choices(job: &ExportJob) -> Vec<StemChoice> {
             },
             own: info.own,
             frozen: false,
-            in_song: true,
-            in_loop: true,
+            in_song: info.in_song,
+            in_loop: info.in_loop,
         })
         .collect()
 }

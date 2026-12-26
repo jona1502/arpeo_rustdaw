@@ -107,10 +107,11 @@ impl StemChoice {
     }
 
     /// Hinweis neben dem Namen.
-    pub fn note(&self, dry: bool, _range: ExportRange) -> Option<&'static str> {
+    pub fn note(&self, dry: bool, range: ExportRange) -> Option<&'static str> {
         match self.state {
             StemState::Empty => Some("leer"),
             _ if dry && !self.own => Some("Bus, nur mit Effekten"),
+            _ if !self.sounds(range) => Some("im Bereich leer"),
             StemState::Muted => Some("stumm"),
             StemState::NotSolo => Some("nicht im Solo"),
             StemState::Heard if dry && self.frozen => Some("eingefroren, mit Effekten"),

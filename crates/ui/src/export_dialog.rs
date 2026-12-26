@@ -70,6 +70,8 @@ pub struct ExportDialog {
     missing: Vec<(ExportFormat, String)>,
     /// Alle Spuren für die Auswahl der Stems.
     tracks: Vec<StemChoice>,
+    /// Ob jemand die Auswahl geändert hat, dann folgt sie dem Bereich nicht mehr.
+    picked: bool,
     theme: Theme,
     focus: FocusHandle,
 }
@@ -89,6 +91,7 @@ impl ExportDialog {
             error: None,
             missing: Vec::new(),
             tracks: Vec::new(),
+            picked: false,
             theme,
             focus: cx.focus_handle(),
         }
@@ -100,12 +103,18 @@ impl ExportDialog {
         self
     }
 
-    /// Bietet `tracks` als Stems an, gewählt sind die hörbaren.
+    /// Bietet `tracks` als Stems an, gewählt sind die hörbaren, die im Bereich klingen.
     pub fn with_tracks(mut self, tracks: Vec<StemChoice>) -> Self {
-        let heard = tracks.iter().filter(|t| t.state == StemState::Heard);
-        self.settings.stem_tracks = heard.map(|t| t.track).collect();
         self.tracks = tracks;
+        self.preselect();
         self
+    }
+
+    fn preselect(&mut self) {
+        let range = self.settings.range;
+        let tracks = self.tracks.iter();
+        let heard = tracks.filter(|t| t.state == StemState::Heard && t.sounds(range));
+        self.settings.stem_tracks = heard.map(|t| t.track).collect();
     }
 
     /// Die Spuren, die mit den jetzigen Angaben einen Stem bekommen, in der Reihenfolge des Songs.
@@ -229,9 +238,19 @@ impl ExportDialog {
     }
 
     fn change(&mut self, apply: impl FnOnce(&mut ExportSettings), cx: &mut Context<Self>) {
+        let range = self.settings.range;
         apply(&mut self.settings);
+        if self.settings.range != range && !self.picked {
+            self.preselect();
+        }
         self.error = None;
         cx.notify();
+    }
+
+    /// Eine eigene Wahl der Spuren.
+    fn pick(&mut self, apply: impl FnOnce(&mut Vec<TrackId>), cx: &mut Context<Self>) {
+        self.picked = true;
+        self.change(|s| apply(&mut s.stem_tracks), cx);
     }
 }
 
@@ -539,12 +558,12 @@ impl ExportDialog {
             .child(
                 small("export-tracks-all", "Alle").on_click(cx.listener(|this, _, _, cx| {
                     let all = this.tracks.iter().map(|t| t.track).collect();
-                    this.change(|s| s.stem_tracks = all, cx);
+                    this.pick(|t| *t = all, cx);
                 })),
             )
             .child(
                 small("export-tracks-none", "Keine").on_click(cx.listener(|this, _, _, cx| {
-                    this.change(|s| s.stem_tracks.clear(), cx);
+                    this.pick(Vec::clear, cx);
                 })),
             );
         let rows = self.tracks.iter().enumerate().map(|(i, choice)| {
@@ -555,7 +574,7 @@ impl ExportDialog {
                 return row.opacity(0.5).cursor_default();
             }
             row.on_click(cx.listener(move |this, _, _, cx| {
-                this.change(|s| toggle(&mut s.stem_tracks, track), cx);
+                this.pick(|t| toggle(t, track), cx);
             }))
         });
         let rows: Vec<_> = rows.collect();
