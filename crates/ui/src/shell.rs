@@ -107,7 +107,7 @@ use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::midi_files::ImportMidiEdit;
 use crate::song::page_logic::recording_not_played_status;
 use crate::song::plugin_choice;
-use crate::song::publish::{SongFeed, SongKey, SongSink};
+use crate::song::publish::{PlayPoint, SongFeed, SongKey, SongSink, SongSnapshot};
 use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
@@ -1022,8 +1022,15 @@ impl Shell {
                         shell.fill_duplicate(copy, cx);
                     }
                 }
-                SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
-                SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ClipEdit(edit) => {
+                    shell.state.record((**edit).clone());
+                    // Sofort statt im nächsten Takt: man hört auf das Loslassen.
+                    shell.publish_song(Instant::now(), cx);
+                }
+                SongEvent::ClipGroupEdit(edit) => {
+                    shell.state.record((**edit).clone());
+                    shell.publish_song(Instant::now(), cx);
+                }
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
                     InsertEdit::Set(e) => {
@@ -1780,12 +1787,21 @@ impl Shell {
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);
+        let running = self.state.transport.playing && !self.state.position_held();
+        let playing = running.then_some(PlayPoint {
+            tick: self.state.position,
+            at: now,
+        });
         // Vor dem Stand, der sie startet.
         for (from, to) in plugin_choice::take_copies() {
             self.plugin_instances.copy_state(from, &to);
         }
         self.song_feed.poll(key, busy, now, |revision| {
-            page.song_snapshot(revision, bpm, metronome, click, cx)
+            let snapshot = page.song_snapshot(revision, bpm, metronome, click, cx);
+            SongSnapshot {
+                playing,
+                ..snapshot
+            }
         });
     }
 

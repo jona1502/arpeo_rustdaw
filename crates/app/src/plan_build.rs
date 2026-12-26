@@ -34,7 +34,10 @@
 //!   dieselbe Tempo Tabelle in Samples. Clips, deren Quelle noch lädt, zählen mit, das Ende
 //!   stimmt also mit der Zeitleiste überein. Ohne Clips gibt es kein Songende.
 
+use std::time::Instant;
+
 use crate::clip_loader::Source;
+use crate::play_heads::{HeadPlan, PlayHeads};
 use rustdaw_engine::{
     AudioRegion, FadeShape, Guide, MAX_SENDS, NoteEvent, Plan, PlanSend, PlanTrack, RegionFade,
     TempoTable,
@@ -82,7 +85,22 @@ pub fn build_plan(
     sample_rate: u32,
     project: &Project,
     assets: &[AssetTiming],
+    audio: impl FnMut(AssetId) -> Option<Source>,
+) -> Plan {
+    let mut heads = PlayHeads::default();
+    let heads = heads.begin(None, Instant::now());
+    build_live_plan(id, sample_rate, project, assets, audio, heads)
+}
+
+/// Wie [`build_plan`] für eine Engine, die gerade spielt: verschobene Ströme bekommen mit `heads`
+/// ein Stück ihrer Datei ab der Spielposition mit (siehe [`crate::play_heads`]).
+pub fn build_live_plan(
+    id: u32,
+    sample_rate: u32,
+    project: &Project,
+    assets: &[AssetTiming],
     mut audio: impl FnMut(AssetId) -> Option<Source>,
+    mut heads: HeadPlan<'_>,
 ) -> Plan {
     // Ein gewähltes Scratch Pad spielt seine Abschnitte statt der Zeitleiste (ADR 0039).
     let played = crate::pad_plan::played(project);
@@ -154,12 +172,24 @@ pub fn build_plan(
                 .loop_range
                 .and_then(|lp| head_span(sample_rate, (start, len, offset), lp))
                 .and_then(|(from, n)| source.read_head(from, n).map(|(l, r)| (from, l, r)));
+            let now = match &source {
+                Source::Memory(_) => None,
+                Source::Stream(_) => {
+                    heads.span(&plan.tempo, sample_rate, asset, (start, len, offset))
+                }
+            };
+            let now = now.and_then(|(from, n)| {
+                let (l, r) = heads.read(|| source.read_head(from, n))?;
+                Some((from, l, r))
+            });
             // Ein Strom wird je Bereich geöffnet und sucht gleich auf den Offset.
             let Some((source, mut cell)) = source.open(offset) else {
                 continue;
             };
-            if let (Some(cell), Some((from, l, r))) = (cell.as_mut(), head) {
-                cell.set_head(from, l, r);
+            if let Some(cell) = cell.as_mut() {
+                for (from, l, r) in head.into_iter().chain(now) {
+                    cell.set_head(from, l, r);
+                }
             }
             plan.streams.extend(cell);
             plan.regions.push(AudioRegion {
