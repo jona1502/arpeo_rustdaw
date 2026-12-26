@@ -179,6 +179,13 @@ impl BeatPage {
         self.ui.tab() == EditorTab::PianoRoll
     }
 
+    /// Zeigt die Piano Roll im Editor (Doppelklick auf einen MIDI Clip) und gibt ihr den Fokus.
+    pub fn open_piano(&mut self, cx: &mut Context<Self>) {
+        self.ui.select_tab(EditorTab::PianoRoll);
+        self.piano.update(cx, |piano, cx| piano.request_focus(cx));
+        cx.notify();
+    }
+
     /// Wechselt den Reiter und gibt dem neuen Inhalt den Tastaturfokus.
     fn select_tab(&mut self, tab: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ui.select_tab(tab) {

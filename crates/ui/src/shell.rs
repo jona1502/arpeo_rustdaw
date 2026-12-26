@@ -2885,8 +2885,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// Zeigt die Piano Roll im unteren Dock (nie ausblenden) und gibt ihr den Tastaturfokus.
+    /// Zeigt die Piano Roll und gibt ihr den Tastaturfokus: auf Beat im Editor der Seite, sonst
+    /// im unteren Dock (nie ausblenden).
     fn open_piano_roll(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Beat {
+            self.beat_page.update(cx, |beat, cx| beat.open_piano(cx));
+            return;
+        }
         ensure_tab(&mut self.docks, &mut self.bottom_tab, BottomTab::PianoRoll);
         self.piano.update(cx, |piano, cx| piano.request_focus(cx));
     }
