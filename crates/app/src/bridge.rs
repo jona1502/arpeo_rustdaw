@@ -4542,10 +4542,12 @@ mod tests {
         core.send(Command::SetTempo { bpm: 90.0 });
         core.send(Command::Stop);
         assert_eq!(reader.resets(), start + 2, "Stop und Tempo");
+        // Nach Stop springt der Kopf an den Start zurück: die Werte bleiben, sonst zählte nur
+        // noch der Rest im Ring.
         core.send(Command::Seek { tick: 0 });
-        assert_eq!(reader.resets(), start + 3, "Seek im Stop");
+        assert_eq!(reader.resets(), start + 2, "Seek im Stop");
         core.send(Command::Play);
-        assert_eq!(reader.resets(), start + 4);
+        assert_eq!(reader.resets(), start + 3);
     }
 
     #[test]

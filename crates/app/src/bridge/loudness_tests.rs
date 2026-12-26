@@ -171,3 +171,34 @@ fn a_removed_meter_is_gone_and_a_new_engine_gets_a_new_one() {
     core.poll(&mut |_| {});
     assert!(core.insert_loudness(Some(TRACK), 2).is_none());
 }
+
+#[test]
+fn the_values_survive_stop_and_the_return_to_the_start() {
+    let (mut core, mut engine, _out) = setup(true);
+    core.send(Command::Play);
+    render(&mut engine, 2.0);
+    let values = |core: &BridgeCore| {
+        [(Some(TRACK), 2), (None, 1)].map(|(track, slot)| {
+            let r = core.insert_loudness(track, slot).unwrap().reading;
+            (r.integrated_lufs, r.true_peak_dbtp)
+        })
+    };
+    wait("Messung", || {
+        values(&core).iter().all(|(i, _)| i.is_finite())
+    });
+    // Der Rest im Ring: alles, was bis hierhin gerendert ist, soll gemessen sein.
+    std::thread::sleep(Duration::from_millis(300));
+    let before = values(&core);
+    let master = core.loudness().read();
+    core.send(Command::Stop);
+    core.send(Command::Seek { tick: 0 });
+    render(&mut engine, 1.0);
+    std::thread::sleep(Duration::from_millis(300));
+    for ((i, peak), (was_i, was_peak)) in values(&core).into_iter().zip(before) {
+        assert!((i - was_i).abs() <= 0.1, "{i} statt {was_i}");
+        assert!((peak - was_peak).abs() < 0.05, "{peak} statt {was_peak}");
+    }
+    let after = core.loudness().read();
+    assert!((after.integrated_lufs - master.integrated_lufs).abs() <= 0.1);
+    assert!((after.true_peak_dbtp - master.true_peak_dbtp).abs() < 0.05);
+}
