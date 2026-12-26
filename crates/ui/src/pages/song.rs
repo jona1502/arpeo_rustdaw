@@ -1,4 +1,6 @@
 //! Song Seite: oben die Werkzeugleiste, darunter links die Spurliste und rechts die Zeitleiste.
+//! Dieselbe Seite hängt auch oben auf der Beat Seite, dort eingeklappt
+//! ([`SongPage::set_compact`]).
 //!
 //! Die Seite besitzt das Projekt (ADR 0010). Änderungen der Spurliste (M, S, Rec) wendet sie
 //! sofort an und meldet sie als [`SongEvent`], die Shell legt sie in ihre Historie.
@@ -430,6 +432,8 @@ pub struct SongPage {
     row_control: bool,
     /// Der laufende Druck auf eine Spurzeile und ob er einen Knopf traf, bis zum Klick.
     row_press: Option<(TrackId, bool)>,
+    /// Die Seite steht auf der Beat Seite: Inserts und Sends sind eingeklappt (nur Anzeige).
+    compact: bool,
     /// Erkennt die Einsätze der Audio Dateien, die app speist sie ein. Vorgabe: findet nichts.
     transient_detector: Arc<dyn TransientDetector>,
     /// Ergebnisse der Erkennung je Datei und Empfindlichkeitsstufe.
@@ -550,6 +554,7 @@ impl SongPage {
             sidebar: Sidebar::default(),
             row_control: false,
             row_press: None,
+            compact: false,
             transient_detector: Arc::new(NoTransientDetector),
             transient_cache: Rc::new(RefCell::new(TransientCache::default())),
             transient_on: false,
@@ -1512,7 +1517,7 @@ impl SongPage {
         }
         let clicked = self
             .sidebar
-            .click(self.view.mode, track, on_control, click_count);
+            .click(self.shown_view().mode, track, on_control, click_count);
         if clicked | self.sidebar.follow_selection(Some(track)) {
             cx.notify();
         }
@@ -1527,6 +1532,24 @@ impl SongPage {
     /// Die Ansicht der Spurliste.
     pub fn track_view(&self) -> TrackView {
         self.view
+    }
+
+    /// Klappt Inserts und Sends für die Beat Seite ein oder stellt die gewählte Ansicht wieder
+    /// her. Nur Anzeige: weder die Wahl noch die Breiten noch die Einstellung ändern sich.
+    pub fn set_compact(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.compact != on {
+            self.compact = on;
+            cx.notify();
+        }
+    }
+
+    /// Die Ansicht, wie sie jetzt gezeichnet wird.
+    fn shown_view(&self) -> TrackView {
+        if self.compact {
+            TrackView::FOLDED
+        } else {
+            self.view
+        }
     }
 
     /// Setzt die Ansicht der Spurliste (gemerkte Einstellung beim Start), ohne Meldung.
@@ -1574,11 +1597,11 @@ impl SongPage {
         self.change_track_view(view, cx);
     }
 
-    /// Die Spur der offenen Seitenleiste.
+    /// Die Spur der offenen Seitenleiste. Auf der Beat Seite ist sie nicht zu sehen.
     pub fn sidebar_track(&self) -> Option<TrackId> {
         self.sidebar
             .track()
-            .filter(|id| self.project.track(*id).is_some())
+            .filter(|id| !self.compact && self.project.track(*id).is_some())
     }
 
     /// Schließt die Seitenleiste (Kreuz in ihrem Kopf).
@@ -1595,7 +1618,7 @@ impl SongPage {
         if event.keystroke.key != "escape" {
             return;
         }
-        let focused = self.list_focus.is_focused(window);
+        let focused = self.list_focus.is_focused(window) && !self.compact;
         if self.sidebar.escape(self.menu.is_open(), focused) {
             cx.stop_propagation();
             cx.notify();
@@ -1916,13 +1939,14 @@ impl SongPage {
     /// Die gemerkten Spaltenbreiten, auf die Seite geklemmt. Ausgeblendete Spalten behalten
     /// ihre Breite.
     fn stored_widths(&self) -> ColumnWidths {
-        self.cols.clamped_shown(self.view.shown(), self.avail_w())
+        self.cols
+            .clamped_shown(self.shown_view().shown(), self.avail_w())
     }
 
     /// Die Spaltenbreiten, wie sie jetzt gezeichnet werden: die gezogenen, auf die Seite
     /// geklemmt, ausgeblendete Spalten 0 breit.
     pub fn column_widths(&self) -> ColumnWidths {
-        self.stored_widths().visible(self.view.shown())
+        self.stored_widths().visible(self.shown_view().shown())
     }
 
     /// Gibt der Zeitleiste die Zeilenhöhen, die zu den eingeklappten Spuren passen, und
@@ -1961,7 +1985,7 @@ impl SongPage {
     /// beginnt das Ziehen.
     fn border_down(&mut self, border: Border, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let current = self.stored_widths();
-        let shown = self.view.shown();
+        let shown = self.shown_view().shown();
         if event.click_count >= 2 {
             self.col_drag = None;
             self.cols = current
@@ -2079,9 +2103,18 @@ impl SongPage {
             .update(cx, |timeline, cx| timeline.set_edit_mode(mode, cx));
     }
 
-    /// Übernimmt eine offene Eingabe der Zeitleiste, bevor die Seite verschwindet. Sonst stünde
-    /// sie beim Zurückkehren ohne Fokus da.
+    /// Übernimmt offene Eingaben und schließt Menüs, bevor die Zeitleiste verschwindet oder auf
+    /// der anderen Seite steht. Sonst stünden sie dort ohne Fokus oder an der falschen Stelle.
     pub fn finish_timeline_input(&mut self, cx: &mut Context<Self>) {
+        self.commit_rename(cx);
+        self.close_menu(cx);
+        self.close_insert_menu(cx);
+        self.close_color_picker(cx);
+        self.close_master_menu(cx);
+        self.close_master_auto_menu(cx);
+        self.close_lane_menu(cx);
+        self.drag = None;
+        self.col_drag = None;
         self.timeline
             .update(cx, |timeline, cx| timeline.finish_editing(cx));
     }
@@ -2312,7 +2345,8 @@ impl Render for SongPage {
         if let Some(focus) = self.pending_focus.take() {
             window.focus(&focus, cx);
         }
-        self.sync_send_overlay(self.menu.is_open(), window, cx);
+        // Auf der Beat Seite gibt es keine Send Felder, ein offenes Send Fenster geht dort zu.
+        self.sync_send_overlay(self.menu.is_open() || self.compact, window, cx);
         let send_ui = self.sends.ui();
         if self.focus_pending {
             self.focus_pending = false;
@@ -2431,7 +2465,7 @@ impl Render for SongPage {
         let dragging = self.col_drag.map(|d| d.border);
         let mut handles = Vec::new();
         let mut separators = Vec::new();
-        for &border in borders(self.view.shown()) {
+        for &border in borders(self.shown_view().shown()) {
             let id = match border {
                 Border::TrackInserts => "track-col-handle-1",
                 Border::InsertsSends => "track-col-handle-2",
@@ -2493,12 +2527,11 @@ impl Render for SongPage {
                 cx.listener(|page, event: &ScrollEvent, _window, cx| page.on_list_wheel(event, cx)),
             )
             // Neben dem Lineal der Zeitleiste: die Schalter der Ansicht.
-            .child(track_sidebar::view_controls(
-                &t,
-                self.view,
-                cols.total(),
-                cx,
-            ))
+            .child(if self.compact {
+                track_sidebar::empty_controls(&t)
+            } else {
+                track_sidebar::view_controls(&t, self.view, cols.total(), cx)
+            })
             .child(header)
             .child(master_row)
             // Die Zeilen liegen in einem Rahmen, der sie abschneidet. Die Scroll Position kommt
@@ -2617,7 +2650,13 @@ impl Render for SongPage {
                             .bg(Hsla::from(t.background))
                             .flex()
                             .flex_col()
-                            .child(div().flex_1().min_h_0().child(self.timeline.clone()))
+                            .child(
+                                div()
+                                    .debug_selector(|| "song-timeline".into())
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.timeline.clone()),
+                            )
                             .when(self.overview_on, |d| d.child(self.overview.clone())),
                     ),
             )

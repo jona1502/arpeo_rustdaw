@@ -175,6 +175,16 @@ fn column_toggle(
         })
 }
 
+/// Der Streifen über der Kopfzeile ohne Schalter, für die Beat Seite.
+pub fn empty_controls(t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(RULER_H))
+        .bg(Hsla::from(t.ruler))
+        .border_b_1()
+        .border_color(Hsla::from(t.border))
+}
+
 /// Die Schalter im Streifen über der Kopfzeile der Spurliste (neben dem Lineal): oben
 /// "Inserts" und "Sends", darunter "Spalten | Seitenleiste". `width` ist die Breite der Liste.
 pub fn view_controls(
