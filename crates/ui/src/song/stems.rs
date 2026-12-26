@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 use rustdaw_model::{ClipContent, ClipId, Project, TempoMap, Tick};
 
-use crate::song::align::{SKIP_SECONDS, is_reliable, nearest_bar_tick, seconds_to_offset};
+use crate::song::align::{
+    SKIP_SECONDS, is_reliable, nearest_bar_tick, seconds_to_offset, tempo_differs,
+};
 use crate::song::import::{AssetInfo, AssetTable};
 use crate::song::stretch::{bpm_from_name, stretch_ratio};
 use crate::song::warp::{
-    MAX_LOOP_SECONDS, TOLERANCE, WarpItem, WarpTarget, fold_source_bpm, plan_drop, scale_beats,
-    start_whole_bars_on_one, without_stretched,
+    MAX_LOOP_SECONDS, TOLERANCE, WarpItem, WarpTarget, fills_whole_bars, fold_source_bpm,
+    plan_drop, scale_beats, start_whole_bars_on_one, whole_bars, without_stretched,
 };
 use crate::tempo_detect::{
     BeatInfo, ClipBeats, Detected, TempoDetector, beats_for_clips, detect_with_beats, file_names,
@@ -29,6 +31,9 @@ pub const MIN_STEM_SECONDS: f64 = 30.0;
 pub const LENGTH_SECONDS: f64 = 0.1;
 /// Oder dieser Anteil der längsten Datei, wenn das mehr ist.
 pub const LENGTH_RATIO: f64 = 0.01;
+/// Ab dieser Sicherheit der Schläge steht ein erkanntes Tempo fest. Strenger als beim Ausrichten:
+/// darunter irrt sich die Erkennung bei Flächen und Gesang oft im Tempo.
+const SURE: f32 = 0.8;
 /// So viele Stems werden höchstens gleichzeitig ausgewertet.
 const MAX_THREADS: usize = 4;
 /// Spitzenwerte darunter (-60 dB) gelten als Stille.
@@ -39,13 +44,10 @@ fn name_bpm(path: &Path) -> Option<f64> {
     bpm_from_name(&file_names(&[path.to_path_buf()]).pop()?)
 }
 
-/// Die Stems unter den Dateien einer Ablage, leer wenn es keine sind.
-///
-/// Es sind Stems, wenn mindestens zwei Dateien ab [`MIN_STEM_SECONDS`] fast gleich lang sind und
-/// ihre Namen kein verschiedenes Tempo nennen. Dann gehören auch die übrigen Dateien dazu (etwa
-/// eine am Ende gekürzte Spur), außer ihr Name nennt ein anderes Tempo: sie allein zu
-/// verschieben wäre der größere Schaden.
-pub fn stem_group(targets: &[WarpTarget]) -> Vec<WarpTarget> {
+/// Der Kern der Stems einer Ablage nach Länge und Namen, leer wenn es keinen gibt: mindestens zwei
+/// Dateien ab [`MIN_STEM_SECONDS`], die fast gleich lang sind und deren Namen kein verschiedenes
+/// Tempo nennen. Ob sie wirklich zusammengehören, sagt erst ihr Tempo ([`stem_group`]).
+pub fn stem_core(targets: &[WarpTarget]) -> Vec<WarpTarget> {
     let mut long: Vec<&WarpTarget> = targets
         .iter()
         .filter(|t| t.duration_seconds >= MIN_STEM_SECONDS)
@@ -65,16 +67,171 @@ pub fn stem_group(targets: &[WarpTarget]) -> Vec<WarpTarget> {
     else {
         return Vec::new();
     };
+    let core: Vec<ClipId> = same_length(from).map(|t| t.clip).collect();
     let mut named = same_length(from).filter_map(|t| name_bpm(&t.path));
     let bpm = named.next();
-    if same_length(from).count() < 2 || named.any(|other| Some(other) != bpm) {
+    if core.len() < 2 || named.any(|other| Some(other) != bpm) {
         return Vec::new();
     }
-    targets
+    let in_core = targets.iter().filter(|t| core.contains(&t.clip));
+    in_core.cloned().collect()
+}
+
+/// Ob unter den Dateien `files` (Pfad und Dauer) Stems eines ganzen Songs sein können. Dann
+/// beginnen alle ab [`MIN_STEM_SECONDS`] am Anfang des Songs, damit sie beisammen liegen.
+pub fn has_song_stems(files: impl IntoIterator<Item = (PathBuf, f64)>) -> bool {
+    let targets: Vec<WarpTarget> = (0..)
+        .zip(files)
+        .map(|(i, (path, duration_seconds))| WarpTarget {
+            clip: ClipId(i),
+            path,
+            duration_seconds,
+        })
+        .collect();
+    let core = stem_core(&targets);
+    core.iter().any(|t| t.duration_seconds > MAX_LOOP_SECONDS)
+}
+
+/// Eine lange Datei der Ablage und was die Erkennung an ihr fand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    /// Die Datei.
+    pub target: WarpTarget,
+    /// Tempo und Schläge, `None` ohne Tempo.
+    pub found: Option<Detected>,
+}
+
+impl Heard {
+    /// Das Tempo, wenn es feststeht: aus dem Namen oder mit fast allen Schlägen auf Einsätzen.
+    fn sure_bpm(&self) -> Option<f64> {
+        let found = self.found.as_ref()?;
+        let sure = found.beats.is_some_and(|b| b.confidence >= SURE);
+        (sure || name_bpm(&self.target.path).is_some()).then_some(found.bpm)
+    }
+
+    fn confidence(&self) -> (f32, f32) {
+        let beats = self.found.as_ref().and_then(|f| f.beats);
+        beats.map_or((0.0, 0.0), |b| (b.confidence, b.downbeat_confidence))
+    }
+}
+
+/// Ob zwei Tempi dasselbe sind, auch halb oder doppelt.
+fn same_tempo(a: f64, b: f64) -> bool {
+    !tempo_differs(a, b)
+}
+
+/// Ob `a` das Tempo `b` in Dreiern oder Vierern gezählt ist, ein häufiger Irrtum der Erkennung.
+fn miscounted(a: f64, b: f64) -> bool {
+    [2.0 / 3.0, 3.0 / 4.0, 4.0 / 3.0, 3.0 / 2.0]
         .iter()
-        .filter(|t| name_bpm(&t.path).is_none_or(|own| Some(own) == bpm))
-        .cloned()
-        .collect()
+        .any(|f| same_tempo(a, b * f))
+}
+
+/// Welche der langen Dateien `heard` Stems desselben Songs sind, dazu das Tempo aus der mit den
+/// sichersten Schlägen. `core` nennt die Clips des Kerns (siehe [`stem_core`]).
+///
+/// * Eine Datei des Kerns gehört dazu, außer sie hat sicher ein anderes Tempo. Ist sie auf
+///   [`LENGTH_SECONDS`] gleich lang, zählt ein verzähltes Tempo ([`miscounted`]) nicht dagegen.
+/// * Eine andere lange Datei (am Ende gekürzt) gehört dazu, wenn ihr Tempo sicher dasselbe oder
+///   nicht zu erkennen ist und sie nicht wie ein Loop genau ganze Takte füllt.
+///
+/// Bleiben weniger als zwei vom Kern, sind es keine Stems.
+pub fn stem_group(
+    heard: &[Heard],
+    core: &[ClipId],
+    beats_per_bar: u32,
+) -> (Vec<WarpTarget>, Option<Detected>) {
+    let in_core = |h: &Heard| core.contains(&h.target.clip);
+    // Das Tempo, dem die meisten sicheren Dateien des Kerns folgen, sonst das sicherste.
+    let votes = |bpm: f64| {
+        let same = |h: &&Heard| in_core(h) && h.sure_bpm().is_some_and(|b| same_tempo(b, bpm));
+        heard.iter().filter(same).count()
+    };
+    let mut leader: Option<(&Heard, &Detected)> = None;
+    for h in heard.iter().filter(|h| in_core(h)) {
+        let Some(found) = &h.found else { continue };
+        let rank = |h: &Heard, found: &Detected| (votes(found.bpm), h.confidence());
+        if leader.is_none_or(|(l, f)| rank(h, found) > rank(l, f)) {
+            leader = Some((h, found));
+        }
+    }
+    let belongs = |h: &Heard| {
+        let Some((leader, found)) = leader else {
+            // Niemand hat ein Tempo: gleiche Länge genügt.
+            return in_core(h);
+        };
+        let seconds = h.target.duration_seconds;
+        match h.sure_bpm() {
+            Some(own) if same_tempo(own, found.bpm) => {}
+            Some(own) => {
+                let gap = (seconds - leader.target.duration_seconds).abs();
+                return in_core(h) && gap <= LENGTH_SECONDS && miscounted(own, found.bpm);
+            }
+            None => {}
+        }
+        in_core(h) || !fills_whole_bars(seconds, found.bpm, beats_per_bar)
+    };
+    let group: Vec<&Heard> = heard.iter().filter(|h| belongs(h)).collect();
+    if group.iter().filter(|h| in_core(h)).count() < 2 {
+        return (Vec::new(), None);
+    }
+    // Der Takt kommt aus der sichersten Datei mit diesem Tempo, bei Gleichstand aus der ersten.
+    let mut best: Option<(&Heard, &Detected)> = None;
+    if let Some((_, lead)) = leader {
+        for h in &group {
+            let Some(found) = h.found.as_ref().filter(|f| same_tempo(f.bpm, lead.bpm)) else {
+                continue;
+            };
+            if best.is_none_or(|(b, _)| h.confidence() > b.confidence()) {
+                best = Some((h, found));
+            }
+        }
+    }
+    let found = best.map(|(_, found)| found.clone());
+    (group.into_iter().map(|h| h.target.clone()).collect(), found)
+}
+
+/// Fragt Tempo und Schläge aller Dateien. Ein Tempo im Namen geht vor der Schätzung, und `named`
+/// gilt für die Clips `core`, deren Name keins nennt.
+fn listen(
+    detector: &dyn TempoDetector,
+    files: &[WarpTarget],
+    core: &[ClipId],
+    named: Option<f64>,
+    beats_per_bar: u32,
+) -> Vec<Heard> {
+    let hear = |target: &WarpTarget| {
+        let shared = named.filter(|_| core.contains(&target.clip));
+        let bpm = name_bpm(&target.path)
+            .or(shared)
+            .or_else(|| detector.detect(&target.path).ok());
+        let found = bpm.map(|bpm| Detected {
+            bpm,
+            name: file_names(std::slice::from_ref(&target.path))
+                .pop()
+                .unwrap_or_default(),
+            path: target.path.clone(),
+            beats: detector.beats(&target.path, bpm, beats_per_bar).ok(),
+        });
+        Heard {
+            target: target.clone(),
+            found,
+        }
+    };
+    // Jede Datei wird dekodiert und ausgewertet, bei zehn Stems lohnt sich mehr als ein Kern.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
+    let share = files.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = files
+            .chunks(share)
+            .map(|part| scope.spawn(|| part.iter().map(hear).collect::<Vec<_>>()))
+            .collect();
+        // Panict eine Auswertung, werden ihre Dateien einzeln behandelt.
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 /// Was mit allen Stems geschieht.
@@ -107,90 +264,53 @@ pub struct StemPlan {
     pub action: StemAction,
 }
 
-/// Tempo und Schläge der Stems aus der Datei, deren Schläge am sichersten sitzen. Ein Tempo im
-/// Namen geht vor der Schätzung.
-fn safest(
-    detector: &dyn TempoDetector,
-    stems: &[WarpTarget],
-    beats_per_bar: u32,
-) -> Option<Detected> {
-    let named = stems.iter().find_map(|t| name_bpm(&t.path));
-    let sure = |d: &Detected| {
-        d.beats
-            .map_or((0.0, 0.0), |b| (b.confidence, b.downbeat_confidence))
-    };
-    let detect = |stem: &WarpTarget| {
-        let bpm = named.or_else(|| detector.detect(&stem.path).ok())?;
-        Some(Detected {
-            bpm,
-            name: file_names(std::slice::from_ref(&stem.path))
-                .pop()
-                .unwrap_or_default(),
-            path: stem.path.clone(),
-            beats: detector.beats(&stem.path, bpm, beats_per_bar).ok(),
-        })
-    };
-    // Jede Datei wird dekodiert und ausgewertet, bei zehn Stems lohnt sich mehr als ein Kern.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS));
-    let share = stems.len().div_ceil(threads).max(1);
-    let found: Vec<Detected> = std::thread::scope(|scope| {
-        let parts: Vec<_> = stems
-            .chunks(share)
-            .map(|part| scope.spawn(|| part.iter().filter_map(detect).collect::<Vec<_>>()))
-            .collect();
-        // Panict eine Auswertung, zählen die übrigen.
-        parts
-            .into_iter()
-            .flat_map(|part| part.join().unwrap_or_default())
-            .collect()
-    });
-    // Bei gleicher Sicherheit gilt die erste.
-    let mut best: Option<Detected> = None;
-    for found in found {
-        if best.as_ref().is_none_or(|b| sure(&found) > sure(b)) {
-            best = Some(found);
-        }
-    }
-    best
-}
-
-/// Entscheidet für alle Stems zusammen. `project_bpm` ist das Tempo eines Projekts, das schon
-/// Audio hat, `None`: die Stems geben das Tempo vor. Dazu das Tempo der Stems, falls es eins gibt.
+/// Entscheidet für alle Stems zusammen, `found` ist ihr Tempo (siehe [`stem_group`]).
+/// `project_bpm` ist das Tempo eines Projekts, das schon Audio hat, `None`: die Stems geben das
+/// Tempo vor.
+///
+/// Sind alle ganze Takte lang, ist ihr Anfang die Eins (siehe [`whole_bars`]).
 pub fn plan_stems(
     detector: &dyn TempoDetector,
     stems: &[WarpTarget],
+    found: Option<&Detected>,
     project_bpm: Option<f64>,
     beats_per_bar: u32,
-) -> (StemPlan, Option<Detected>) {
-    let found = safest(detector, stems, beats_per_bar);
-    let reliable = |d: &Detected| d.beats.filter(is_reliable);
-    let action = match (&found, project_bpm) {
-        (None, _) => StemAction::Align(None),
-        (Some(d), None) => StemAction::Align(reliable(d)),
-        (Some(d), Some(project)) => {
-            let source_bpm = fold_source_bpm(d.bpm, project);
-            // Bei halbem oder doppeltem Tempo ist ein Takt anders lang: noch einmal fragen.
-            let beats = if source_bpm == d.bpm {
-                reliable(d)
-            } else {
-                let again = detector.beats(&d.path, source_bpm, beats_per_bar).ok();
-                again.filter(is_reliable)
-            };
+) -> StemPlan {
+    let clips = stems.iter().map(|t| t.clip).collect();
+    let Some(d) = found else {
+        let action = StemAction::Align(None);
+        return StemPlan { clips, action };
+    };
+    let source_bpm = project_bpm.map_or(d.bpm, |project| fold_source_bpm(d.bpm, project));
+    // Bei halbem oder doppeltem Tempo ist ein Takt anders lang: noch einmal fragen.
+    let beats = if source_bpm == d.bpm {
+        d.beats
+    } else {
+        detector.beats(&d.path, source_bpm, beats_per_bar).ok()
+    };
+    let whole = |t: &WarpTarget| whole_bars(t.duration_seconds, source_bpm, beats_per_bar);
+    let cut_to_bars = stems.iter().all(|t| whole(t).is_some());
+    let beats = beats.filter(is_reliable).map(|beats| {
+        let one = stems.first().and_then(whole).filter(|_| cut_to_bars);
+        one.unwrap_or(beats)
+    });
+    let action = match project_bpm {
+        None => StemAction::Align(beats),
+        Some(project) if (source_bpm / project - 1.0).abs() <= TOLERANCE => {
+            StemAction::Align(beats)
+        }
+        Some(project) => {
             let named = stems.iter().any(|t| name_bpm(&t.path).is_some());
             let short = stems.iter().all(|t| t.duration_seconds <= MAX_LOOP_SECONDS);
-            if (source_bpm / project - 1.0).abs() <= TOLERANCE {
-                StemAction::Align(beats)
-            } else if (named || (short && beats.is_some()))
-                && stretch_ratio(source_bpm, project).is_some()
-            {
+            let sure = named || (short && beats.is_some());
+            if sure && stretch_ratio(source_bpm, project).is_some() {
                 StemAction::Stretch { source_bpm, beats }
             } else {
                 StemAction::OtherTempo(d.bpm)
             }
         }
     };
-    let clips = stems.iter().map(|t| t.clip).collect();
-    (StemPlan { clips, action }, found)
+    StemPlan { clips, action }
 }
 
 /// Eine Ablage, für die das Tempo zu bestimmen oder an die anzupassen ist.
@@ -227,16 +347,28 @@ pub struct DropPlan {
 /// [`crate::song::warp`]). Blockiert lange, nur für einen Hintergrund Task.
 pub fn plan_files(detector: &dyn TempoDetector, job: &DropJob) -> DropPlan {
     let bars = job.beats_per_bar;
-    let group = stem_group(&job.targets);
-    let (stems, found) = if group.is_empty() {
-        (None, None)
+    let core = stem_core(&job.targets);
+    let core_clips: Vec<ClipId> = core.iter().map(|t| t.clip).collect();
+    // Kurze Dateien sind Loops oder One-Shots und nie Stems.
+    let long: Vec<WarpTarget> = job
+        .targets
+        .iter()
+        .filter(|t| !core.is_empty() && t.duration_seconds >= MIN_STEM_SECONDS)
+        .cloned()
+        .collect();
+    let (group, stems, found) = if long.is_empty() {
+        (Vec::new(), None, None)
     } else if job.own_tempo {
-        let clips = group.iter().map(|t| t.clip).collect();
+        let clips = long.iter().map(|t| t.clip).collect();
         let action = StemAction::OwnTempo;
-        (Some(StemPlan { clips, action }), None)
+        (long, Some(StemPlan { clips, action }), None)
     } else {
-        let (plan, found) = plan_stems(detector, &group, job.project_bpm, bars);
-        (Some(plan), found)
+        let named = core.iter().find_map(|t| name_bpm(&t.path));
+        let heard = listen(detector, &long, &core_clips, named, bars);
+        let (group, found) = stem_group(&heard, &core_clips, bars);
+        let plan = (!group.is_empty())
+            .then(|| plan_stems(detector, &group, found.as_ref(), job.project_bpm, bars));
+        (group, plan, found)
     };
     let is_stem = |clip: ClipId| group.iter().any(|t| t.clip == clip);
     let detected = match job.project_bpm {

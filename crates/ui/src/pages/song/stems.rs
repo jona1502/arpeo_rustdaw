@@ -122,6 +122,10 @@ impl SongPage {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         const CHANGED: &str = "inzwischen bearbeitet";
+        // Bei einem anderen Tempo passt weder die Dehnung noch der Platz.
+        if self.start_tempo() != job.bpm as f32 {
+            return Err("Tempo inzwischen geändert".to_owned());
+        }
         if !self.moved_since(&job.places).is_empty() {
             return Err(CHANGED.to_owned());
         }
