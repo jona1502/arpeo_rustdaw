@@ -14,7 +14,9 @@ use rustdaw_model::Tick;
 
 use super::parts::{divider, gap, spacer, tabular_nums};
 use super::popup::{TransportPopup, grid_label};
-use super::popup_view::{anchored_below, auto_bpm_panel, click_panel, grid_panel, panel_if};
+use super::popup_view::{
+    anchored_below, auto_bpm_panel, click_panel, count_in_panel, grid_panel, panel_if,
+};
 use super::state::ChromeState;
 use super::time_display::{bpm_text, format_time, sig_text};
 use super::volume_slider::{self, VolumeProps};
@@ -152,11 +154,12 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
     })
     .on_click(cx.listener(|shell, _, _window, cx| shell.play(cx)));
     let pause = icon_button("tr-pause", Icon::Pause, t.text, props.paused, &t)
-        .hint(move || PauseTip(t))
+        .hint(move || Tip("Pause", t))
         .on_click(cx.listener(|shell, _, _window, cx| shell.pause(cx)));
     let stop = icon_button("tr-stop", Icon::Square, t.text, false, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.stop(cx)));
     let record = icon_button("tr-rec", Icon::Circle, t.rec, chrome.recording, &t)
+        .debug_selector(|| "tr-rec".into())
         .relative()
         .when(chrome.recording, |b| {
             b.child(
@@ -171,7 +174,24 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         })
         .on_click(cx.listener(|shell, _, _window, cx| {
             shell.toggle_recording(cx);
-        }));
+        }))
+        // Rechtsklick: was vor der Aufnahme gezählt wird.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|shell, _: &MouseDownEvent, window, cx| {
+                shell.open_popup(TransportPopup::CountIn, window, cx);
+            }),
+        )
+        // Über dem offenen Popup stünde der Hinweis nur im Weg.
+        .when(chrome.popup != Some(TransportPopup::CountIn), |b| {
+            b.hint(move || Tip("Aufnahme, Rechtsklick zum Vorzählen", t))
+        });
+    let record = anchored_below(
+        record,
+        panel_if(chrome.popup, TransportPopup::CountIn, || {
+            count_in_panel(chrome.click, &t, cx)
+        }),
+    );
     let punch = text_button("tr-punch", "Punch", chrome.punch, &t)
         .on_click(cx.listener(|shell, _, _window, cx| shell.toggle_punch(cx)));
     let looping = icon_button(
@@ -407,12 +427,12 @@ pub fn view(props: TransportBarProps<'_>, cx: &mut Context<Shell>) -> impl IntoE
         .child(mixer)
 }
 
-/// Hinweis "Pause" beim Überfahren des Pause Knopfs.
-struct PauseTip(Theme);
+/// Hinweis beim Überfahren eines Knopfs.
+struct Tip(&'static str, Theme);
 
-impl Render for PauseTip {
+impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let t = self.0;
+        let t = self.1;
         div()
             .px(px(6.0))
             .py(px(2.0))
@@ -422,7 +442,7 @@ impl Render for PauseTip {
             .bg(Hsla::from(t.surface))
             .text_size(px(FONT_CHIP))
             .text_color(Hsla::from(t.text))
-            .child("Pause")
+            .child(self.0)
     }
 }
 

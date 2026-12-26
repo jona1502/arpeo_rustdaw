@@ -207,6 +207,8 @@ pub struct ShellState {
     return_to_start: bool,
     /// Zurückgesetzter Kopf, den die Shell noch in die Zeitleiste übernehmen muss.
     returned: Option<Tick>,
+    /// Ob das nächste Play den Vorzähler des Plans zählt (siehe [`EngineLink::set_count_in`]).
+    counts_in: bool,
 }
 
 impl ShellState {
@@ -226,7 +228,18 @@ impl ShellState {
             play_start: None,
             return_to_start: true,
             returned: None,
+            counts_in: false,
         }
+    }
+
+    /// Ob ab jetzt jedes Play erst den Vorzähler zählt, auch ein schon wartendes.
+    pub fn set_counts_in(&mut self, on: bool) {
+        self.counts_in = on;
+    }
+
+    /// Siehe [`EngineLink::count_in_beat`].
+    pub fn count_in_beat(&self) -> Option<u32> {
+        self.link.count_in_beat()
     }
 
     /// Schaltet um, ob Stop den Kopf dorthin zurückholt, wo die Wiedergabe begann.
@@ -497,6 +510,8 @@ impl ShellState {
         if !self.transport.playing && !resume {
             self.play_start = Some(self.position);
         }
+        // Im selben Zug wie das Play: so gilt die Wahl genau für dieses.
+        self.link.set_count_in(self.counts_in);
         let cmd = self.transport.play();
         self.send(cmd);
     }
@@ -769,6 +784,9 @@ mod chains;
 mod clip_place_tests;
 #[cfg(test)]
 mod clip_tempo_tests;
+mod count_in;
+#[cfg(test)]
+mod count_in_tests;
 mod export;
 #[cfg(test)]
 mod font_tests;
@@ -970,6 +988,8 @@ pub struct Shell {
     lane_params_of: Option<(u64, u64)>,
     /// Projektdatei, gespeicherter Stand und laufende Abläufe, siehe [`project`].
     files: ProjectFiles,
+    /// Die Zahl des Vorzählers über der Seite.
+    count_in: count_in::CountInHost,
     /// MIDI Zuweisungen und Lernen, siehe [`midi_learn`].
     midi_learn: midi_learn::MidiLearn,
     _poller: Task<()>,
@@ -1294,6 +1314,7 @@ impl Shell {
             lane_params_of: None,
             files: ProjectFiles::new(),
             midi_learn: midi_learn::MidiLearn::default(),
+            count_in: count_in::CountInHost::default(),
             _poller: poller,
         };
         shell.reset_saved_state(cx);
@@ -1322,6 +1343,7 @@ impl Shell {
         self.rec_tick(cx);
         self.publish_song(now, cx);
         let waiting_changed = self.sync_clip_loads(now, cx);
+        self.sync_count_in(cx);
         self.mixer.update(cx, |mixer, cx| mixer.tick_meters(dt, cx));
         if self.full_mixer_open {
             self.full_mixer
@@ -1379,6 +1401,7 @@ impl Shell {
             return false;
         }
         let ready = self.play_ready(cx);
+        self.state.set_counts_in(self.chrome.counts_in());
         let started = self.state.poll_play_wait(now, ready);
         if started {
             self.forward_events(cx);
@@ -2365,14 +2388,6 @@ impl Shell {
     /// Wählt im Metronom Popup eine Lautstärke und merkt sie. Der Song Stand trägt sie zum Plan.
     pub(crate) fn pick_click_volume(&mut self, db: i8, cx: &mut Context<Self>) {
         if self.chrome.set_click_volume(db) {
-            self.prefs.set_click_settings(self.chrome.click);
-        }
-        cx.notify();
-    }
-
-    /// Wählt im Metronom Popup den Vorzähler (0, 1 oder 2 Takte) und merkt ihn.
-    pub(crate) fn pick_click_count_in(&mut self, bars: u8, cx: &mut Context<Self>) {
-        if self.chrome.set_click_count_in(bars) {
             self.prefs.set_click_settings(self.chrome.click);
         }
         cx.notify();
@@ -3543,6 +3558,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Noch beim Zählen: der zweite Klick bricht ab wie Stop, statt ohne Aufnahme zu spielen.
+        if self.chrome.recording && self.state.count_in_beat().is_some() {
+            self.stop(cx);
+            return;
+        }
         self.chrome.recording = !self.chrome.recording;
         if self.chrome.recording && self.record_master {
             self.capturing = true;
@@ -3689,6 +3709,7 @@ impl Shell {
     pub(crate) fn play(&mut self, cx: &mut Context<Self>) {
         self.clip_loads.refresh();
         let ready = self.play_ready(cx);
+        self.state.set_counts_in(self.chrome.counts_in());
         self.state.request_play(Instant::now(), ready);
         self.forward_events(cx);
         cx.notify();
@@ -3700,6 +3721,7 @@ impl Shell {
         self.chrome.recording = false;
         self.state.stop_with_take(take);
         self.forward_events(cx);
+        self.sync_count_in(cx);
         cx.notify();
     }
 
@@ -3711,6 +3733,7 @@ impl Shell {
         }
         self.state.pause_with_take(take);
         self.forward_events(cx);
+        self.sync_count_in(cx);
         cx.notify();
     }
 
@@ -3762,9 +3785,11 @@ impl Shell {
         if stopping {
             self.chrome.recording = false;
         }
+        self.state.set_counts_in(self.chrome.counts_in());
         self.state
             .request_toggle_with_take(Instant::now(), ready, take);
         self.forward_events(cx);
+        self.sync_count_in(cx);
         cx.notify();
     }
 
@@ -4064,6 +4089,7 @@ impl Render for Shell {
         let stretch_dialog = self.stretch_dialog.as_ref().map(|(d, _)| d.clone());
         let chains = self.chains_element(window, cx);
         let export_dialog = self.export.dialog.as_ref().map(|(d, _)| d.clone());
+        let count = self.count_in_overlay(&t);
         // Die Palette liegt neben dem Shell Kontext, damit die Leertaste dort Text bleibt.
         let root = div()
             .key_context("Shell")
@@ -4183,7 +4209,9 @@ impl Render for Shell {
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .relative()
                             .child(self.full_mixer.clone())
+                            .children(count)
                             .into_any_element()
                     } else {
                         div()
@@ -4195,6 +4223,7 @@ impl Render for Shell {
                             .child(
                                 div()
                                     .id("arrangement")
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .w_full()
@@ -4229,7 +4258,8 @@ impl Render for Shell {
                                             }
                                         },
                                     ))
-                                    .child(page_view),
+                                    .child(page_view)
+                                    .children(count),
                             )
                             .when(bottom_h > 0.0, |col| {
                                 col.child(handle(DockSide::Bottom, cx))

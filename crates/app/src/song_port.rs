@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use rustdaw_engine::{Plan, PlanTrackValue};
 use rustdaw_model::TrackId;
-use rustdaw_ui::song::publish::{SongSink, SongSnapshot};
+use rustdaw_ui::song::publish::{CountIn, SongSink, SongSnapshot};
 
 use crate::clip_loader::{ClipLoader, DEFAULT_WORKERS};
 use crate::clip_status::LoadStatus;
@@ -29,7 +29,7 @@ use crate::insert_model::model_inserts;
 use crate::insert_sync::TrackInserts;
 use crate::master_model::master_slots;
 use crate::master_sync::MasterSlots;
-use crate::metronome::{Click, add_clicks, add_count_in};
+use crate::metronome::{Click, add_clicks, add_count_in, add_three_beats};
 use crate::plan_build::{AssetTiming, PlanIds, build_live_plan};
 use crate::plan_link::PlanOutbox;
 use crate::plan_live::{mix_changes, plan_track_ids};
@@ -271,19 +271,20 @@ impl SongOwner {
             |asset| loader.source(asset),
             self.heads.begin(playing, Instant::now()),
         );
+        let click = Click {
+            gain: snapshot.click.gain(),
+            accent: snapshot.click.accent,
+        };
         if snapshot.metronome {
-            let click = Click {
-                gain: snapshot.click.gain(),
-                accent: snapshot.click.accent,
-            };
             add_clicks(&mut plan, &snapshot.project, click);
         }
-        if snapshot.click.count_in > 0 {
-            let click = Click {
-                gain: snapshot.click.gain(),
-                accent: snapshot.click.accent,
-            };
-            add_count_in(&mut plan, &snapshot.project, click, snapshot.click.count_in);
+        // Der Plan bringt den Vorzähler immer mit, ob er gezählt wird, entscheidet jedes Play
+        // (`BridgeCore::set_count_in`). So ist er da, bevor eine Aufnahme beginnt.
+        match snapshot.click.count_in {
+            CountIn::Off => {}
+            CountIn::ThreeBeats => add_three_beats(&mut plan, &snapshot.project, click),
+            CountIn::OneBar => add_count_in(&mut plan, &snapshot.project, click, 1),
+            CountIn::TwoBars => add_count_in(&mut plan, &snapshot.project, click, 2),
         }
         let tracks = plan_track_ids(&snapshot.project);
         self.baseline = Some(snapshot);

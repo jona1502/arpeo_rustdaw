@@ -125,44 +125,70 @@ pub fn add_clicks(plan: &mut Plan, project: &Project, cfg: Click) {
 
 /// Hängt den Vorzähler an `plan` (`Plan::count_in`, `Plan::count_in_frames`): `bars` Takte Klicks,
 /// gezählt nach Taktart und Tempo des ersten Takts des Projekts, der erste Schlag jedes Takts ist
-/// der Akzent (mit `click.accent`). Der Vorzähler gilt für jeden Start aus dem Stand, auch ab
-/// einer anderen Position, er richtet sich nicht nach dem Tempo dort. Unabhängig vom Schalter des
-/// Metronoms. Mit `bars == 0` oder Rate 0 bleibt er leer.
+/// der Akzent (mit `click.accent`). Der Vorzähler gilt auch ab einer anderen Position, er richtet
+/// sich nicht nach dem Tempo dort. Unabhängig vom Schalter des Metronoms. Mit `bars == 0` oder
+/// Rate 0 bleibt er leer.
 pub fn add_count_in(plan: &mut Plan, project: &Project, click: Click, bars: u8) {
     plan.count_in.clear();
     plan.count_in_frames = 0;
     if plan.sample_rate == 0 || bars == 0 {
         return;
     }
-    let accent = self::click(plan.sample_rate, ACCENT_HZ);
-    let beat = self::click(plan.sample_rate, BEAT_HZ);
     let map = &project.tempo_map;
     // Die ersten `bars` Takte des Songs liefern Taktart und Tempo, gespielt wird davor.
-    let origin = plan.tempo.tick_to_sample(map.bar_start_tick(1).0);
-    for bar in 1..=u32::from(bars) {
-        let sig = map.time_sig_at_bar(bar);
-        let start = map.bar_start_tick(bar);
-        for i in 0..u64::from(sig.num()) {
-            let tick = start.saturating_add(Tick(i * sig.ticks_per_beat())).0;
-            let sample = plan.tempo.tick_to_sample(tick).saturating_sub(origin);
-            let (audio, gain) = if i == 0 && click.accent {
-                (&accent, ACCENT_GAIN)
-            } else {
-                (&beat, BEAT_GAIN)
-            };
-            plan.count_in.push(AudioRegion {
-                stream_slot: None,
-                fade: Default::default(),
-                start_sample: sample,
-                len_samples: audio.len() as u64,
-                source_offset_samples: 0,
-                gain: gain * click.gain,
-                track: 0,
-                audio: Arc::clone(audio),
-            });
-        }
-    }
+    let beats: Vec<(Tick, bool)> = (1..=u32::from(bars))
+        .flat_map(|bar| {
+            let sig = map.time_sig_at_bar(bar);
+            let start = map.bar_start_tick(bar);
+            (0..u64::from(sig.num())).map(move |i| {
+                let tick = start.saturating_add(Tick(i * sig.ticks_per_beat()));
+                (tick, i == 0 && click.accent)
+            })
+        })
+        .collect();
     let end = map.bar_start_tick(1 + u32::from(bars));
+    push_count_in(plan, &beats, end, map.bar_start_tick(1), click.gain);
+}
+
+/// Wie [`add_count_in`], aber genau drei Schläge der ersten Taktart: hoher, tiefer, hoher Klick
+/// ("tik tak tik"), auch ohne `click.accent`. Der Song beginnt auf dem vierten Schlag.
+pub fn add_three_beats(plan: &mut Plan, project: &Project, click: Click) {
+    plan.count_in.clear();
+    plan.count_in_frames = 0;
+    if plan.sample_rate == 0 {
+        return;
+    }
+    let map = &project.tempo_map;
+    let origin = map.bar_start_tick(1);
+    let beat = map.time_sig_at_bar(1).ticks_per_beat();
+    let at = |i: u64| origin.saturating_add(Tick(i * beat));
+    let beats = [(at(0), true), (at(1), false), (at(2), true)];
+    push_count_in(plan, &beats, at(3), origin, click.gain);
+}
+
+/// Legt je Schlag (Stelle im Song, hoher Klick) einen Klick in den Vorzähler, gerechnet ab
+/// `origin`, und setzt seine Länge bis `end`.
+fn push_count_in(plan: &mut Plan, beats: &[(Tick, bool)], end: Tick, origin: Tick, gain: f32) {
+    let accent = click(plan.sample_rate, ACCENT_HZ);
+    let beat = click(plan.sample_rate, BEAT_HZ);
+    let origin = plan.tempo.tick_to_sample(origin.0);
+    for &(tick, high) in beats {
+        let (audio, level) = if high {
+            (&accent, ACCENT_GAIN)
+        } else {
+            (&beat, BEAT_GAIN)
+        };
+        plan.count_in.push(AudioRegion {
+            stream_slot: None,
+            fade: Default::default(),
+            start_sample: plan.tempo.tick_to_sample(tick.0).saturating_sub(origin),
+            len_samples: audio.len() as u64,
+            source_offset_samples: 0,
+            gain: level * gain,
+            track: 0,
+            audio: Arc::clone(audio),
+        });
+    }
     plan.count_in_frames = plan.tempo.tick_to_sample(end.0).saturating_sub(origin);
 }
 

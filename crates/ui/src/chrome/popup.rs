@@ -4,6 +4,7 @@
 use rustdaw_model::TimeSig;
 
 use super::time_display::sig_text;
+use crate::song::publish::CountIn;
 use crate::timeline::viewport::Snap;
 
 /// Welches Popup der Transportleiste offen ist.
@@ -15,6 +16,8 @@ pub enum TransportPopup {
     Grid,
     /// Rechtsklick auf das Metronom: Lautstärke und Akzent.
     Click,
+    /// Rechtsklick auf den Aufnahme Knopf: Vorzählen.
+    CountIn,
 }
 
 /// Beschriftung einer Lautstärke Stufe des Metronoms, zum Beispiel `+6 dB` oder `0 dB`.
@@ -22,12 +25,13 @@ pub fn click_volume_label(db: i8) -> String {
     format!("{db:+} dB").replace("+0", "0")
 }
 
-/// Beschriftung einer Stufe des Vorzählers: `Aus`, `1 Takt`, `2 Takte`.
-pub fn count_in_label(bars: u8) -> String {
-    match bars {
-        0 => "Aus".to_owned(),
-        1 => "1 Takt".to_owned(),
-        n => format!("{n} Takte"),
+/// Beschriftung einer Stufe des Vorzählers.
+pub fn count_in_label(count_in: CountIn) -> &'static str {
+    match count_in {
+        CountIn::Off => "Aus",
+        CountIn::ThreeBeats => "3 2 1",
+        CountIn::OneBar => "1 Takt",
+        CountIn::TwoBars => "2 Takte",
     }
 }
 

@@ -66,7 +66,7 @@ pub trait Preferences {
     fn overview_strip(&self) -> bool;
     /// Merkt, ob die Übersichtsleiste sichtbar ist.
     fn set_overview_strip(&self, on: bool);
-    /// Lautstärke und Akzent des Metronoms, ohne Angabe [`ClickSettings::default`].
+    /// Lautstärke und Akzent des Metronoms und der Vorzähler, ohne Angabe [`ClickSettings::default`].
     fn click_settings(&self) -> ClickSettings;
     /// Merkt Lautstärke und Akzent des Metronoms.
     fn set_click_settings(&self, click: ClickSettings);
