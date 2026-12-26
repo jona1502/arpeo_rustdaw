@@ -39,3 +39,11 @@ Wer das Tastaturklavier oder ein MIDI Keyboard spielt, hört das Instrument der 
 * Regler der Tastatur im Clip aufnehmen und MIDI Learn (braucht `model` oder `protocol`, siehe [VORSCHLAEGE-SPUR-A.md](../project/VORSCHLAEGE-SPUR-A.md)).
 * Das eingebaute Instrument ist ein fester Synth ohne Parameter je Spur (ADR 0016).
 * Die Spur Wahl über `TrackId` und Index setzt voraus, dass der Index der Plan Spur der der Projekt Spur ist (heute `plan_build`).
+
+## Nachtrag: Noten in der Piano Roll anhören
+
+* **Weg:** Ein Klick auf eine Taste der Klaviatur und das Setzen, Anfassen, Ziehen und Transponieren einer Note spielen kurz über denselben Ring (`PianoRollEvent::Audition`, Logik in `piano_roll/audition.rs`). Der Erfassen Ring (ADR 0044) bekommt davon nichts, angehört ist nicht gespielt.
+* **Dauer:** Der Ton endet beim Loslassen, frühestens nach 250 ms. Beim Ziehen klingt jede Tonhöhe einmal an, das Aus der vorigen geht immer vor dem Ein der nächsten hinaus. Anderer Clip, verdeckte Ansicht, Fokusverlust, Escape und der Schalter beenden ihn sofort.
+* **Plan Tausch:** Ein neuer Plan beendet in der Engine alle Stimmen. Solange eine Note angehört wird, wartet die Meldung des Songs (wie während eines Zugs in der Zeitleiste), sonst bräche eine gesetzte Note nach etwa 50 ms ab.
+* **Schalter:** "Noten anhören" in der Kopfleiste, Vorgabe an, `note_audition` in `ui.conf`.
+* **Grenze:** Klingt während der Wiedergabe dieselbe Tonhöhe der Spur schon, beendet das Aus der angehörten Note auch diese. Der Ring kennt keine Stimmen, nur Tonhöhen.
