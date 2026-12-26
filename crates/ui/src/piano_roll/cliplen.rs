@@ -112,6 +112,41 @@ mod tests {
     }
 
     #[test]
+    fn a_growing_clip_ends_on_a_bar_of_the_song_or_at_the_next_clip() {
+        let bar = 4 * PPQ;
+        let g = grid(Snap::Div(16));
+        let grow = |end, limit: Option<u64>| {
+            grown_length(Tick(bar), Tick(end), limit.map(Tick), Tick::ZERO, g.meter).0
+        };
+        assert_eq!(grow(bar, None), bar, "passt schon");
+        assert_eq!(grow(bar + 1, None), 2 * bar);
+        assert_eq!(grow(3 * bar, None), 3 * bar);
+        assert_eq!(grow(bar + 1, Some(bar + 100)), bar + 100);
+        // Ein Clip, der schon in den nächsten ragt, schrumpft nie.
+        assert_eq!(grow(3 * bar, Some(100)), bar);
+        // Beginnt der Clip mitten im Takt, zählt der Takt des Songs.
+        let half = grown_length(Tick(bar), Tick(bar + 1), None, Tick(bar / 2), g.meter);
+        assert_eq!(half.0, bar + bar / 2);
+        let huge = grown_length(Tick(bar), Tick(u64::MAX), None, Tick(5), g.meter);
+        assert!(huge.0 > bar);
+    }
+
+    #[test]
+    fn the_hint_counts_the_notes_behind_the_limit() {
+        let note = |start, length| rustdaw_model::Note {
+            start: Tick(start),
+            length: Tick(length),
+            pitch: 60,
+            velocity: 90,
+        };
+        let notes = [note(0, 100), note(100, 101), note(300, 10)];
+        assert_eq!(over_limit(&notes, Some(Tick(200))), 2);
+        assert_eq!(over_limit(&notes, None), 0);
+        assert!(room_hint(1).starts_with("1 Note passt"));
+        assert!(room_hint(2).starts_with("2 Noten passen"));
+    }
+
+    #[test]
     fn alt_sets_the_clip_length_to_the_exact_tick() {
         let g = grid(Snap::Div(4));
         let step = g.step().expect("Raster an");

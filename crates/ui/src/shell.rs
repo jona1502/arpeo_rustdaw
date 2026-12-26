@@ -780,6 +780,8 @@ mod midi;
 pub(crate) mod midi_learn;
 mod pads;
 mod piano;
+#[cfg(test)]
+mod piano_tests;
 mod presets;
 mod project;
 mod record;

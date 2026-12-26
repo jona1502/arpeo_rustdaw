@@ -194,6 +194,19 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_may_grow_up_to_the_next_one_on_its_track() {
+        let mut p = ghost_project();
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), None);
+        p.tracks[1].clips.push(midi_clip(8, 2500, 10, vec![]));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), None, "andere Spur");
+        p.tracks[0].clips.push(midi_clip(9, 0, 10, vec![]));
+        p.tracks[0].clips.push(midi_clip(10, 9000, 10, vec![]));
+        p.tracks[0].clips.push(midi_clip(11, 3000, 10, vec![]));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(7)), Some(Tick(2000)));
+        assert_eq!(clip_limit(&p, TrackId(0), ClipId(99)), None);
+    }
+
+    #[test]
     fn a_missing_clip_gives_no_ghosts() {
         let p = ghost_project();
         assert!(ghost_notes(&p, TrackId(0), ClipId(99)).is_empty());
