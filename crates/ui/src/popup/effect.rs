@@ -703,6 +703,7 @@ fn effect_window(
         );
     let remove = div()
         .id(format!("effect-remove-{}-{}", key.0, key.1))
+        .debug_selector(|| "effect-remove".into())
         .flex()
         .flex_none()
         .items_center()

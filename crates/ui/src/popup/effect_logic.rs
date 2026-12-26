@@ -145,7 +145,7 @@ pub fn info(project: &Project, key: Key) -> Option<EffectInfo> {
         name,
         bypass,
         external,
-        sidechain: None,
+        ..
     } = slots.get(key.1)?
     else {
         return None;

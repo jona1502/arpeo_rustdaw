@@ -36,6 +36,38 @@ fn open<'a>(
     (shell, cx)
 }
 
+/// Die Auswahl "Sidechain" steht in beiden Ansichten neben "Entfernen", und Undo nimmt sie zurück.
+#[gpui::test]
+fn a_built_in_compressor_offers_a_sidechain_in_both_views(cx: &mut TestAppContext) {
+    for name in ["Comp", "Gate", "Vintage"] {
+        for advanced in [false, true] {
+            let (shell, cx) = open(name, advanced, cx);
+            let (pick, remove) = (bounds(cx, "effect-sidechain"), bounds(cx, "effect-remove"));
+            assert!(pick.right() < remove.left(), "{name} {advanced}");
+            let source = |cx: &mut VisualTestContext| {
+                shell.read_with(cx, |s, cx| {
+                    let page = s.song_page.read(cx);
+                    let cables = page.project().tracks[0].inserts[0].cables();
+                    cables.and_then(|c| c.sidechain)
+                })
+            };
+            assert_eq!(source(cx), None);
+            let other = shell.read_with(cx, |s, cx| s.song_page.read(cx).project().tracks[1].id);
+            shell.update(cx, |s, cx| s.pick_sidechain(KEY, 1, cx));
+            cx.run_until_parked();
+            assert_eq!(source(cx), Some(other), "{name}");
+            shell.update(cx, |s, cx| s.pick_sidechain(KEY, 0, cx));
+            cx.run_until_parked();
+            assert_eq!(source(cx), None, "Aus");
+            shell.update(cx, |s, cx| s.undo(cx));
+            cx.run_until_parked();
+            assert_eq!(source(cx), Some(other), "Undo");
+        }
+    }
+    let (_, cx) = open("EQ", true, cx);
+    assert!(cx.debug_bounds("effect-sidechain").is_none());
+}
+
 fn bounds(cx: &mut VisualTestContext, id: &str) -> Bounds<Pixels> {
     let id: &'static str = Box::leak(id.to_owned().into_boxed_str());
     cx.debug_bounds(id).expect(id)
