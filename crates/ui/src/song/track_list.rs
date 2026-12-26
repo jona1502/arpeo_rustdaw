@@ -842,6 +842,7 @@ fn row(
 
     let row = div()
         .id(format!("track-row-{}", id.0))
+        .debug_selector(|| format!("track-row-{}", id.0))
         .flex()
         .flex_none()
         .w(px(cols.total()))
@@ -971,6 +972,7 @@ fn flag_button(
     };
     let button = div()
         .id(format!("track-{tag}-{}", id.0))
+        .debug_selector(|| format!("track-{tag}-{}", id.0))
         .flex()
         .flex_none()
         .items_center()
@@ -1033,6 +1035,7 @@ fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>
     let id = track.id;
     let button = div()
         .id(format!("track-monitor-{}", id.0))
+        .debug_selector(|| format!("track-monitor-{}", id.0))
         .flex()
         .flex_none()
         .items_center()

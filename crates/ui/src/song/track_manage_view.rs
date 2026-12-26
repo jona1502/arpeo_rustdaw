@@ -194,6 +194,7 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .into_any_element(),
         _ => base
             .id(format!("track-name-{}", id.0))
+            .debug_selector(|| format!("track-name-{}", id.0))
             .truncate()
             .cursor_grab()
             .child(track.name.clone())

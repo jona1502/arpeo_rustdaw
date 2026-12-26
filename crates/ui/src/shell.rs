@@ -792,6 +792,8 @@ mod rename_tests;
 mod takes_tests;
 #[cfg(test)]
 mod title_menu_tests;
+#[cfg(test)]
+mod track_name_tests;
 mod tune;
 
 pub use project::FileCommand;
