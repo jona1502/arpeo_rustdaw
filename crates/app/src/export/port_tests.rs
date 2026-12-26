@@ -389,7 +389,11 @@ fn one_loud_stem_lowers_all_stems_by_the_same_amount() {
     let peak = |b: &AudioBuffer| b.left.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let (float, lowered) = export(&r);
     assert_eq!(lowered, 0.0);
-    assert!((peak(&float[1]) - 1.194).abs() < 0.01, "{}", peak(&float[1]));
+    assert!(
+        (peak(&float[1]) - 1.194).abs() < 0.01,
+        "{}",
+        peak(&float[1])
+    );
 
     let ceiling = 10f32.powf(-0.1 / 20.0);
     let factor = ceiling / peak(&float[1]);

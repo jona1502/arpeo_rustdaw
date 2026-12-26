@@ -38,6 +38,11 @@ const LOAD_SHARE: f32 = 0.05;
 const MP3_SHARE: f32 = 0.2;
 /// Dasselbe für das Ablegen und Schreiben ohne MP3.
 const COPY_SHARE: f32 = 0.05;
+/// Ab diesem Betrag übersteuert ein Stem. Etwas über 1, sonst senkte schon der Rundungsfehler
+/// eines Clips mit 0 dBFS alles ab.
+const OVER: f32 = 1.0001;
+/// So laut ist die lauteste Spitze danach, in dB.
+const STEM_CEILING_DB: f32 = -0.1;
 /// Was fehlt, wenn es kein Programm für MP3 gibt.
 const NO_MP3: &str = "MP3 braucht das Paket lame: sudo pacman -S lame";
 /// Längste Grundnamen und Spurnamen in Bytes.
@@ -215,9 +220,13 @@ impl Exporter for FileExporter {
         let range = span(&job, settings.range == ExportRange::Loop).map_err(|e| e.to_string())?;
         let items = items(&job, settings)?;
         let body = usize::try_from(range.1 - range.0).map_err(|e| e.to_string())?;
-        // Jede Datei klingt anders lang aus, gleich lang sollen trotzdem alle sein. Dann wartet
-        // jede fertige auf der Platte, bis die längste bekannt ist.
-        let waits = settings.tail && items.len() > 1;
+        // 32 Bit Fließkomma trägt alles über 0 dBFS, die anderen Formate schnitten es ab.
+        let float = settings.format == ExportFormat::Wav && settings.depth == ExportDepth::Float32;
+        let levels = settings.content.stems() && !float;
+        // Jede Datei klingt anders lang aus, gleich lang sollen trotzdem alle sein, und
+        // übersteuert ein Stem, werden alle leiser. Dann wartet jede fertige auf der Platte, bis
+        // die längste und die lauteste bekannt sind.
+        let waits = levels || settings.tail && items.len() > 1;
         // So viel vom Balken bekommt das Schreiben. Das Packen als MP3 dauert spürbar.
         let writing = match (&mp3, waits) {
             (Some(_), _) => MP3_SHARE,
@@ -267,6 +276,8 @@ impl Exporter for FileExporter {
             Length::Exact(body)
         };
         let mut longest = 0;
+        let mut loudest = 0.0f32;
+        let mut lowered = 0.0;
         for (k, item) in items.iter().enumerate() {
             check()?;
             progress.set_step(item.step.clone());
@@ -281,6 +292,9 @@ impl Exporter for FileExporter {
             let buffer = buffer?;
             if waits {
                 longest = longest.max(buffer.left.len());
+                if stem.is_some() {
+                    loudest = loudest.max(peak(&buffer));
+                }
                 let path = parts.spool(k).map_err(failed)?;
                 put_aside(&path, &buffer).map_err(failed)?;
             } else {
@@ -288,11 +302,16 @@ impl Exporter for FileExporter {
             }
         }
         if waits {
+            let lower = if levels { headroom(loudest) } else { 1.0 };
+            if lower < 1.0 {
+                lowered = -20.0 * lower.log10();
+            }
             for (k, item) in items.iter().enumerate() {
                 check()?;
                 progress.set_step(format!("{} wird geschrieben", item.step));
                 let path = parts.spool(k).map_err(failed)?;
-                let buffer = take_back(&path, rate, longest).map_err(failed)?;
+                let gain = if item.stem.is_some() { lower } else { 1.0 };
+                let buffer = take_back(&path, rate, longest, gain).map_err(failed)?;
                 write(&part_of(&mut parts, item)?, &buffer, k)?;
                 written(k, 1.0);
             }
@@ -305,6 +324,7 @@ impl Exporter for FileExporter {
         let paths = parts
             .publish(&named.file_stem(), &named.stem_folder())
             .map_err(failed)?;
+        progress.set_stems_lowered(lowered);
         progress.set(1.0);
         Ok(paths)
     }
@@ -388,6 +408,22 @@ fn stem_choices(job: &ExportJob) -> Vec<StemChoice> {
         .collect()
 }
 
+/// Der größte Betrag im Puffer. Was keine Zahl ist, zählt nicht.
+fn peak(buffer: &AudioBuffer) -> f32 {
+    let samples = buffer.left.iter().chain(&buffer.right);
+    let finite = samples.map(|s| s.abs()).filter(|s| s.is_finite());
+    finite.fold(0.0, f32::max)
+}
+
+/// Der Faktor, mit dem die Spitze `loudest` nicht übersteuert, 1 wenn sie es nicht tut.
+fn headroom(loudest: f32) -> f32 {
+    if loudest > OVER {
+        10f32.powf(STEM_CEILING_DB / 20.0) / loudest
+    } else {
+        1.0
+    }
+}
+
 /// Legt einen fertigen Puffer als rohe Samples ab, erst links, dann rechts.
 fn put_aside(path: &Path, buffer: &AudioBuffer) -> std::io::Result<()> {
     let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -397,14 +433,15 @@ fn put_aside(path: &Path, buffer: &AudioBuffer) -> std::io::Result<()> {
     out.flush()
 }
 
-/// Holt ihn zurück, hinten mit Stille auf `frames` Frames verlängert, und löscht die Ablage.
-fn take_back(path: &Path, rate: u32, frames: usize) -> std::io::Result<AudioBuffer> {
+/// Holt ihn mal `gain` zurück, hinten mit Stille auf `frames` Frames verlängert, und löscht die
+/// Ablage.
+fn take_back(path: &Path, rate: u32, frames: usize, gain: f32) -> std::io::Result<AudioBuffer> {
     let raw = std::fs::read(path)?;
     std::fs::remove_file(path)?;
     let (left, right) = raw.split_at(raw.len() / 2);
     let side = |bytes: &[u8]| {
         let samples = bytes.as_chunks::<4>().0.iter();
-        let mut side: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b)).collect();
+        let mut side: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b) * gain).collect();
         side.resize(frames, 0.0);
         side
     };
