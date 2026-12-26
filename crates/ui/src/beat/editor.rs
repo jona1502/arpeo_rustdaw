@@ -1,9 +1,5 @@
-//! Zustand des Editors unten auf der Beat Seite (Reiter, Maximieren, Seitenleiste, Zoom) und
-//! die Platzhalter für alles, was das Modell noch nicht kennt.
-
-use crate::timeline::toolstrip::ZoomDir;
-
-use super::layout;
+//! Zustand des Editors unten auf der Beat Seite (Reiter, Maximieren, Seitenleiste) und die
+//! Platzhalter für alles, was das Modell noch nicht kennt.
 
 /// Name der einen Schleife, die die Engine heute spielt. Bis Patterns im Modell stehen (ADR
 /// 0016), ist sie das einzige Pattern im Pool.
@@ -52,9 +48,7 @@ impl EditorTab {
 /// ohne Wirkung in der Oberfläche, der Hinweis nennt den Grund.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placeholder {
-    /// "Add to Song" in der Werkzeugleiste.
-    AddToSong,
-    /// Pattern Wahl in Werkzeugleiste und Editor.
+    /// Pattern Wahl im Editor.
     PatternChoice,
     /// Neues Pattern im Pattern Pool.
     PatternAdd,
@@ -66,8 +60,6 @@ pub enum Placeholder {
     Probability,
     /// Stumm und Solo eines Channels.
     ChannelMuteSolo,
-    /// Aufnahme scharf für eine Zeile der Anordnung.
-    RecordArm,
     /// Sample Wahl eines Channels.
     SampleChoice,
     /// Lautstärke eines Channels.
@@ -84,15 +76,13 @@ pub enum Placeholder {
 
 impl Placeholder {
     /// Alle Platzhalter.
-    pub const ALL: [Placeholder; 14] = [
-        Placeholder::AddToSong,
+    pub const ALL: [Placeholder; 12] = [
         Placeholder::PatternChoice,
         Placeholder::PatternAdd,
         Placeholder::StepCount,
         Placeholder::Swing,
         Placeholder::Probability,
         Placeholder::ChannelMuteSolo,
-        Placeholder::RecordArm,
         Placeholder::SampleChoice,
         Placeholder::ChannelVolume,
         Placeholder::ChannelPan,
@@ -104,9 +94,6 @@ impl Placeholder {
     /// Hinweis beim Überfahren: was fehlt und wo es entschieden wird.
     pub fn tip(self) -> &'static str {
         match self {
-            Placeholder::AddToSong => {
-                "Add to Song braucht Patterns im Modell und ClipContent::Pattern (ADR 0016)"
-            }
             Placeholder::PatternChoice => {
                 "Heute gibt es nur die eine Schleife der Engine, Patterns kommen mit ADR 0016"
             }
@@ -120,9 +107,6 @@ impl Placeholder {
             }
             Placeholder::ChannelMuteSolo => {
                 "Stumm und Solo pro Channel kommen mit Channel im Modell (ADR 0016)"
-            }
-            Placeholder::RecordArm => {
-                "Aufnahme in eine Pattern Zeile gibt es noch nicht (ADR 0016 Nachtrag)"
             }
             Placeholder::SampleChoice => {
                 "Die Sample Wahl braucht ChannelSource::Sample im Modell (ADR 0016)"
@@ -142,24 +126,12 @@ impl Placeholder {
     }
 }
 
-/// Was die Beat Seite selbst merkt, ohne Projekt: Reiter, Maximieren, offene Samples, Zoom.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Was die Beat Seite selbst merkt, ohne Projekt: Reiter, Maximieren, offene Samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BeatUi {
     tab: EditorTab,
     maximized: bool,
     samples_open: bool,
-    bar_w: f32,
-}
-
-impl Default for BeatUi {
-    fn default() -> Self {
-        Self {
-            tab: EditorTab::Steps,
-            maximized: false,
-            samples_open: false,
-            bar_w: layout::BAR_W_DEFAULT,
-        }
-    }
 }
 
 impl BeatUi {
@@ -183,7 +155,7 @@ impl BeatUi {
         self.maximized
     }
 
-    /// Maximiert den Editor oder stellt die Anordnung wieder her.
+    /// Maximiert den Editor oder zeigt die Zeitleiste wieder.
     pub fn toggle_maximized(&mut self) {
         self.maximized = !self.maximized;
     }
@@ -196,19 +168,6 @@ impl BeatUi {
     /// Klappt den Ordner Samples auf oder zu.
     pub fn toggle_samples(&mut self) {
         self.samples_open = !self.samples_open;
-    }
-
-    /// Breite eines Takts in der Anordnung.
-    pub fn bar_w(&self) -> f32 {
-        self.bar_w
-    }
-
-    /// Zoomt die Anordnung. Liefert `true`, wenn sich die Breite geändert hat.
-    pub fn zoom(&mut self, dir: ZoomDir) -> bool {
-        let next = layout::zoom(self.bar_w, dir);
-        let changed = next != self.bar_w;
-        self.bar_w = next;
-        changed
     }
 }
 
@@ -265,17 +224,5 @@ mod tests {
         assert!(!ui.samples_open());
         ui.toggle_samples();
         assert!(ui.samples_open());
-    }
-
-    #[test]
-    fn zoom_reports_only_real_changes() {
-        let mut ui = BeatUi::default();
-        assert!(ui.zoom(ZoomDir::In));
-        assert!(ui.bar_w() > layout::BAR_W_DEFAULT);
-        for _ in 0..40 {
-            ui.zoom(ZoomDir::In);
-        }
-        assert_eq!(ui.bar_w(), layout::BAR_W_MAX);
-        assert!(!ui.zoom(ZoomDir::In));
     }
 }
