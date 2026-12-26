@@ -53,6 +53,10 @@
 //! die Taste unter dem Zeiger fest. Die Taste `f` zoomt auf die Noten des Clips (ohne Noten
 //! auf den ganzen Clip um C4), nur außerhalb der Schritteingabe, `f` ist keine Klaviertaste.
 //!
+//! Über dem Raster liegt das Lineal mit den Takten des Songs ([`super::ruler`]), ein Klick setzt den
+//! Abspielkopf aufs Raster (mit Alt genau). Der Kopf steht in Lineal, Raster und Velocity Spur, mit
+//! "Mitlaufen" folgt ihm der Ausschnitt wie in der Zeitleiste.
+//!
 //! Lesbarkeit: In jeder Note, die breit und hoch genug ist, steht ihr Name (Knopf "Namen" in
 //! der Kopfleiste, Anfang an, nur Sitzungszustand). Lautere Noten sind kräftiger gefärbt, leise
 //! blasser ([`super::look::velocity_strength`]). Über einer Note zeigt die rechte Seite der
@@ -78,7 +82,7 @@
 //!
 //! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
 //! trennen die Zuständigkeiten: `mouse` (Klicken, Ziehen, Rad), `keys` (Tastatur und
-//! Schritteingabe), `drag` (Zustand eines Zugs), `header` (Kopfleiste), `tools` (Dialoge und
+//! Schritteingabe), `drag` (Zustand eines Zugs), `playhead` (Lineal, Abspielkopf, Mitlaufen), `header` (Kopfleiste), `tools` (Dialoge und
 //! Menü der Werkzeuge), `paint` (Zeichnen).
 //!
 //! # Leistung
@@ -92,6 +96,7 @@ mod keys;
 mod lanes;
 mod mouse;
 mod paint;
+mod playhead;
 mod scale_lock;
 mod tools;
 mod typing;
@@ -120,6 +125,7 @@ use super::geometry::{
 };
 use super::ghosts::{Ghost, GhostSettings, visible};
 use super::notes::{Grid, sort_notes};
+use super::ruler::{RULER_H, bar_phase, clip_position};
 use super::scale::ScaleSetting;
 use super::selection::{Band, NoteRect};
 use super::stamp::Stamp;
@@ -129,6 +135,7 @@ use super::typing::RecordSession;
 use crate::design::FONT_LABEL;
 use crate::keys_piano::KeysPiano;
 use crate::theme::{Color, Theme};
+use crate::timeline::follow::Follow;
 use crate::timeline::viewport::{Snap, Viewport};
 
 /// Hinweis, solange kein MIDI Clip gezeigt wird.
@@ -179,6 +186,10 @@ pub enum PianoRollEvent {
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
     },
+    /// Klick ins Lineal: der Abspielkopf soll an diese Stelle des Songs.
+    Seek(Tick),
+    /// Der Schalter "Mitlaufen": er gilt auch für die Zeitleiste.
+    ToggleFollow,
     /// Ein Hinweis für die Statusleiste.
     Hint(String),
     /// Strg+Klick auf eine Ghost Note: die Piano Roll soll ihren Clip zeigen. Der Besitzer
@@ -322,7 +333,9 @@ pub struct PianoRollView {
     lane_menu: Option<Point<Pixels>>,
     /// Fensterposition des offenen Kontextmenüs der gewählten Noten.
     note_menu: Option<Point<Pixels>>,
-    /// Tempo Karte des Projekts, Strum rechnet damit Millisekunden in Ticks um.
+    /// Mitlaufen mit dem Abspielkopf nach den Regeln der Zeitleiste.
+    follow: Follow,
+    /// Tempo Karte des Projekts, für das Lineal, das Raster und Strum.
     tempo: TempoMap,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -344,6 +357,7 @@ impl PianoRollView {
             grid: Grid {
                 snap: Snap::Div(16),
                 meter: TimeSig::COMMON,
+                phase: Tick::ZERO,
             },
             scale: ScaleSetting::default(),
             stamp: Stamp::Off,
@@ -378,6 +392,7 @@ impl PianoRollView {
             tool_open: None,
             lane_menu: None,
             note_menu: None,
+            follow: Follow::new(),
             tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -428,6 +443,9 @@ impl PianoRollView {
             self.release_typing(cx);
         }
         self.open = midi;
+        if let Some(open) = &self.open {
+            self.grid.phase = bar_phase(&self.tempo, open.start);
+        }
         cx.notify();
     }
 
@@ -471,11 +489,16 @@ impl PianoRollView {
 
     /// Setzt das Raster: Stufe zum Einrasten und Taktart für die Linien.
     pub fn set_grid(&mut self, snap: Snap, meter: TimeSig, cx: &mut Context<Self>) {
-        self.grid = Grid { snap, meter };
+        self.grid = Grid {
+            snap,
+            meter,
+            phase: self.grid.phase,
+        };
         cx.notify();
     }
 
-    /// Setzt die Tempo Karte des Projekts, nach ihr rechnet Strum Millisekunden in Ticks um.
+    /// Setzt die Tempo Karte des Projekts: ihre Takte zeigt das Lineal, und Strum rechnet mit ihr
+    /// Millisekunden in Ticks um. Vor [`PianoRollView::set_clip`] aufrufen.
     pub fn set_tempo_map(&mut self, tempo: &TempoMap) {
         if self.tempo != *tempo {
             self.tempo = tempo.clone();
@@ -628,7 +651,7 @@ impl PianoRollView {
         let end = fresh.iter().map(|n| n.start.saturating_add(n.length)).max();
         let old = open.length;
         let new = end.map_or(old, |end| {
-            grown_length(old, end, open.limit, self.phase(), self.grid.meter)
+            grown_length(old, end, open.limit, self.grid.phase, self.grid.meter)
         });
         self.hint_over_limit(&fresh, cx);
         let lengths = (new != old).then_some((old, new));
@@ -642,14 +665,6 @@ impl PianoRollView {
         if over > 0 {
             cx.emit(PianoRollEvent::Hint(room_hint(over)));
         }
-    }
-
-    /// Lage des Clipanfangs in seinem Takt.
-    fn phase(&self) -> Tick {
-        self.open.as_ref().map_or(Tick::ZERO, |open| {
-            let bar = self.tempo.tick_to_barbeat(open.start).bar;
-            open.start.saturating_sub(self.tempo.bar_start_tick(bar))
-        })
     }
 
     /// Setzt `after` als neue Liste und Auswahl und meldet den Unterschied zu `before`.
@@ -745,6 +760,9 @@ impl Render for PianoRollView {
                 b: c.2,
             }),
             clip_len: open.length,
+            clip_start: open.start,
+            tempo: self.tempo.clone(),
+            playhead: clip_position(self.transport.playhead, open.start),
             handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
             pressed: self.typing.held_pitches(),
@@ -757,6 +775,8 @@ impl Render for PianoRollView {
                 .zip(self.drag_pointer)
                 .and_then(|(drag, p)| drag.line(p)),
         };
+        let input = Rc::new(input);
+        let ruler_input = input.clone();
         let header = self.header(cx);
         let dialog = self.tool_dialog(cx);
         let menu = self.menu_view(cx);
@@ -798,6 +818,15 @@ impl Render for PianoRollView {
                 }),
             )
             .child(header)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, (), window, cx| paint::paint_ruler(&ruler_input, b, window, cx),
+                )
+                .w_full()
+                .h(px(RULER_H))
+                .flex_none(),
+            )
             .child(
                 canvas(
                     move |b, _, _| bounds.set(b),

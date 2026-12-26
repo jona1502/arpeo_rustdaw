@@ -108,6 +108,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ),
             ("F", "Ansicht an die Noten anpassen"),
             (
+                "Klick ins Lineal der Piano Roll",
+                "Abspielkopf auf das Raster setzen (mit Alt genau)",
+            ),
+            (
                 "Strg+Klick auf eine Ghost Note",
                 "Clip der Ghost Note in der Piano Roll öffnen",
             ),

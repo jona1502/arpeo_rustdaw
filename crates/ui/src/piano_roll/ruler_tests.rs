@@ -1,5 +1,5 @@
 use super::*;
-use rustdaw_model::PPQ;
+use rustdaw_model::{PPQ, TimeSig};
 
 const BAR: u64 = 4 * PPQ;
 

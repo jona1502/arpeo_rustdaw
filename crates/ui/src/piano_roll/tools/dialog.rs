@@ -18,6 +18,7 @@ use super::{Edited, targets};
 use crate::chrome::popup::grid_choices;
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::notes::Grid;
+use crate::piano_roll::ruler::bar_phase;
 use crate::timeline::viewport::Snap;
 
 /// Größter Zeitversatz beim Humanisieren in Ticks (eine halbe Viertel).
@@ -447,6 +448,7 @@ impl ToolSettings {
         let grid = Grid {
             snap: self.snap,
             meter,
+            phase: bar_phase(time.tempo, time.clip_start),
         };
         let some = targets(notes, selected, self.only_selected);
         let on_selection = targets(notes, selected, true);

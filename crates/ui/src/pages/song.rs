@@ -2017,6 +2017,11 @@ impl SongPage {
         }
     }
 
+    /// Ob die Zeitleiste mit dem Abspielkopf mitläuft.
+    pub fn follow_enabled(&self, cx: &App) -> bool {
+        self.timeline.read(cx).follow_enabled()
+    }
+
     /// Schaltet das Mitlaufen der Zeitleiste um (Befehl "Mitlaufen ein oder aus").
     pub fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         self.timeline
@@ -2229,7 +2234,7 @@ impl SongPage {
 
     /// Sprung an die Stelle `tick` der Zeitleiste. Während eines Pads geht er an die Stelle im
     /// Pad, die sie spielt.
-    fn seek_to(&mut self, tick: Tick, cx: &mut Context<Self>) {
+    pub(crate) fn seek_to(&mut self, tick: Tick, cx: &mut Context<Self>) {
         let Some(engine) = engine_tick(&self.project, tick) else {
             cx.emit(SongEvent::Status(
                 "Diese Stelle spielt das Scratch Pad nicht".to_owned(),

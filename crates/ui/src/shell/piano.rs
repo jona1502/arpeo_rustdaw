@@ -19,7 +19,22 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn say_piano(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Ereignisse der Ansicht, die nichts am Projekt ändern. `true`, wenn es eines war.
+    pub(super) fn on_piano_view(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) -> bool {
+        match event {
+            PianoRollEvent::Hint(text) => self.say_piano(text.clone(), cx),
+            PianoRollEvent::Seek(tick) => self
+                .song_page
+                .update(cx, |page, cx| page.seek_to(*tick, cx)),
+            PianoRollEvent::ToggleFollow => {
+                self.song_page.update(cx, |page, cx| page.toggle_follow(cx))
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn say_piano(&mut self, text: String, cx: &mut Context<Self>) {
         self.status = Some((text.into(), Instant::now()));
         cx.notify();
     }

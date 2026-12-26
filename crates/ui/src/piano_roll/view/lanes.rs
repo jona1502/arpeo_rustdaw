@@ -7,6 +7,7 @@ use gpui::{
 };
 
 use super::super::look::hover_text;
+use super::super::ruler::RULER_H;
 use super::PianoRollView;
 use super::header::HEADER_H;
 use crate::design::FONT_SMALL;
@@ -24,7 +25,7 @@ impl PianoRollView {
         let t = self.theme;
         let row = div()
             .absolute()
-            .top(px(HEADER_H + layout.grid_h))
+            .top(px(HEADER_H + RULER_H + layout.grid_h))
             .left_0()
             .right_0()
             .h(px(row_h))

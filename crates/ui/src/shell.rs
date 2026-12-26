@@ -1411,7 +1411,7 @@ impl Shell {
         .with_click(self.chrome.click)
     }
 
-    /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme und Abspielkopf für das Tastaturklavier.
+    /// Meldet der Piano Roll Wiedergabe, scharfe Aufnahme, Abspielkopf und Mitlaufen.
     fn sync_typing(&mut self, cx: &mut Context<Self>) {
         // Im Vorzähler spielt die Engine schon, die Position steht: Kopf und Aufnahme warten.
         let held = self.state.position_held();
@@ -1420,7 +1420,9 @@ impl Shell {
         let playing = self.state.transport.playing && !held;
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
+        let follow = self.song_page.read(cx).follow_enabled(cx);
         self.piano.update(cx, |piano, cx| {
+            piano.set_follow(follow, cx);
             piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
         });
@@ -3355,8 +3357,8 @@ impl Shell {
                 .song_page
                 .update(cx, |page, cx| page.select_clip(track, clip, cx));
         }
-        if let PianoRollEvent::Hint(text) = event {
-            return self.say_piano(text.clone(), cx);
+        if self.on_piano_view(event, cx) {
+            return;
         }
         let PianoRollEvent::Notes {
             track,

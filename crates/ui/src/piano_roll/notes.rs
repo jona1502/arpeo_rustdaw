@@ -3,8 +3,7 @@
 //! Alle Funktionen nehmen die Notenliste eines MIDI Clips und liefern eine neue, nach `start`,
 //! dann `pitch` sortierte Liste. Der Aufrufer macht daraus ein [`super::NotesEdit`]. Indizes
 //! beziehen sich auf die Liste, die der Aufrufer übergibt (sortiert); ungültige Indizes werden
-//! übersprungen. Tickzeiten sind relativ zum Clipanfang, das Raster rastet ebenfalls relativ
-//! dazu ein. Kein `unwrap`, kein ungeprüfter Index, Rechnungen sättigen.
+//! übersprungen. Tickzeiten sind relativ zum Clipanfang, das Raster ist das des Songs. Kein `unwrap`, kein ungeprüfter Index, Rechnungen sättigen.
 
 use rustdaw_model::{Note, PPQ, Tick, TimeSig};
 
@@ -23,6 +22,8 @@ pub struct Grid {
     pub snap: Snap,
     /// Taktart, nach der Takt und Schlag Raster rechnen.
     pub meter: TimeSig,
+    /// Lage des Clipanfangs in seinem Takt, 0 bei einem Clip, der auf einer Taktlinie beginnt.
+    pub phase: Tick,
 }
 
 impl Grid {
@@ -31,9 +32,12 @@ impl Grid {
         self.snap.step_ticks(self.meter)
     }
 
-    /// Rastet `tick` ein, bei ausgeschaltetem Raster unverändert.
+    /// Rastet `tick` (ab dem Clipanfang) auf die Linien des Songs ein, nie vor den Clip. Bei
+    /// ausgeschaltetem Raster unverändert.
     pub fn snap(self, tick: Tick) -> Tick {
-        self.snap.snap(tick, self.meter)
+        self.snap
+            .snap(tick.saturating_add(self.phase), self.meter)
+            .saturating_sub(self.phase)
     }
 
     /// Das Raster beim Ziehen: mit Alt aus (frei, Tick genau), sonst unverändert.

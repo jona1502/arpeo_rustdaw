@@ -53,11 +53,12 @@ impl PianoRollView {
         cx: &mut Context<Self>,
     ) {
         let flags_changed = self.transport.playing != playing || self.transport.armed != armed;
-        self.transport = TransportInfo {
+        let next = TransportInfo {
             playing,
             armed,
             playhead,
         };
+        self.move_playhead(next, cx);
         if !self.typing_mode {
             self.held_into_start = false;
             return;

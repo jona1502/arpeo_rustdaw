@@ -56,6 +56,12 @@ impl PianoRollView {
                     }),
                 )
             })
+            .child(self.styled_button(
+                "Mitlaufen".to_owned(),
+                self.follow.enabled(),
+                cx,
+                Self::toggle_follow,
+            ))
             .child(self.step_button(cx))
             .child(self.typing_button(cx))
             .child(self.tool_button("Quantisieren…", ToolKind::Quantize, cx))

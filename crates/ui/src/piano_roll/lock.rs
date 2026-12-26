@@ -120,6 +120,7 @@ mod tests {
         Grid {
             snap: Snap::Off,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
     }
 

@@ -12,6 +12,7 @@ use super::super::geometry::{
 use super::super::ghosts::ghost_at;
 use super::super::lock::{active, snap_pitch};
 use super::super::notes::{NotePart, hit_test, place_chord, place_note};
+use super::super::ruler::RULER_H;
 use super::super::selection::{Band, of_pitch, toggle, union};
 use super::drag::{Drag, DragKind, Pointer};
 use super::{BandDrag, Layout, NotesEdit, PianoRollEvent, PianoRollView};
@@ -49,7 +50,14 @@ impl PianoRollView {
         if let Some((factor, anchor)) = action.zoom {
             self.viewport.zoom_at(factor, f64::from(anchor));
         }
-        self.viewport.scroll_by_px(f64::from(action.scroll_x));
+        if action.scroll_x != 0.0 {
+            self.viewport.scroll_by_px(f64::from(action.scroll_x));
+            // Scrollen von Hand pausiert das Mitlaufen, wie in der Zeitleiste.
+            if let Some(head) = self.playhead_in_clip() {
+                self.follow
+                    .manual_scroll(&self.viewport, head, self.transport.playing);
+            }
+        }
         self.scroll_y = clamp_scroll_y(self.scroll_y + action.scroll_y, self.row_h, layout.grid_h);
         cx.notify();
     }
@@ -70,6 +78,10 @@ impl PianoRollView {
         let (x, y) = self.local(event.position);
         if x < KEYS_W && y >= 0.0 && y < layout.grid_h && event.click_count >= 2 {
             self.select_pitch_row(y, event.modifiers.shift, cx);
+            return;
+        }
+        if x >= KEYS_W && (-RULER_H..0.0).contains(&y) {
+            self.ruler_down(x - KEYS_W, event.modifiers.alt, cx);
             return;
         }
         if x < KEYS_W || y < 0.0 || self.open.is_none() {

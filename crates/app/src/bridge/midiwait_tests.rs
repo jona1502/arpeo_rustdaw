@@ -32,6 +32,7 @@ fn record(keys: &[(f64, f64)]) -> Vec<Note> {
     let grid = Grid {
         snap: Snap::Div(16),
         meter: TimeSig::COMMON,
+        phase: Tick::ZERO,
     };
     let t0 = Instant::now();
     let mut clock = PlayheadClock::new(t0);

@@ -7,6 +7,7 @@ pub mod ghosts;
 pub mod lock;
 pub mod look;
 pub mod notes;
+pub mod ruler;
 pub mod scale;
 pub mod selection;
 pub mod stamp;

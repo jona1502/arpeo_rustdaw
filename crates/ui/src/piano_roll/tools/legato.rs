@@ -109,6 +109,7 @@ mod tests {
         let g = Grid {
             snap: Snap::Div(8),
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         };
         let notes = vec![n(0, 100, 60), n(500, 2000, 64), n(900, 7, 60)];
         let out = set_lengths(&notes, &[0, 1], &[1], g);
@@ -121,6 +122,7 @@ mod tests {
         let g = Grid {
             snap: Snap::Off,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         };
         let notes = vec![n(0, 100, 60)];
         assert_eq!(set_lengths(&notes, &[0], &[], g).notes, notes);
