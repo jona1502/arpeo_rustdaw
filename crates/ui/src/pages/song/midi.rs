@@ -57,7 +57,7 @@ impl SongPage {
             ..target
         };
         let report =
-            (!audio.is_empty()).then(|| self.place_audio(audio, target, |_| target.tick, cx));
+            (!audio.is_empty()).then(|| self.place_audio(audio, target, |_, _| target.tick, cx));
         let text = match &report {
             Some(report) => format!("{}, {}", plan.message, report.message()),
             None => plan.message,

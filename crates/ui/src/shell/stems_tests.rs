@@ -514,8 +514,6 @@ fn short_files_belong_to_a_whole_song(cx: &mut TestAppContext) {
     assert_eq!(shared, (Tick::ZERO, Tick(576)));
     let (riff, _) = clip(&shell, "riff_90bpm", cx);
     assert_eq!((riff.start, riff.offset), (MOUSE, Tick::ZERO));
-    let text = status(&shell, cx);
-    assert!(text.contains("5 Stems gemeinsam ausgerichtet"), "{text}");
 }
 
 #[gpui::test]

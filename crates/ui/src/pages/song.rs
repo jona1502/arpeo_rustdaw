@@ -15,7 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,7 +62,7 @@ use crate::song::retime::{Retimed, Retimer};
 use crate::song::send_overlay::SendsView;
 use crate::song::send_track::new_send_edit;
 use crate::song::sends::{AddSendTrackEdit, SetSendEdit};
-use crate::song::stems::{MIN_STEM_SECONDS, has_song_stems};
+use crate::song::stems::song_files;
 use crate::song::stretch::{
     ClipStretcher, NoStretcher, StretchAlgo, plan_stretch, stretch_ratio, stretched_file_name,
 };
@@ -966,10 +966,10 @@ impl SongPage {
             let info = p.result.as_ref().ok()?;
             Some((p.path.clone(), info.duration_seconds))
         });
-        // Stems eines Songs beginnen gemeinsam, auch eine kurz genug für einen Loop.
-        let song = has_song_stems(durations);
-        let start = |seconds| {
-            let first = first || (song && seconds >= MIN_STEM_SECONDS);
+        // Stems eines Songs beginnen gemeinsam, auch kurze.
+        let song = song_files(durations, self.bar_beats());
+        let start = |path: &Path, seconds| {
+            let first = first || song.iter().any(|p| p == path);
             drop_start(first, target, seconds)
         };
         let report = self.place_audio(probed, target, start, cx);
@@ -986,7 +986,7 @@ impl SongPage {
         &mut self,
         probed: Vec<crate::song::import::Probed>,
         target: DropTarget,
-        start: impl Fn(f64) -> Tick,
+        start: impl Fn(&Path, f64) -> Tick,
         cx: &mut Context<Self>,
     ) -> ImportReport {
         let plan = plan_import_at(

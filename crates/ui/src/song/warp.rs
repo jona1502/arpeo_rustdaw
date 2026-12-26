@@ -93,8 +93,8 @@ pub fn scale_beats(beats: &BeatInfo, ratio: f64) -> BeatInfo {
 /// So viel darf ein Loop von einer ganzen Zahl von Takten abweichen, in Sekunden.
 const WHOLE_BARS_SECONDS: f64 = 0.03;
 
-/// Ob eine Datei beim Tempo `bpm` ganze Takte lang ist, auf [`WHOLE_BARS_SECONDS`] genau. Lange
-/// Dateien nie, ein ganzer Song passt nur zufällig.
+/// Ob eine Datei beim Tempo `bpm` ganze Takte lang ist, auf 30 ms genau. Lange Dateien
+/// nie, ein ganzer Song passt nur zufällig.
 pub fn fills_whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> bool {
     let bar_seconds = 60.0 / bpm * f64::from(beats_per_bar);
     let bars = (seconds / bar_seconds).round();

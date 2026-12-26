@@ -15,9 +15,11 @@ fn targets(files: &[(&str, f64)]) -> Vec<WarpTarget> {
     clips.map(|(i, (n, s))| target(i, n, *s)).collect()
 }
 
-fn core(files: &[(&str, f64)]) -> Vec<u32> {
-    let core = stem_core(&targets(files));
-    core.iter().map(|t| t.clip.0).collect()
+/// Die Nummern im Kern und ob es ein ganzer Song ist.
+fn core(files: &[(&str, f64)]) -> (Vec<u32>, bool) {
+    stem_core(&targets(files)).map_or((Vec::new(), false), |core| {
+        (core.clips.iter().map(|c| c.0).collect(), core.song)
+    })
 }
 
 /// Name, Länge, erkanntes Tempo und dessen Sicherheit.
@@ -27,20 +29,24 @@ type File<'a> = (&'a str, f64, Option<(f64, f32)>);
 fn group(files: &[File]) -> Vec<u32> {
     let plain: Vec<(&str, f64)> = files.iter().map(|f| (f.0, f.1)).collect();
     let targets = targets(&plain);
-    let core: Vec<ClipId> = stem_core(&targets).iter().map(|t| t.clip).collect();
+    let Some(core) = stem_core(&targets) else {
+        return Vec::new();
+    };
+    let targets = core.candidates(&targets, 4);
     let heard: Vec<Heard> = targets
         .into_iter()
-        .zip(files)
-        .map(|(target, file)| Heard {
-            found: file.2.map(|(bpm, confidence)| Detected {
-                bpm,
-                name: String::new(),
-                path: target.path.clone(),
-                beats: Some(BeatInfo {
-                    confidence,
-                    ..beats(0.0)
+        .map(|target| Heard {
+            found: files[target.clip.0 as usize]
+                .2
+                .map(|(bpm, confidence)| Detected {
+                    bpm,
+                    name: String::new(),
+                    path: target.path.clone(),
+                    beats: Some(BeatInfo {
+                        confidence,
+                        ..beats(0.0)
+                    }),
                 }),
-            }),
             target,
         })
         .collect();
@@ -61,12 +67,33 @@ fn beats(first_downbeat: f64) -> BeatInfo {
 
 #[test]
 fn long_files_of_almost_the_same_length_may_be_stems() {
-    assert_eq!(core(&[("a.wav", 200.0), ("b.wav", 201.9)]), [0, 1]);
-    assert!(core(&[("a.wav", 200.0), ("b.wav", 202.1)]).is_empty());
-    assert!(core(&[("a.wav", 200.0)]).is_empty());
-    assert!(core(&[]).is_empty());
-    assert!(core(&[("a.wav", 16.0), ("b.wav", 16.0)]).is_empty());
-    assert!(core(&[("a_90bpm.wav", 200.0), ("b_120bpm.wav", 200.0)]).is_empty());
+    let none = (Vec::new(), false);
+    assert_eq!(core(&[("a.wav", 200.0), ("b.wav", 201.9)]).0, [1, 0]);
+    assert_eq!(core(&[("a.wav", 200.0), ("b.wav", 202.1)]), none);
+    assert_eq!(core(&[("a.wav", 200.0)]), none);
+    assert_eq!(core(&[]), none);
+    assert_eq!(core(&[("a.wav", 16.0), ("b.wav", 16.0)]), none);
+    let named = [("a_90bpm.wav", 200.0), ("b_120bpm.wav", 201.0)];
+    assert_eq!(core(&named), none);
+    // Gleich lang, aber die eine beginnt an der Maus und die andere bei 0.
+    assert_eq!(core(&[("a.wav", 59.9), ("b.wav", 60.2)]), none);
+}
+
+#[test]
+fn files_of_exactly_the_same_length_are_a_song() {
+    let files = [("a.wav", 200.0), ("b.wav", 200.0005), ("c.wav", 200.05)];
+    assert_eq!(core(&files), (vec![1, 0], true));
+    // Loops nicht, und ein anderes Tempo im Namen schließt nur diese eine aus.
+    assert!(!core(&[("a.wav", 32.0), ("b.wav", 32.0)]).1);
+    let files = [
+        ("a_90bpm.wav", 200.0),
+        ("b_120bpm.wav", 200.0),
+        ("c_90bpm.wav", 200.0),
+        ("d.wav", 200.0),
+    ];
+    let (mut clips, song) = core(&files);
+    clips.sort_unstable();
+    assert_eq!((clips, song), (vec![0, 2, 3], true));
 }
 
 #[test]
@@ -78,7 +105,7 @@ fn a_surely_different_tempo_is_never_a_stem() {
     let files = [
         ("fremd.wav", 201.0, sure(130.0)),
         ("a.wav", 200.0, sure(100.0)),
-        ("b.wav", 200.0, sure(100.0)),
+        ("b.wav", 200.05, sure(100.0)),
     ];
     assert_eq!(group(&files), [1, 2]);
 }
@@ -121,14 +148,55 @@ fn a_trimmed_stem_belongs_to_the_others_and_a_loop_does_not() {
 }
 
 #[test]
-fn only_a_whole_song_moves_its_stems_to_the_beginning() {
-    let files = |seconds: &[f64]| {
-        let named = seconds.iter().map(|s| (PathBuf::from("/m/a.wav"), *s));
-        has_song_stems(named.collect::<Vec<_>>())
+fn a_whole_song_takes_short_files_along() {
+    let files = |list: &[(&str, f64)]| -> Vec<String> {
+        let files = list.iter().map(|(n, s)| (PathBuf::from(n), *s));
+        let song = song_files(files.collect::<Vec<_>>(), 4);
+        song.iter().map(|p| p.display().to_string()).collect()
     };
-    assert!(files(&[180.0, 180.0, 45.0]));
-    assert!(!files(&[32.0, 32.0]));
-    assert!(!files(&[180.0, 45.0]));
+    let song = [("a_120bpm.wav", 180.0), ("b.wav", 180.0)];
+    let short = [
+        ("fx.wav", 12.3),
+        ("chor_120bpm.wav", 45.1),
+        // Sechs Takte, und ein anderes Tempo.
+        ("loop.wav", 12.0),
+        ("riff_90bpm.wav", 5.0),
+    ];
+    let all = [song.as_slice(), &short].concat();
+    let want = ["a_120bpm.wav", "b.wav", "fx.wav", "chor_120bpm.wav"];
+    assert_eq!(files(&all), want);
+    // Ohne ganzen Song beginnt nichts gemeinsam bei 0.
+    assert!(files(&[("a.wav", 180.0), ("b.wav", 181.0), ("c.wav", 32.0)]).is_empty());
+    assert!(files(&[("a.wav", 32.0), ("b.wav", 32.0), ("c.wav", 3.0)]).is_empty());
+}
+
+#[test]
+fn two_beats_say_nothing_about_a_song() {
+    let song = targets(&[("a.wav", 200.0), ("b.wav", 200.0)]);
+    let core = stem_core(&song).expect("Kern");
+    let hear = |count: [u32; 2]| -> Vec<Heard> {
+        let bpm = [100.0, 171.0];
+        let files = song.iter().zip(count.into_iter().zip(bpm));
+        files
+            .map(|(target, (beat_count, bpm))| Heard {
+                target: target.clone(),
+                found: Some(Detected {
+                    bpm,
+                    name: String::new(),
+                    path: target.path.clone(),
+                    beats: Some(BeatInfo {
+                        confidence: if beat_count < 16 { 1.0 } else { 0.7 },
+                        beat_count,
+                        ..beats(0.0)
+                    }),
+                }),
+            })
+            .collect()
+    };
+    let (group, found) = stem_group(&hear([100, 2]), &core, 4);
+    assert_eq!((group.len(), found.map(|f| f.bpm)), (2, Some(100.0)));
+    let (group, found) = stem_group(&hear([3, 2]), &core, 4);
+    assert_eq!((group.len(), found), (2, None));
 }
 
 #[test]
