@@ -668,6 +668,7 @@ fn the_export_waits_until_a_file_command_is_done(cx: &mut TestAppContext) {
 }
 
 mod autosave;
+mod escape;
 
 /// Eine laufende Instanz, deren neuester Zustand erst nach dem Abholen bekannt ist.
 #[derive(Default)]
