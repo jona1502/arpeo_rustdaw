@@ -12,7 +12,7 @@
 //!   Die neue Latenz steht erst nach dem Aktivieren fest.
 //! * `Test Synth`: Instrument aus einem Stück, hält den Anschlag der letzten Note. Mono, bis der
 //!   Host Stereo verlangt. [`BEND`] und [`MODULATION`] hängen am Pitch Rad und am Regler 1.
-
+#![cfg(target_os = "linux")]
 #![allow(non_snake_case)]
 
 use std::cell::{Cell, RefCell};

@@ -70,6 +70,7 @@ pub struct Phaser {
     right: Channel,
     rate: Smoothed,
     depth: Smoothed,
+    /// Mittenfrequenz als Zweierlogarithmus, so gleitet sie in jeder Lage gleich schnell.
     center: Smoothed,
     feedback: Smoothed,
     mix: Smoothed,
@@ -91,7 +92,7 @@ impl Phaser {
             right: Channel::CLEAR,
             rate: Smoothed::new(0.4),
             depth: Smoothed::new(0.7),
-            center: Smoothed::new(1000.0),
+            center: Smoothed::new(1000.0f32.log2()),
             feedback: Smoothed::new(0.3),
             mix: Smoothed::new(0.5),
             offset: Smoothed::new(0.5),
@@ -112,7 +113,12 @@ impl Phaser {
 
     /// Mittenfrequenz der Kerben in Hz, 100 bis 8000.
     pub fn set_center_hz(&mut self, hz: f32) {
-        self.center.set(hz, 100.0, 8_000.0, !self.primed);
+        if !hz.is_finite() {
+            return;
+        }
+        let (lo, hi) = (100.0f32.log2(), 8_000.0f32.log2());
+        let pitch = hz.clamp(100.0, 8_000.0).log2();
+        self.center.set(pitch, lo, hi, !self.primed);
     }
 
     /// Rueckkopplung, -0.95 bis 0.95.
@@ -199,8 +205,8 @@ impl Effect for Phaser {
             let lfo_r = ((self.phase + offset).fract() * TAU).sin();
             self.phase = (self.phase + rate / self.sample_rate).fract();
 
-            let f_l = center * (SWING_OCTAVES * depth * lfo_l).exp2();
-            let f_r = center * (SWING_OCTAVES * depth * lfo_r).exp2();
+            let f_l = (center + SWING_OCTAVES * depth * lfo_l).exp2();
+            let f_r = (center + SWING_OCTAVES * depth * lfo_r).exp2();
             let a_l = allpass_coef(f_l, self.sample_rate);
             let a_r = allpass_coef(f_r, self.sample_rate);
 
@@ -215,7 +221,7 @@ impl Effect for Phaser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, gain_db_at, noise, notch_freq, sine};
+    use crate::testutil::{SR, gain_db_at, noise, notch_freq, sine, turn_click};
 
     fn run(fx: &mut Phaser, input: &[f32]) -> (Vec<f32>, Vec<f32>) {
         let mut l = input.to_vec();
@@ -403,5 +409,20 @@ mod tests {
         fx.reset();
         let (l, r) = run(&mut fx, &vec![0.0; 4800]);
         assert!(l.iter().chain(&r).all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn jumping_the_center_does_not_click() {
+        for hz in [41.3, 223.7] {
+            let make = || {
+                let mut fx = Phaser::new(SR, SR);
+                fx.set_feedback(0.7);
+                fx.set_stages(12);
+                fx.set_mix(1.0);
+                fx
+            };
+            let click = turn_click(make, |fx, t| fx.set_center_hz(100.0 * 80f32.powf(t)), hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }

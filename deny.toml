@@ -4,8 +4,12 @@
 
 [graph]
 all-features = true
-# Linux first (TECHSTACK). Other platforms join when they are built.
-targets = ["x86_64-unknown-linux-gnu"]
+# Linux first (TECHSTACK), Windows and macOS are built by the CI (ADR 0078).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
 
 [advisories]
 version = 2

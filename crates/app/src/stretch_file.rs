@@ -397,6 +397,7 @@ mod saved_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::ffi::OsStr;
 
     fn scratch(name: &str) -> PathBuf {
@@ -428,6 +429,7 @@ mod tests {
         w.finalize().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_dir_is_below_xdg_data_or_home() {
         assert_eq!(

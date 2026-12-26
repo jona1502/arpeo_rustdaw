@@ -6,7 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[dependencies]
+# Fremde Plugins laufen bisher nur unter Linux (ADR 0078), lilv baut anderswo nicht
+[target.'cfg(target_os = "linux")'.dependencies]
 clack-host.workspace = true
 # LV2: livi über lilv, die Typen der Fenster aus lv2-sys, libloading für deren Bibliotheken
 livi.workspace = true
@@ -19,7 +20,7 @@ clack-extensions = { workspace = true, features = ["clack-host", "audio-ports", 
 # event für poll und eventfd im Haupt Thread des Plugin Prozesses, time für die Uhr, rand für unvorhersagbare Namen der privaten Scan Ordner
 rustix = { workspace = true, features = ["fs", "mm", "thread", "time", "rand", "event"] }
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 # Nur für Tests: ein Plugin im selben Prozess, damit das Auslesen ohne installierte Plugins läuft
 clack-host = { workspace = true, features = ["clack-plugin"] }
 clack-plugin = "0.2.0"

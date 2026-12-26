@@ -939,6 +939,7 @@ mod ui_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_frozen_dir_follows_xdg_then_home() {
         use std::ffi::OsStr;

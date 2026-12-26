@@ -47,6 +47,8 @@ const SWEEP_EVERY: u32 = 8;
 /// Samples je Sample (0,5 ist eine Quinte nach oben oder eine Oktave nach unten).
 const SLEW_SECS: f32 = 0.12;
 const MAX_SLEW: f64 = 0.5;
+/// Zeitkonstante, mit der das Band schneller oder langsamer wird.
+const INERTIA_SECS: f32 = 0.01;
 /// Gleichlauf: Frequenz in Hz und groesster Weg in Sekunden.
 const WOW: (f32, f32) = (0.7, 0.001_6);
 const FLUTTER: (f32, f32) = (6.1, 0.000_08);
@@ -151,6 +153,9 @@ pub struct TapeEcho {
     /// Lesestelle und ihr Ziel in Samples. Doppelt genau, sonst gehen die kleinen Schritte kurz
     /// vor dem Ziel in der Rundung verloren und die Lesestelle bleibt daneben stehen.
     delay: f64,
+    /// Aenderung von `delay` je Sample.
+    speed: f64,
+    inertia: f64,
     target: f64,
     slew: f64,
     phases: [f32; 2],
@@ -187,6 +192,8 @@ impl TapeEcho {
             lines: [0, 1].map(|_| prefaulted_line(len)),
             write: 0,
             delay: 1.0,
+            speed: 0.0,
+            inertia: 1.0,
             target: 1.0,
             slew: 0.0,
             phases: [0.0; 2],
@@ -237,6 +244,7 @@ impl TapeEcho {
 
     fn snap(&mut self) {
         self.delay = self.target;
+        self.speed = 0.0;
         self.ramps().into_iter().for_each(Ramp::snap);
         let (high, low) = (self.high.snap(), self.low.snap());
         self.tune(Some(high), Some(low));
@@ -252,10 +260,12 @@ impl TapeEcho {
 
     /// Lesestelle des naechsten Samples mit Gleichlauf.
     fn next_delay(&mut self) -> f64 {
-        let step = (self.target - self.delay) * self.slew;
-        self.delay += step.clamp(-MAX_SLEW, MAX_SLEW);
-        if (self.target - self.delay).abs() < 0.01 {
+        let wanted = ((self.target - self.delay) * self.slew).clamp(-MAX_SLEW, MAX_SLEW);
+        self.speed += (wanted - self.speed) * self.inertia;
+        self.delay += self.speed;
+        if (self.target - self.delay).abs() < 0.01 && self.speed.abs() < 1e-3 {
             self.delay = self.target;
+            self.speed = 0.0;
         }
         let amount = self.wow.tick() * self.sample_rate;
         let mut delay = self.delay;
@@ -292,6 +302,7 @@ impl Effect for TapeEcho {
         let sr = sr.min(self.max_sample_rate);
         self.sample_rate = sr;
         self.slew = f64::from(coef(SLEW_SECS, sr));
+        self.inertia = f64::from(coef(INERTIA_SECS, sr));
         for r in self.ramps() {
             *r = Ramp::new(r.target(), ramp_len(GLIDE_SECS, sr));
         }
@@ -375,7 +386,9 @@ impl RackEffect for TapeEcho {
 mod tests {
     use super::*;
     use crate::rack::checks;
-    use crate::testutil::{SR, max_step, noise, power_at, rms, run_with_change, sine, to_db};
+    use crate::testutil::{
+        SR, max_step, noise, power_at, rms, run_with_change, sine, to_db, turn_click,
+    };
 
     fn build(values: [f32; PARAMS.len()]) -> TapeEcho {
         let mut fx = TapeEcho::new(SR);
@@ -614,5 +627,14 @@ mod tests {
             fx.set_param(0, 20.0);
             Box::new(fx)
         });
+    }
+
+    #[test]
+    fn turning_the_time_quickly_does_not_click() {
+        for hz in [41.3, 223.7, 501.9] {
+            let set = |fx: &mut TapeEcho, t: f32| fx.set_param(0, 20.0 * 25f32.powf(t));
+            let click = turn_click(|| build(plain(20.0, 0.7)), set, hz);
+            assert!(click < 1.0, "{hz} Hz: {click}");
+        }
     }
 }

@@ -91,8 +91,8 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * symphonia 0.6.1 zum Dekodieren von WAV, FLAC, MP3, OGG und weiteren Formaten, Lizenz MPL 2.0, Änderungen an symphonia selbst müssten offengelegt werden, die Nutzung ist unkritisch
 * hound 3.5.1 zum Schreiben und Lesen von WAV
 * rubato 5.1.1, Lizenz MIT oder Apache 2.0, für hochwertiges Resampling
-* FLAC schreibt ein eigener kleiner Encoder in `io` (ADR 0054), ohne neue Abhängigkeit. Encoder für MP3 und OGG noch offen, vor allem wegen der Lizenzen
-* Status gewählt, Encoder offen
+* FLAC schreibt ein eigener kleiner Encoder in `io` (ADR 0054), ohne neue Abhängigkeit. MP3 packt ein Programm auf dem Rechner (`lame`, sonst `ffmpeg`) als eigener Prozess, Arpeo linkt und liefert keinen Encoder (ADR 0054). Encoder für OGG noch offen
+* Status gewählt, Encoder für OGG offen
 
 ### DSP
 * Eigene Bausteine für Filter, Hüllkurven, Oszillatoren, Delay, Hall, Kompressor und Limiter, damit alles ohne Allokation im Audio Thread läuft
@@ -158,6 +158,7 @@ Abhängigkeiten gehen nur nach unten. dsp, io und analysis dürfen nichts von ui
 * Cargo deny für Lizenzen und Sicherheit, dazu automatische Updates von Abhängigkeiten
 * Paketierung als PKGBUILD für das AUR und als Tarball, Flatpak ist nicht geplant
 * CI auf GitHub Actions mit Arch Container, damit Bibliotheken wie ALSA und Vulkan zur Zielumgebung passen
+* Dazu je ein Job für Windows und macOS, der baut und testet, noch ohne fremde Plugins und ohne Auslieferung (ADR 0078)
 * Versionierung nach SemVer, Changelog aus den Commit Typen
 * Status gewählt
 
@@ -203,7 +204,7 @@ Unter welcher Lizenz soll rustdaw selbst stehen. Davon hängen Zeit Dehnung, Tem
 5. Zeit Dehnung, Bibliothek oder eigener Algorithmus
 6. Tempo Erkennung selbst bauen oder lokales Modell, und welche Modelle mit welcher Lizenz erlaubt sind
 7. Plugin Prozess Modell, beantwortet durch ADR 0023 (Vorschlag): ein Prozess pro Instanz, Scan in eigenem Prozess. Fenster zeichnet das Plugin im Host Prozess in ein eigenes X11 Fenster (ADR 0057)
-8. Encoder für MP3, FLAC und OGG
+8. Encoder für OGG. FLAC und MP3 beantwortet ADR 0054
 9. Entschieden: Standard MIDI Dateien ohne Bibliothek, eigene Umsetzung in `io` (ADR 0069)
 
 ## Entscheidungslog
