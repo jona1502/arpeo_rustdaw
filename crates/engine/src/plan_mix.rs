@@ -107,7 +107,7 @@ use crate::insert::InsertChain;
 use crate::insert::InsertKind;
 use crate::lane_eval::{lane_value, lane_value_before, next_step};
 use crate::meter::{ChunkStats, MeterWriter};
-use crate::monitor::{MonitorMask, mask_clear, mask_has, mask_tracks};
+use crate::monitor::{MonitorFrames, MonitorMask, mask_clear, mask_has, mask_tracks};
 use crate::notes::NOTE_BLOCK;
 use crate::plan::{
     LANE_MAX_DB, LANE_SILENT_DB, MAX_SENDS, MAX_TRACK_GAIN, PLAN_MAX_CABLES, PLAN_MAX_LANES, Plan,
@@ -1193,21 +1193,18 @@ impl PlanMixer {
     }
 
     /// Mischt den Eingang des Monitorings in den Bus jeder Spur, deren Bit in `mask` steht
-    /// (ADR 0027). Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
-    pub(crate) fn add_input(&mut self, mask: MonitorMask, in_l: &[f32], in_r: &[f32]) {
+    /// (ADR 0027), je Spur die Kanaele ihrer Wahl. Der Bus laeuft danach wie jeder andere durch Kette, Fader, Mute und Solo.
+    pub(crate) fn add_input(&mut self, mask: MonitorMask, input: MonitorFrames<'_>) {
         (self.monitored, self.sung) = (mask, mask);
-        let n = in_l.len().min(in_r.len());
         for track in mask_tracks(mask) {
             // Ein Clip liegt schon im Bus: er spielt im Takt des Songs, nicht um `heard` spaeter.
             if self.used.get(track).is_some_and(|used| *used) {
                 mask_clear(&mut self.sung, track);
             }
-            if let Some((bl, br)) = self.bus(track, n) {
-                for (d, s) in bl.iter_mut().zip(in_l) {
-                    *d += s;
-                }
-                for (d, s) in br.iter_mut().zip(in_r) {
-                    *d += s;
+            if let Some((bl, br)) = self.bus(track, input.len()) {
+                for ((dl, dr), (l, r)) in bl.iter_mut().zip(br).zip(input.of_track(track)) {
+                    *dl += l;
+                    *dr += r;
                 }
             }
         }

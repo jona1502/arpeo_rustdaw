@@ -33,7 +33,7 @@ pub use guide::{Guide, NoteStep};
 pub use insert::{INSERT_SLOTS, InsertChain, InsertFx, InsertKind, InsertTarget};
 pub use live::{LIVE_BLOCK_EVENTS, LIVE_RING_EVENTS, LiveKind, LiveNote, LiveNoteInput};
 pub use meter::{CLIP_LEVEL, MeterReader, MeterReading, RMS_TIME_MS};
-pub use monitor::{MonitorControl, MonitorInput, MonitorStats};
+pub use monitor::{MONITOR_CHANNELS, MonitorControl, MonitorInput, MonitorStats};
 pub use notes::NOTE_VOICES;
 pub use plan::{
     AudioRegion, ClipAudio, FadeShape, FrameSource, LANE_MASTER_MAX_DB, LANE_MAX_DB,

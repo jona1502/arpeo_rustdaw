@@ -33,7 +33,7 @@ use crate::guide::{GuideView, SongClock};
 use crate::insert::InsertChain;
 use crate::live::LiveNote;
 use crate::meter::MeterWriter;
-use crate::monitor::{MonitorMask, mask_is_empty};
+use crate::monitor::{MonitorFrames, MonitorMask, mask_is_empty};
 use crate::notes::{NOTE_BLOCK, NoteBank};
 use crate::plan::{AudioRegion, MAX_CLICK_FRAMES, Plan, stream_cell};
 use crate::plan_mix::{self, PLAN_MIX_TRACKS, PlanMixer, PlanTrackValue};
@@ -688,10 +688,9 @@ impl Playback {
             }
             // Der Eingang des Monitorings in die Busse der ueberwachten Spuren.
             if !mask_is_empty(&monitor.mask)
-                && let (Some(ml), Some(mr)) =
-                    (monitor.l.get(off..off + len), monitor.r.get(off..off + len))
+                && let Some(frames) = monitor.frames.part(off, len)
             {
-                self.mixer.add_input(monitor.mask, ml, mr);
+                self.mixer.add_input(monitor.mask, frames);
             }
             // Alle Busse ueber ihre Fader in die Summe.
             let turn = seam.filter(|_| playing);
@@ -729,8 +728,7 @@ fn guides_of<'a>(
 pub(crate) struct MonitorBlock<'a> {
     pub(crate) live: &'a [LiveNote],
     pub(crate) mask: MonitorMask,
-    pub(crate) l: &'a [f32],
-    pub(crate) r: &'a [f32],
+    pub(crate) frames: MonitorFrames<'a>,
     /// Latenz des Ausgangs in Frames: so viel spaeter hoert, wer hier hineinsingt.
     pub(crate) heard: usize,
 }

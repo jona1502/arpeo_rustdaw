@@ -1,10 +1,14 @@
 //! Eingangs Monitoring: das Signal des Eingabegeräts in den Bus einer Plan Spur (ADR 0027).
 //!
-//! Der Eingabe Callback der app (ein Audio Thread) schreibt über [`MonitorInput::push`] Stereo
-//! Frames in einen vorab angelegten `rtrb` Ring, die Engine (der Ausgabe Audio Thread) liest sie
-//! je Stück und mischt sie in den Bus jeder überwachten Spur, also vor deren Insert Kette und
-//! Fader. Welche Spuren überwacht werden, steht als Bitmaske in einem Atomic, gesetzt über
+//! Der Eingabe Callback der app (ein Audio Thread) schreibt über [`MonitorInput::push`] Frames
+//! mit [`MONITOR_CHANNELS`] Kanälen in einen vorab angelegten `rtrb` Ring, die Engine (der Ausgabe
+//! Audio Thread) liest sie je Stück und mischt sie in den Bus jeder überwachten Spur, also vor
+//! deren Insert Kette und Fader. Welche Spuren überwacht werden, steht als Bitmaske in einem
+//! Atomic, welche Kanäle eine Spur hört, in einem weiteren je Spur, beides gesetzt über
 //! [`MonitorControl`]. Nichts davon sperrt, allokiert, gibt etwas aus oder paniked.
+//!
+//! **Ein Ring für alle Kanäle.** So verwirft die Drift Regel unten für alle Spuren dieselben
+//! Frames, und zwei Mikrofone auf zwei Spuren bleiben zueinander samplegenau.
 //!
 //! **Drift.** Eingang und Ausgang laufen auf getrennten Uhren. Damit der Abstand nicht
 //! wächst, verwirft die Engine bei mehr als [`MAX_LAG_FRAMES`] Frames im Ring die ältesten bis auf
@@ -16,7 +20,7 @@
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::plan_mix::PLAN_MIX_TRACKS;
 
@@ -52,7 +56,18 @@ pub(crate) fn mask_has(mask: &MonitorMask, track: usize) -> bool {
     word.is_some_and(|w| w & (1u64 << (track % WORD_BITS)) != 0)
 }
 
-/// Stereo Frames, die der Ring fasst.
+/// Kanäle je Frame im Ring. Höhere Kanäle des Geräts lassen sich aufnehmen, aber nicht mithören.
+pub const MONITOR_CHANNELS: usize = 32;
+
+/// Die Kanäle einer Spur in einem Wort: unten links, oben rechts.
+const fn pack(left: u16, right: u16) -> u32 {
+    left as u32 | (right as u32) << 16
+}
+
+/// Ohne Wahl hört eine Spur die ersten beiden Kanäle.
+const FIRST_TWO: u32 = pack(0, 1);
+
+/// Frames, die der Ring fasst.
 pub const MONITOR_FRAMES: usize = 1 << 13;
 
 /// Ab so vielen Frames im Ring verwirft die Engine die ältesten (etwa 43 ms bei 48 kHz).
@@ -72,13 +87,27 @@ pub struct MonitorStats {
     pub dropped: u64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Shared {
     /// Bit `i % 64` im Wort `i / 64` gesetzt: Plan Spur `i` wird überwacht.
     mask: [AtomicU64; MASK_WORDS],
+    /// Die Kanäle je Plan Spur, siehe [`pack`].
+    sources: [AtomicU32; PLAN_MIX_TRACKS],
     overflow: AtomicU64,
     underrun: AtomicU64,
     dropped: AtomicU64,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            mask: Default::default(),
+            sources: std::array::from_fn(|_| AtomicU32::new(FIRST_TWO)),
+            overflow: AtomicU64::new(0),
+            underrun: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+        }
+    }
 }
 
 impl Shared {
@@ -112,12 +141,50 @@ pub(crate) struct MonitorReader {
     /// Ob genug Vorrat da ist, um zu spielen.
     primed: bool,
     /// Das zuletzt gespielte Frame, für den Fall eines leeren Rings.
-    held: [f32; 2],
+    held: [f32; MONITOR_CHANNELS],
+    /// Die Frames des letzten [`MonitorReader::pull`], interleaved.
+    frames: Vec<f32>,
 }
 
-/// Legt Ring und gemeinsamen Zustand an, ausserhalb des Audio Threads.
-pub(crate) fn monitor_pair() -> (MonitorInput, MonitorControl, MonitorReader) {
-    let (producer, consumer) = RingBuffer::new(2 * MONITOR_FRAMES);
+/// Die Frames eines Stücks für alle überwachten Spuren.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MonitorFrames<'a> {
+    samples: &'a [f32],
+    shared: &'a Shared,
+}
+
+impl<'a> MonitorFrames<'a> {
+    /// Die `len` Frames ab `off`, `None` wenn es sie nicht gibt.
+    pub(crate) fn part(&self, off: usize, len: usize) -> Option<Self> {
+        let range = off * MONITOR_CHANNELS..(off + len) * MONITOR_CHANNELS;
+        Some(Self {
+            samples: self.samples.get(range)?,
+            shared: self.shared,
+        })
+    }
+
+    /// Zahl der Frames.
+    pub(crate) fn len(&self) -> usize {
+        self.samples.len() / MONITOR_CHANNELS
+    }
+
+    /// Links und rechts je Frame, wie die Plan Spur `track` sie hört. Ein Kanal, den der Ring
+    /// nicht trägt, ist still.
+    pub(crate) fn of_track(&self, track: usize) -> impl Iterator<Item = (f32, f32)> + use<'a> {
+        let source = self.shared.sources.get(track);
+        let source = source.map_or(FIRST_TWO, |s| s.load(Ordering::Relaxed));
+        let (left, right) = ((source & 0xffff) as usize, (source >> 16) as usize);
+        self.samples.chunks_exact(MONITOR_CHANNELS).map(move |f| {
+            let at = |c: usize| f.get(c).copied().unwrap_or(0.0);
+            (at(left), at(right))
+        })
+    }
+}
+
+/// Legt Ring und gemeinsamen Zustand an, ausserhalb des Audio Threads. `max_frames` ist das
+/// größte Stück, das [`MonitorReader::pull`] bekommt.
+pub(crate) fn monitor_pair(max_frames: usize) -> (MonitorInput, MonitorControl, MonitorReader) {
+    let (producer, consumer) = RingBuffer::new(MONITOR_CHANNELS * MONITOR_FRAMES);
     let shared = Arc::new(Shared::default());
     (
         MonitorInput {
@@ -131,21 +198,22 @@ pub(crate) fn monitor_pair() -> (MonitorInput, MonitorControl, MonitorReader) {
             consumer,
             shared,
             primed: false,
-            held: [0.0; 2],
+            held: [0.0; MONITOR_CHANNELS],
+            frames: vec![0.0; MONITOR_CHANNELS * max_frames],
         },
     )
 }
 
 impl MonitorInput {
-    /// Legt einen Block interleaved Samples von `channels` Kanälen als Stereo Frames in den Ring:
-    /// ein Kanal geht auf beide Seiten, sonst die ersten beiden. Ohne überwachte Spur passiert
-    /// nichts. Was nicht mehr hineinpasst, geht verloren und wird gezählt.
+    /// Legt einen Block interleaved Samples von `channels` Kanälen in den Ring, höchstens die
+    /// ersten [`MONITOR_CHANNELS`]. Hat das Gerät nur einen Kanal, steht er auch im zweiten: ohne
+    /// Wahl hört man ihn so auf beiden Seiten. Ohne überwachte Spur passiert nichts. Was nicht mehr hineinpasst, geht verloren und wird gezählt.
     pub fn push(&mut self, data: &[f32], channels: usize) {
         if channels == 0 || mask_is_empty(&self.shared.load_mask()) {
             return;
         }
         let frames = data.len() / channels;
-        let fit = (self.producer.slots() / 2).min(frames);
+        let fit = (self.producer.slots() / MONITOR_CHANNELS).min(frames);
         if fit < frames {
             // `as` ist verlustfrei, `usize` hat hoechstens 64 Bit.
             let lost = (frames - fit) as u64;
@@ -154,15 +222,20 @@ impl MonitorInput {
         if fit == 0 {
             return;
         }
-        let Ok(chunk) = self.producer.write_chunk_uninit(2 * fit) else {
+        let Ok(chunk) = self.producer.write_chunk_uninit(MONITOR_CHANNELS * fit) else {
             return; // kann nicht vorkommen, fit passt in den Ring
         };
-        let right = usize::from(channels > 1);
-        chunk.fill_from_iter(
-            data.chunks_exact(channels)
-                .take(fit)
-                .flat_map(|f| [f[0], f[right]]),
-        );
+        let frame = |f: &[f32]| -> [f32; MONITOR_CHANNELS] {
+            let mut out = [0.0; MONITOR_CHANNELS];
+            for (o, s) in out.iter_mut().zip(f) {
+                *o = *s;
+            }
+            if channels == 1 {
+                out[1] = out[0];
+            }
+            out
+        };
+        chunk.fill_from_iter(data.chunks_exact(channels).take(fit).flat_map(frame));
     }
 }
 
@@ -178,6 +251,14 @@ impl MonitorControl {
             word.fetch_or(bit, Ordering::Relaxed);
         } else {
             word.fetch_and(!bit, Ordering::Relaxed);
+        }
+    }
+
+    /// Welche Kanäle des Geräts (null basiert) die Plan Spur `track` links und rechts hört. Zweimal
+    /// derselbe ist ein einzelner Eingang in der Mitte. Voreinstellung sind die ersten beiden.
+    pub fn set_source(&self, track: usize, left: u16, right: u16) {
+        if let Some(source) = self.shared.sources.get(track) {
+            source.store(pack(left, right), Ordering::Relaxed);
         }
     }
 
@@ -200,17 +281,30 @@ impl MonitorControl {
 }
 
 impl MonitorReader {
-    /// Füllt `l` und `r` mit den nächsten Frames des Eingangs und liefert die Maske der
-    /// überwachten Spuren. Bei Maske 0 bleiben `l` und `r` unberührt.
-    pub(crate) fn pull(&mut self, l: &mut [f32], r: &mut [f32]) -> MonitorMask {
+    /// Holt die nächsten `n` Frames des Eingangs (höchstens so viele, wie der Puffer fasst) und
+    /// liefert die Maske der überwachten Spuren und die Frames. Bei leerer Maske gibt es keine.
+    pub(crate) fn pull(&mut self, n: usize) -> (MonitorMask, MonitorFrames<'_>) {
+        let n = n.min(self.frames.len() / MONITOR_CHANNELS);
         let mask = self.shared.load_mask();
-        let mut avail = self.consumer.slots() / 2;
-        if mask_is_empty(&mask) {
-            self.skip(avail);
+        let len = if mask_is_empty(&mask) {
+            self.skip(self.consumer.slots() / MONITOR_CHANNELS);
             self.primed = false;
-            return [0; MASK_WORDS];
-        }
-        let n = l.len().min(r.len());
+            0
+        } else {
+            self.fill(n);
+            n
+        };
+        let samples = self.frames.get(..len * MONITOR_CHANNELS);
+        let frames = MonitorFrames {
+            samples: samples.unwrap_or_default(),
+            shared: &self.shared,
+        };
+        (mask, frames)
+    }
+
+    /// Füllt die ersten `n` Frames des Puffers.
+    fn fill(&mut self, n: usize) {
+        let mut avail = self.consumer.slots() / MONITOR_CHANNELS;
         if avail > MAX_LAG_FRAMES {
             let drop = avail - TARGET_LAG_FRAMES;
             self.skip(drop);
@@ -219,49 +313,44 @@ impl MonitorReader {
                 .dropped
                 .fetch_add(drop as u64, Ordering::Relaxed);
         }
+        let Some(out) = self.frames.get_mut(..n * MONITOR_CHANNELS) else {
+            return; // kann nicht vorkommen, `pull` begrenzt n
+        };
         if !self.primed {
             if avail < 2 * n {
-                l.fill(0.0);
-                r.fill(0.0);
-                return mask;
+                out.fill(0.0);
+                return;
             }
             self.primed = true;
         }
         let take = avail.min(n);
-        if let Ok(chunk) = self.consumer.read_chunk(2 * take) {
+        let (fresh, rest) = out.split_at_mut(take * MONITOR_CHANNELS);
+        if let Ok(chunk) = self.consumer.read_chunk(fresh.len()) {
             let (a, b) = chunk.as_slices();
-            for (i, s) in a.iter().chain(b.iter()).enumerate() {
-                let (frame, side) = (i / 2, i % 2);
-                let dst = if side == 0 { &mut *l } else { &mut *r };
-                if let Some(d) = dst.get_mut(frame) {
-                    *d = *s;
-                }
+            for (d, s) in fresh.iter_mut().zip(a.iter().chain(b)) {
+                *d = *s;
             }
             chunk.commit_all();
         }
-        if take > 0
-            && let (Some(&hl), Some(&hr)) = (l.get(take - 1), r.get(take - 1))
-        {
-            self.held = [hl, hr];
+        if let Some(last) = fresh.last_chunk::<MONITOR_CHANNELS>() {
+            self.held = *last;
         }
         if take < n {
             // Leer: das letzte Frame halten und beim naechsten Mal wieder Vorrat sammeln.
-            for (dl, dr) in l.iter_mut().zip(r.iter_mut()).skip(take) {
-                *dl = self.held[0];
-                *dr = self.held[1];
+            for d in rest.chunks_exact_mut(MONITOR_CHANNELS) {
+                d.copy_from_slice(&self.held);
             }
             self.shared
                 .underrun
                 .fetch_add((n - take) as u64, Ordering::Relaxed);
             self.primed = false;
         }
-        mask
     }
 
     /// Wirft die ältesten `frames` Frames weg.
     fn skip(&mut self, frames: usize) {
         if frames > 0
-            && let Ok(chunk) = self.consumer.read_chunk(2 * frames)
+            && let Ok(chunk) = self.consumer.read_chunk(MONITOR_CHANNELS * frames)
         {
             chunk.commit_all();
         }
@@ -273,14 +362,15 @@ mod tests {
     use super::*;
 
     fn pull(reader: &mut MonitorReader, n: usize) -> (MonitorMask, Vec<f32>, Vec<f32>) {
-        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
-        let mask = reader.pull(&mut l, &mut r);
+        let (mask, frames) = reader.pull(n);
+        // Ohne Wahl hört jede Spur dieselben beiden Kanäle.
+        let (l, r) = frames.of_track(0).unzip();
         (mask, l, r)
     }
 
     #[test]
     fn without_a_monitored_track_nothing_is_written_and_the_ring_is_drained() {
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         input.push(&[0.5; 64], 2);
         assert!(mask_is_empty(&pull(&mut reader, 8).0));
         ctl.set_track(1, true);
@@ -293,7 +383,7 @@ mod tests {
 
     #[test]
     fn tracks_are_switched_by_index_and_out_of_range_is_ignored() {
-        let (_input, ctl, _reader) = monitor_pair();
+        let (_input, ctl, _reader) = monitor_pair(256);
         let last = PLAN_MIX_TRACKS - 1;
         ctl.set_track(0, true);
         ctl.set_track(last, true);
@@ -306,7 +396,7 @@ mod tests {
 
     #[test]
     fn the_mask_spans_every_plan_track_across_word_boundaries() {
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         let tracks = [0, 1, 63, 64, 65, PLAN_MIX_TRACKS - 1];
         for t in tracks {
             ctl.set_track(t, true);
@@ -320,12 +410,12 @@ mod tests {
 
     #[test]
     fn mono_goes_to_both_sides_and_more_channels_use_the_first_two() {
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         ctl.set_track(0, true);
         input.push(&[0.1, 0.2, 0.3, 0.4].repeat(300), 4);
         let (_, l, r) = pull(&mut reader, 8);
         assert!(l.iter().all(|&s| s == 0.1) && r.iter().all(|&s| s == 0.2));
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         ctl.set_track(0, true);
         input.push(&[0.7; 600], 1);
         let (_, l, r) = pull(&mut reader, 8);
@@ -334,7 +424,7 @@ mod tests {
 
     #[test]
     fn playing_waits_for_two_blocks_of_supply_then_holds_and_counts_an_underrun() {
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         ctl.set_track(0, true);
         input.push(&[0.5; 2 * 300], 2);
         // 300 Frames sind weniger als zwei Stücke zu 256: Stille, kein Zählen.
@@ -354,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_full_ring_drops_the_rest_and_counts_it() {
-        let (mut input, ctl, _reader) = monitor_pair();
+        let (mut input, ctl, _reader) = monitor_pair(256);
         ctl.set_track(0, true);
         input.push(&vec![0.1; 2 * (MONITOR_FRAMES + 100)], 2);
         assert_eq!(ctl.stats().overflow, 100);
@@ -362,7 +452,7 @@ mod tests {
 
     #[test]
     fn too_much_lag_drops_the_oldest_frames_down_to_the_target() {
-        let (mut input, ctl, mut reader) = monitor_pair();
+        let (mut input, ctl, mut reader) = monitor_pair(256);
         ctl.set_track(0, true);
         // Ein Rampensignal: das erste Frame nach dem Verwerfen zeigt, wie viel fehlt.
         let ramp: Vec<f32> = (0..4000).flat_map(|i| [i as f32; 2]).collect();

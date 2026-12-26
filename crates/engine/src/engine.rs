@@ -499,9 +499,6 @@ pub struct Engine {
     // Zwischenpuffer fuer den Ausgang eines Samplers, ebenfalls im Konstruktor angelegt.
     scratch_l: Vec<f32>,
     scratch_r: Vec<f32>,
-    // Eingang des Monitorings fuer ein Stueck, ebenfalls im Konstruktor angelegt.
-    mon_l: Vec<f32>,
-    mon_r: Vec<f32>,
 }
 
 impl Engine {
@@ -531,7 +528,7 @@ impl Engine {
         let latency = limiter.latency_samples();
         let latency_out = LatencyReader::default();
         latency_out.publish(latency, false);
-        let (mon_in, mon_ctl, mon_reader) = monitor_pair();
+        let (mon_in, mon_ctl, mon_reader) = monitor_pair(LIMITER_BLOCK);
         let (live_in, live_reader) = live_pair();
         let (tap, reader, capture) = master_tap_pair(sample_rate, TAP_FRAMES);
         let (probe, analysis_tap) = probe_pair(sample_rate, ANALYSIS_FRAMES);
@@ -598,8 +595,6 @@ impl Engine {
             latency_out,
             scratch_l: vec![0.0; LIMITER_BLOCK],
             scratch_r: vec![0.0; LIMITER_BLOCK],
-            mon_l: vec![0.0; LIMITER_BLOCK],
-            mon_r: vec![0.0; LIMITER_BLOCK],
         }
     }
 
@@ -1092,16 +1087,11 @@ impl Engine {
             }
             // Bereiche des Plans in den Master Bus, vor Master Lautstaerke, Inserts und Begrenzer.
             // Der Eingang des Monitorings fuer dieses Stueck, leert den Ring auch ohne Plan.
-            let (ml, mr) = (
-                self.mon_l.get_mut(..n).unwrap_or_default(),
-                self.mon_r.get_mut(..n).unwrap_or_default(),
-            );
-            let mask = self.monitor.pull(ml, mr);
+            let (mask, frames) = self.monitor.pull(n);
             let monitor = MonitorBlock {
                 live: self.live_events.get(..live_count).unwrap_or_default(),
                 mask,
-                l: ml,
-                r: mr,
+                frames,
                 heard: self.latency,
             };
             self.playback.render(
