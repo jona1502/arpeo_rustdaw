@@ -892,9 +892,14 @@ mod tests {
 
     #[test]
     fn the_hash_without_a_melody_stays_as_it_was() {
-        let (p, leads) = led();
+        let (mut p, leads) = led();
+        let voice = p.track_mut(TrackId(2)).unwrap();
+        voice.inserts[1] = Slot::built_in("Comp");
         let t = p.track(TrackId(2)).unwrap();
-        let mut text = format!("{:?}|{:?}|{:?}", t.kind, t.inserts, p.tempo_map);
+        // Das Feld gab es damals nicht.
+        let inserts = format!("{:?}", t.inserts).replace(", sidechain: None", "");
+        assert!(inserts.contains("external: None }"));
+        let mut text = format!("{:?}|{inserts}|{:?}", t.kind, p.tempo_map);
         for c in &t.clips {
             text.push_str(&format!("|{:?}", (c.start, c.length, c.offset, &c.content)));
         }

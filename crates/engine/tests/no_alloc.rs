@@ -2519,3 +2519,70 @@ fn external_instruments_neither_allocate_nor_free() {
     assert!(sum > 0.0);
     unmeasured(|| tx.reclaim());
 }
+
+/// Die eingebauten Effekte mit Sidechain hoeren auf wechselnde Spuren, davor ein Platz mit Latenz.
+#[test]
+fn built_in_effects_with_a_plan_key_neither_allocate_nor_free() {
+    use rustdaw_dsp::rack::RackKind;
+    use rustdaw_engine::{InsertKind, InsertTarget, PlanKey, PlanTrack};
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, mut tx) = demo_engine(48_000.0);
+    let plan = |id: u32| {
+        let mut p = song_plan(id, 30_000);
+        p.tracks = (0..3)
+            .map(|i| PlanTrack {
+                inserts: Some(i),
+                ..PlanTrack::default()
+            })
+            .collect();
+        p.keys = (0..id as usize % 4)
+            .map(|slot| PlanKey {
+                track: 2,
+                slot: slot + 1,
+                source: id as usize % 2,
+            })
+            .collect();
+        p
+    };
+    let keyed = [
+        InsertKind::Compressor,
+        InsertKind::Gate,
+        InsertKind::Rack(RackKind::VintageComp),
+    ];
+    for (slot, kind) in keyed.into_iter().enumerate() {
+        tx.send(Command::SetInsertKind {
+            target: InsertTarget::Plan(2),
+            slot: slot + 1,
+            kind: Some(kind),
+        })
+        .unwrap();
+    }
+    // Der Limiter schaut voraus: die Quelle kommt spaeter, dann der Platz vor dem Schluessel.
+    for target in [InsertTarget::Plan(0), InsertTarget::Plan(2)] {
+        tx.send(Command::SetInsertKind {
+            target,
+            slot: 0,
+            kind: Some(InsertKind::Limiter),
+        })
+        .unwrap();
+    }
+    unmeasured(|| tx.set_plan(plan(1))).unwrap();
+    tx.send(Command::SetLoop { on: true }).unwrap();
+    tx.send(Command::Play).unwrap();
+    let mut buf = vec![0.0f32; 2 * 700];
+    engine.render(&mut buf);
+    let (mut allocated, mut freed, mut sum) = (0, 0, 0.0f32);
+    for i in 0..120u32 {
+        if i % 5 == 0 {
+            unmeasured(|| tx.set_plan(plan(i / 5 + 2))).unwrap();
+        }
+        let (a, f) = (allocs(), frees());
+        engine.render(&mut buf);
+        allocated += allocs() - a;
+        freed += frees() - f;
+        sum += buf.iter().map(|s| s.abs()).sum::<f32>();
+    }
+    assert_eq!((allocated, freed), (0, 0));
+    assert!(sum > 0.0);
+    unmeasured(|| tx.reclaim());
+}

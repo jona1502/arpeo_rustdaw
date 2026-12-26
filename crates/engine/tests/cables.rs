@@ -589,12 +589,18 @@ fn changing_the_source_does_not_click() {
         }
         // Ohne Absenkung ist der Sinus am steilsten, ein Knack waere steiler.
         let steps = |out: &[[f32; 2]]| {
-            let steps = out.windows(2).map(|w| (w[1][1] - w[0][1]).abs());
+            let steps = out
+                .windows(2)
+                .map(|w| (w[1][0] + w[1][1] - w[0][0] - w[0][1]).abs());
             steps.fold(0.0f32, f32::max)
         };
         let usual = steps(&out[6_000..12_000]).max(steps(&out[33_000..40_000]));
         let worst = steps(&out[12_000..]);
-        assert!(worst < 1.5 * usual, "{kind:?}: {worst} statt {usual}");
+        println!("{kind:?}: {worst} statt {usual}");
+        assert!(
+            usual > 1e-3 && worst < 1.5 * usual,
+            "{kind:?}: {worst} statt {usual}"
+        );
     }
 }
 
