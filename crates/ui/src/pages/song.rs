@@ -561,6 +561,12 @@ impl SongPage {
         }
     }
 
+    /// Die Zeitleiste, damit Tests ihre Lage und Ansicht lesen.
+    #[cfg(test)]
+    pub(crate) fn timeline(&self) -> &Entity<TimelineView> {
+        &self.timeline
+    }
+
     /// Das Projekt der Seite.
     pub fn project(&self) -> &Project {
         &self.project

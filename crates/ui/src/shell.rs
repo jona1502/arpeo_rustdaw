@@ -765,6 +765,8 @@ impl ShellState {
     }
 }
 
+#[cfg(test)]
+mod beat_timeline_tests;
 pub(crate) mod bpm_entry;
 #[cfg(test)]
 mod bpm_entry_tests;
