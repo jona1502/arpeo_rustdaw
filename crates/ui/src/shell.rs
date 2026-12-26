@@ -906,6 +906,8 @@ pub struct Shell {
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
     _browser_pick: Subscription,
+    /// Escape für die Menüs der Titelleiste.
+    _menu_escape: Subscription,
     /// Die offenen Effektfenster der Insert Plätze.
     pub(crate) effects: EffectLayer,
     /// Die offenen Spur Einstellungsfenster (ADR 0011 Nachtrag).
@@ -1263,6 +1265,7 @@ impl Shell {
             _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
             _browser_pick: browser_pick,
+            _menu_escape: titlebar::close_on_escape(cx),
             effects: EffectLayer::default(),
             track_settings: TrackSettingsLayer::default(),
             palette: None,

@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Decorations, Div, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, deferred, div, px,
+    Subscription, Window, deferred, div, px,
 };
 
 use super::audio_info::AudioInfo;
@@ -175,6 +175,26 @@ pub fn view(
         .text_color(Hsla::from(t.text))
         .child(content)
         .when(csd, |bar| bar.child(window_buttons(&t, cx)))
+}
+
+/// Escape schließt das offene Menü, egal wo der Fokus liegt. Es kommt vor allen Kürzeln dran, sonst
+/// höbe etwa die Zeitleiste ihre Auswahl auf und das Menü bliebe stehen.
+pub fn close_on_escape(cx: &mut Context<Shell>) -> Subscription {
+    let shell = cx.weak_entity();
+    cx.intercept_keystrokes(move |event, _window, cx| {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        shell
+            .update(cx, |shell, cx| {
+                if shell.chrome.open_menu.is_some() {
+                    shell.chrome.close_menu();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            })
+            .ok();
+    })
 }
 
 /// Fläche, an der sich das Fenster ziehen lässt (Doppelklick maximiert). Ohne eigene
