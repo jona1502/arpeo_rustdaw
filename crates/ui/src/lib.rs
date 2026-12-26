@@ -377,6 +377,7 @@ pub fn run_with_ports(
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             assets::install_fonts(cx);
+            prompt_view::install(cx);
             cx.bind_keys(global_key_bindings());
             timeline::actions::bind_keys(cx);
             song::track_actions::bind_keys(cx);

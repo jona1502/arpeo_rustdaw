@@ -2295,6 +2295,11 @@ impl Shell {
         cx.notify();
     }
 
+    /// Die Farben der Oberfläche.
+    pub(crate) fn theme(&self) -> Theme {
+        self.theme
+    }
+
     /// Schaltet das Theme um und merkt die Wahl für den nächsten Start.
     pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         let mode = self.mode.toggled();
