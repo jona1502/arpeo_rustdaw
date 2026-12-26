@@ -19,7 +19,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn say_piano(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn say_piano(&mut self, text: String, cx: &mut Context<Self>) {
         self.status = Some((text.into(), Instant::now()));
         cx.notify();
     }

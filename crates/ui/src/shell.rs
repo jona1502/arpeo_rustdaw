@@ -88,7 +88,7 @@ use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
 use crate::piano_roll::view::{PianoRollEvent, PianoRollView};
-use crate::piano_roll::wiring::{clip_meter, selected_clip};
+use crate::piano_roll::wiring::{clip_limit, clip_meter, selected_clip};
 use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
@@ -3226,6 +3226,9 @@ impl Shell {
         let ghosts = chosen.as_ref().map_or_else(Vec::new, |(track, clip, _)| {
             ghosts::collect(project, *track, clip.id)
         });
+        let limit = chosen
+            .as_ref()
+            .and_then(|(track, clip, _)| clip_limit(project, *track, clip.id));
         self.piano.update(cx, |piano, cx| {
             piano.set_tempo_map(&tempo);
             piano.set_ghost_notes(ghosts, cx);
@@ -3234,6 +3237,7 @@ impl Shell {
             }
             piano.set_track_color(chosen.as_ref().map(|(_, _, color)| *color), cx);
             piano.set_clip(chosen.map(|(track, clip, _)| (track, clip)), cx);
+            piano.set_limit(limit);
         });
     }
 
@@ -3351,11 +3355,15 @@ impl Shell {
                 .song_page
                 .update(cx, |page, cx| page.select_clip(track, clip, cx));
         }
+        if let PianoRollEvent::Hint(text) = event {
+            return self.say_piano(text.clone(), cx);
+        }
         let PianoRollEvent::Notes {
             track,
             clip,
             before,
             after,
+            lengths,
             label,
         } = event
         else {
@@ -3369,6 +3377,7 @@ impl Shell {
             clip: *clip,
             before: before.clone(),
             after: after.clone(),
+            lengths: *lengths,
             label,
         };
         self.song_page.update(cx, |page, cx| {

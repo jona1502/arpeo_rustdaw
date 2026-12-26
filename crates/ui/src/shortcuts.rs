@@ -65,7 +65,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Strg+C", "Auswahl kopieren"),
             ("Strg+X", "Auswahl ausschneiden"),
             ("Strg+V", "Einfügen (bei Schritteingabe am Cursor)"),
-            ("Strg+D", "Auswahl direkt hinter sich duplizieren"),
+            (
+                "Strg+D",
+                "Auswahl direkt hinter sich duplizieren, der Clip wächst mit",
+            ),
             (
                 "Alt+2 / Alt+3 / Alt+4 / Alt+6 / Alt+8",
                 "Gewählte Noten in gleiche Teile schneiden",

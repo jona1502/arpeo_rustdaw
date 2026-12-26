@@ -16,14 +16,15 @@ pub mod typing;
 pub mod view;
 pub mod wiring;
 
-use rustdaw_model::{ClipContent, ClipId, Note, Project, TrackId};
+use rustdaw_model::{ClipContent, ClipId, Note, Project, Tick, TrackId};
 
 use crate::history::{Commands, Edit};
 
-/// Ersetzt die Notenliste eines MIDI Clips (Undo über die alte Liste).
+/// Ersetzt die Notenliste eines MIDI Clips (Undo über die alte Liste), auf Wunsch samt seiner
+/// Länge.
 ///
 /// Fehlt Spur oder Clip, oder ist der Clip kein MIDI Clip, tut der Edit nichts. Die Engine
-/// bekommt noch keine Befehle, wie bei `TrackFlagEdit`.
+/// bekommt keine Befehle, sondern den neuen Plan des Songs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotesEdit {
     /// Die Spur.
@@ -34,6 +35,8 @@ pub struct NotesEdit {
     pub before: Vec<Note>,
     /// Noten nach der Änderung.
     pub after: Vec<Note>,
+    /// Länge des Clips vor und nach der Änderung, `None` wenn sie bleibt.
+    pub lengths: Option<(Tick, Tick)>,
     /// Deutsches Label.
     pub label: &'static str,
 }
@@ -89,15 +92,18 @@ impl NotesEdit {
     /// Label für Strg+D ([`clipboard::duplicate`]).
     pub const DUPLICATE: &'static str = "Noten duplizieren";
 
-    /// Setzt die Notenliste des Clips auf `notes`.
-    fn set(&self, project: &mut Project, notes: &[Note]) {
-        let content = project
+    /// Setzt die Notenliste des Clips auf `notes` und seine Länge auf `length`.
+    fn set(&self, project: &mut Project, notes: &[Note], length: Option<Tick>) {
+        let clip = project
             .track_mut(self.track)
-            .and_then(|t| t.clips.iter_mut().find(|c| c.id == self.clip))
-            .map(|c| &mut c.content);
-        if let Some(ClipContent::Midi { notes: stored }) = content {
+            .and_then(|t| t.clips.iter_mut().find(|c| c.id == self.clip));
+        let Some(clip) = clip else {
+            return;
+        };
+        if let ClipContent::Midi { notes: stored } = &mut clip.content {
             stored.clear();
             stored.extend_from_slice(notes);
+            clip.length = length.unwrap_or(clip.length);
         }
     }
 }
@@ -114,11 +120,11 @@ impl Edit for NotesEdit {
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
-        self.set(project, &self.after);
+        self.set(project, &self.after, self.lengths.map(|(_, new)| new));
     }
 
     fn revert_project(&self, project: &mut Project) {
-        self.set(project, &self.before);
+        self.set(project, &self.before, self.lengths.map(|(old, _)| old));
     }
 
     fn label(&self) -> String {
@@ -129,7 +135,7 @@ impl Edit for NotesEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{AssetId, Clip, Rgb, Tick, Track, TrackKind};
+    use rustdaw_model::{AssetId, Clip, Rgb, Track, TrackKind};
 
     fn note(start: u64) -> Note {
         Note {
@@ -163,6 +169,7 @@ mod tests {
             clip: ClipId(clip),
             before: vec![note(0)],
             after: vec![note(0), note(5)],
+            lengths: None,
             label: NotesEdit::PLACE,
         }
     }

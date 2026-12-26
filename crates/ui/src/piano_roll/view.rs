@@ -40,8 +40,10 @@
 //! gilt außerdem (Logik in [`super::clipboard`]): Strg+A wählt alle Noten, Strg+C kopiert die
 //! Auswahl in eine interne Zwischenablage, Strg+X schneidet sie aus, Strg+V fügt sie ein
 //! (bei der Schritteingabe am Cursor, sonst hinter dem zuletzt kopierten oder eingefügten Block,
-//! aufs Raster gerastet, Überstand über das Clipende fällt weg), Strg+D dupliziert die Auswahl
-//! direkt hinter sich. Ohne Schritteingabe verschieben die Pfeile die Auswahl: hoch und runter
+//! aufs Raster gerastet), Strg+D dupliziert die Auswahl
+//! direkt hinter sich. Reichen gesetzte, eingefügte, duplizierte oder gezogene Noten über das
+//! Clipende, wächst der Clip bis zum Ende ihres Takts mit, höchstens bis zum nächsten Clip der Spur
+//! (Logik in [`super::cliplen`]). Was dort nicht passt, meldet [`PianoRollEvent::Hint`]. Ohne Schritteingabe verschieben die Pfeile die Auswahl: hoch und runter
 //! um einen Halbton (mit Umschalt eine Oktave), links und rechts um einen Rasterschritt. Jede
 //! dieser Änderungen ist ein Undo Schritt. Strg+Z und Strg+Y behandelt die Ansicht nicht, sie
 //! erreichen den globalen Undo. In der
@@ -111,6 +113,7 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSi
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
 use super::clipboard::Board;
+use super::cliplen::{grown_length, over_limit, room_hint};
 use super::geometry::{
     KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_rows, y_to_pitch_clamped,
     y_to_velocity,
@@ -160,6 +163,8 @@ pub enum PianoRollEvent {
         before: Vec<Note>,
         /// Noten nach der Änderung.
         after: Vec<Note>,
+        /// Alte und neue Länge des Clips, wenn er für die Noten gewachsen ist.
+        lengths: Option<(Tick, Tick)>,
         /// Deutsches Label, eine der Konstanten von [`NotesEdit`].
         label: &'static str,
     },
@@ -174,6 +179,8 @@ pub enum PianoRollEvent {
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
     },
+    /// Ein Hinweis für die Statusleiste.
+    Hint(String),
     /// Strg+Klick auf eine Ghost Note: die Piano Roll soll ihren Clip zeigen. Der Besitzer
     /// wählt ihn wie die Zeitleiste und gibt ihn mit [`PianoRollView::set_clip`] zurück.
     OpenClip {
@@ -191,9 +198,18 @@ struct Open {
     /// Beginn des Clips im Song, daraus folgen die Ticks im Clip bei der Aufnahme.
     start: Tick,
     length: Tick,
+    /// Beginn des nächsten Clips der Spur ab dem Clipanfang, so weit kann der Clip wachsen.
+    limit: Option<Tick>,
     color: Option<Rgb>,
     /// Aktuelle Noten, sortiert. Während eines Zugs die Vorschau.
     notes: Vec<Note>,
+}
+
+impl Open {
+    /// Bis hierhin kann der Clip wachsen.
+    fn room(&self) -> Tick {
+        self.limit.unwrap_or(Tick(u64::MAX)).max(self.length)
+    }
 }
 
 /// Ein laufendes Gummiband mit dem letzten Zeigerstand und der Auswahl davor.
@@ -384,6 +400,7 @@ impl PianoRollView {
                     clip: clip.id,
                     start: clip.start,
                     length: clip.length,
+                    limit: None,
                     color: clip.color,
                     notes,
                 })
@@ -412,6 +429,14 @@ impl PianoRollView {
         }
         self.open = midi;
         cx.notify();
+    }
+
+    /// Wie lang der offene Clip höchstens werden kann, siehe [`super::wiring::clip_limit`]. Gilt bis
+    /// zum nächsten [`PianoRollView::set_clip`].
+    pub fn set_limit(&mut self, limit: Option<Tick>) {
+        if let Some(open) = self.open.as_mut() {
+            open.limit = limit;
+        }
     }
 
     /// Setzt die Ghost Notes: Noten anderer Clips mit Anfängen relativ zum Clipanfang und ihrer
@@ -539,6 +564,32 @@ impl PianoRollView {
         self.scroll_y = fit.scroll_y;
     }
 
+    /// War das alte Ende des Clips im Bild, zeigt die Ansicht nach dem Wachsen auch das neue.
+    fn show_growth(&mut self, old: Tick, new: Tick) {
+        let width = self.viewport.width_px();
+        let from = self.viewport.visible_range().start;
+        if self.viewport.tick_to_x(old) <= width + 1.0 && self.viewport.tick_to_x(new) > width {
+            self.viewport.zoom_to_fit(from.min(new)..new);
+        }
+    }
+
+    /// Zoomt so, dass die Ansicht vom Clipanfang bis `end` reicht.
+    #[cfg(test)]
+    pub(crate) fn show_ticks(&mut self, end: Tick, cx: &mut Context<Self>) {
+        self.sync();
+        self.viewport.zoom_to_fit(Tick::ZERO..end);
+        cx.notify();
+    }
+
+    /// Fensterpunkt einer Stelle im Notenraster: Tick im Clip und Mitte der Zeile von `pitch`.
+    #[cfg(test)]
+    pub(crate) fn spot(&self, tick: Tick, pitch: u8) -> Point<Pixels> {
+        let origin = self.bounds.get().origin;
+        let y = super::geometry::pitch_top(pitch, self.row_h, self.scroll_y) + self.row_h / 2.0;
+        let x = self.viewport.tick_to_x(tick) as f32;
+        gpui::point(origin.x + px(KEYS_W + x), origin.y + px(y))
+    }
+
     /// Position eines Fensterpunkts in der Ansicht.
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
         let origin = self.bounds.get().origin;
@@ -557,6 +608,50 @@ impl PianoRollView {
         }
     }
 
+    /// Wie [`PianoRollView::commit`], und der Clip wächst, bis die gewählten Noten hineinpassen
+    /// (siehe [`grown_length`]). Reichen sie in den nächsten Clip, sagt es ein Hinweis.
+    fn commit_growing(
+        &mut self,
+        before: Vec<Note>,
+        after: Vec<Note>,
+        selected: Vec<usize>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.open.as_ref().filter(|_| before != after) else {
+            return self.commit(before, after, selected, label, cx);
+        };
+        let fresh: Vec<Note> = selected
+            .iter()
+            .filter_map(|i| after.get(*i).copied())
+            .collect();
+        let end = fresh.iter().map(|n| n.start.saturating_add(n.length)).max();
+        let old = open.length;
+        let new = end.map_or(old, |end| {
+            grown_length(old, end, open.limit, self.phase(), self.grid.meter)
+        });
+        self.hint_over_limit(&fresh, cx);
+        let lengths = (new != old).then_some((old, new));
+        self.commit_with(before, after, selected, lengths, label, cx);
+    }
+
+    /// Meldet, wenn `notes` in den nächsten Clip reichen.
+    fn hint_over_limit(&self, notes: &[Note], cx: &mut Context<Self>) {
+        let limit = self.open.as_ref().and_then(|open| open.limit);
+        let over = over_limit(notes, limit);
+        if over > 0 {
+            cx.emit(PianoRollEvent::Hint(room_hint(over)));
+        }
+    }
+
+    /// Lage des Clipanfangs in seinem Takt.
+    fn phase(&self) -> Tick {
+        self.open.as_ref().map_or(Tick::ZERO, |open| {
+            let bar = self.tempo.tick_to_barbeat(open.start).bar;
+            open.start.saturating_sub(self.tempo.bar_start_tick(bar))
+        })
+    }
+
     /// Setzt `after` als neue Liste und Auswahl und meldet den Unterschied zu `before`.
     fn commit(
         &mut self,
@@ -566,9 +661,28 @@ impl PianoRollView {
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
+        self.commit_with(before, after, selected, None, label, cx);
+    }
+
+    /// Wie [`PianoRollView::commit`], mit der neuen Länge des Clips.
+    fn commit_with(
+        &mut self,
+        before: Vec<Note>,
+        after: Vec<Note>,
+        selected: Vec<usize>,
+        lengths: Option<(Tick, Tick)>,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old, new)) = lengths {
+            self.show_growth(old, new);
+        }
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        if let Some((_, new)) = lengths {
+            open.length = new;
+        }
         open.notes = after.clone();
         self.selected = selected;
         if before != after {
@@ -577,6 +691,7 @@ impl PianoRollView {
                 clip: open.clip,
                 before,
                 after,
+                lengths,
                 label,
             });
         }

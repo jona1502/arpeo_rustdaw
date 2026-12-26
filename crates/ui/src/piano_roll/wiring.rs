@@ -3,7 +3,7 @@
 //! Die Shell fragt hier, welchen Clip die Piano Roll zeigen soll (den gewählten Clip der
 //! Zeitleiste mit seiner Spurfarbe) und mit welcher Taktart sie rastet.
 
-use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, TimeSig, TrackId};
+use rustdaw_model::{Clip, ClipId, Note, Project, Rgb, Tick, TimeSig, TrackId};
 
 /// Der gewählte Clip mit Spur und Spurfarbe, `None` ohne Auswahl oder wenn es ihn nicht mehr
 /// gibt. Audio Clips kommen auch zurück, die Ansicht zeigt dann ihren Hinweis.
@@ -23,6 +23,18 @@ pub fn clip_meter(project: &Project, clip: &Clip) -> TimeSig {
     map.time_sig_at_bar(map.tick_to_barbeat(clip.start).bar)
 }
 
+/// Wie lang der Clip höchstens werden kann, bevor er in den nächsten Clip seiner Spur ragt.
+/// `None` ohne Clip dahinter.
+pub fn clip_limit(project: &Project, track: TrackId, clip: ClipId) -> Option<Tick> {
+    let clips = &project.track(track)?.clips;
+    let own = clips.iter().find(|c| c.id == clip)?;
+    clips
+        .iter()
+        .filter(|c| c.start > own.start)
+        .map(|c| c.start.saturating_sub(own.start))
+        .min()
+}
+
 /// Noten anderer MIDI Clips als Ghost Notes für den Clip `(track, clip)`, ohne ihren
 /// Herkunftsclip. Regeln wie [`super::ghosts::collect`].
 pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note> {
@@ -35,7 +47,7 @@ pub fn ghost_notes(project: &Project, track: TrackId, clip: ClipId) -> Vec<Note>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdaw_model::{ClipContent, Tick, Track, TrackKind};
+    use rustdaw_model::{ClipContent, Track, TrackKind};
 
     fn project() -> Project {
         let mut p = Project::new("T");

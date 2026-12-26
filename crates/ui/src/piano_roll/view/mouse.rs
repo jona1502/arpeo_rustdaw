@@ -4,7 +4,7 @@ use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollEvent, Wi
 use rustdaw_analysis::theory::SnapMode;
 use rustdaw_model::Tick;
 
-use super::super::cliplen::{handle_hit, snap_clip_length};
+use super::super::cliplen::{handle_hit, room_hint, snap_clip_length};
 use super::super::geometry::{
     KEYS_W, clamp_scroll_y, edge_zone_ticks, indices_of, velocity_hit, y_to_pitch,
     y_to_pitch_clamped, y_to_velocity, zoom_rows,
@@ -114,7 +114,7 @@ impl PianoRollView {
                 self.step.set_cursor(tick, self.grid, open.length);
             }
             if event.click_count >= 2 {
-                self.place(tick, pitch, cx);
+                self.place(self.viewport.x_to_tick_f64(f64::from(x)), pitch, cx);
             } else {
                 // Ziehen im Leeren spannt ein Gummiband, mit Umschalt kommen die Treffer dazu.
                 let at = (tick, y_to_pitch_clamped(y, self.row_h, self.scroll_y));
@@ -182,12 +182,15 @@ impl PianoRollView {
         cx.notify();
     }
 
-    /// Setzt eine Note an der Stelle des Doppelklicks, innerhalb des Clips.
-    fn place(&mut self, tick: Tick, pitch: Option<u8>, cx: &mut Context<Self>) {
+    /// Setzt eine Note an der Stelle des Doppelklicks und fasst sie an, gemeldet wird beim
+    /// Loslassen. Im nächsten Clip der Spur ist kein Platz.
+    fn place(&mut self, at: f64, pitch: Option<u8>, cx: &mut Context<Self>) {
+        let tick = Tick(at.max(0.0) as u64);
         let (Some(open), Some(pitch)) = (self.open.as_ref(), pitch) else {
             return;
         };
-        if self.grid.snap(tick) >= open.length {
+        if self.grid.snap(tick) >= open.room() {
+            cx.emit(PianoRollEvent::Hint(room_hint(1)));
             return;
         }
         let before = open.notes.clone();
@@ -210,13 +213,26 @@ impl PianoRollView {
             (after, NotesEdit::PLACE_CHORD)
         };
         // Die neuen Noten sind die Auswahl.
-        let sel = after
+        let sel: Vec<usize> = after
             .iter()
             .enumerate()
             .filter(|(_, n)| !before.contains(n))
             .map(|(i, _)| i)
             .collect();
-        self.commit(before, after, sel, label, cx);
+        if sel.is_empty() {
+            return;
+        }
+        let anchor = Pointer {
+            tick: at,
+            pitch,
+            velocity: 0,
+        };
+        self.drag =
+            Some(Drag::begin(DragKind::Move, &after, sel.clone(), anchor).creating(before, label));
+        self.selected = sel;
+        if let Some(open) = self.open.as_mut() {
+            open.notes = after;
+        }
     }
 
     /// Klick in der Velocity Spur. `x` ab dem linken Rand des Rasters, `y` ab der Spur.
@@ -394,7 +410,14 @@ impl PianoRollView {
             self.last_length = Some(note.length);
         }
         let (after, sel) = (open.notes.clone(), self.selected.clone());
-        self.commit(drag.base, after, sel, drag.kind.label(), cx);
+        let label = drag.kind.label();
+        let (before, label) = drag.created.unwrap_or((drag.base, label));
+        match drag.kind {
+            DragKind::Move | DragKind::Resize => self.commit_growing(before, after, sel, label, cx),
+            DragKind::Velocity | DragKind::VelocityLine => {
+                self.commit(before, after, sel, label, cx);
+            }
+        }
     }
 
     /// Bricht den Zug ab und stellt die Noten vom Anfassen wieder her.
@@ -414,8 +437,9 @@ impl PianoRollView {
         let (Some(drag), Some(open)) = (self.drag.take(), self.open.as_mut()) else {
             return false;
         };
-        self.selected = indices_of(&drag.base, &drag.sel_vals);
-        open.notes = drag.base;
+        let before = drag.created.map_or(drag.base, |(before, _)| before);
+        self.selected = indices_of(&before, &drag.sel_vals);
+        open.notes = before;
         cx.notify();
         true
     }

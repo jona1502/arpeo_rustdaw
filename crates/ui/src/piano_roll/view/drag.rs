@@ -55,6 +55,9 @@ pub(super) struct Drag {
     /// Die Note, deren Rand beim Längenzug angefasst wurde (Index in `base`), die übrigen
     /// gewählten Noten ändern sich um dieselbe Differenz.
     pub(super) focus: Option<usize>,
+    /// Die Noten entstanden mit diesem Druck: Stand davor und Label, gemeldet wird beides
+    /// zusammen beim Loslassen.
+    pub(super) created: Option<(Vec<Note>, &'static str)>,
 }
 
 /// Die Vorschaulinie eines Alt Zugs in der Velocity Spur: Anfang und Ende als Tick und Velocity.
@@ -90,12 +93,19 @@ impl Drag {
             sel_vals,
             anchor,
             focus: None,
+            created: None,
         }
     }
 
     /// Setzt die angefasste Note beim Längenzug.
     pub(super) fn with_focus(mut self, index: usize) -> Self {
         self.focus = Some(index);
+        self
+    }
+
+    /// Merkt den Stand `before`, in dem die gezogenen Noten noch fehlten.
+    pub(super) fn creating(mut self, before: Vec<Note>, label: &'static str) -> Self {
+        self.created = Some((before, label));
         self
     }
 

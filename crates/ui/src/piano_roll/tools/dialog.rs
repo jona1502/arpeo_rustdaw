@@ -960,6 +960,7 @@ mod tests {
             clip: ClipId(1),
             before: notes.clone(),
             after: out.notes.clone(),
+            lengths: None,
             label,
         };
         let stored = |p: &Project| match &p.tracks[0].clips[0].content {

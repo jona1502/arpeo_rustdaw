@@ -1,9 +1,10 @@
-//! Länge des offenen Clips aus der Piano Roll ändern, reine Logik ohne gpui.
+//! Länge des offenen Clips aus der Piano Roll ändern, reine Logik ohne gpui: der Zug am Griff und
+//! das Mitwachsen, wenn Noten über das Ende hinaus entstehen.
 //!
 //! Der Griff am Clipende sitzt in einem schmalen Streifen oben im Raster. Gezogen wird das Ende
 //! relativ zum Clipanfang, das Raster rastet wie bei den Noten relativ dazu ein.
 
-use rustdaw_model::{PPQ, Tick};
+use rustdaw_model::{Note, PPQ, Tick, TimeSig};
 
 use super::geometry::EDGE_PX;
 use super::notes::Grid;
@@ -28,6 +29,45 @@ pub fn snap_clip_length(tick: f64, current: Tick, grid: Grid) -> Tick {
     // `as` sättigt, negative Werte werden 0.
     let raw = Tick(tick.round().max(0.0) as u64);
     Tick(grid.snap(raw).0.max(min_clip_length(grid, current).0))
+}
+
+/// Länge eines Clips der Länge `current`, damit eine Note bis `end` hineinpasst: bis zum Ende
+/// ihres Takts, höchstens `limit` (Beginn des nächsten Clips). `phase` ist die Lage des
+/// Clipanfangs in seinem Takt. Kürzer als `current` wird der Clip nie.
+pub fn grown_length(
+    current: Tick,
+    end: Tick,
+    limit: Option<Tick>,
+    phase: Tick,
+    meter: TimeSig,
+) -> Tick {
+    if end <= current {
+        return current;
+    }
+    let bar = meter.ticks_per_bar().max(1);
+    let bars = end.0.saturating_add(phase.0).div_ceil(bar);
+    let full = Tick(bars.saturating_mul(bar).saturating_sub(phase.0));
+    limit.map_or(full, |l| full.min(l)).max(current)
+}
+
+/// Wie viele der Noten hinter `limit` reichen oder ganz dahinter liegen.
+pub fn over_limit(notes: &[Note], limit: Option<Tick>) -> usize {
+    limit.map_or(0, |limit| {
+        notes
+            .iter()
+            .filter(|n| n.start.saturating_add(n.length) > limit)
+            .count()
+    })
+}
+
+/// Hinweis, dass `count` Noten vor dem nächsten Clip keinen Platz haben.
+pub fn room_hint(count: usize) -> String {
+    let what = if count == 1 {
+        "1 Note passt".to_owned()
+    } else {
+        format!("{count} Noten passen")
+    };
+    format!("{what} nicht ganz vor den nächsten Clip der Spur")
 }
 
 /// Ob der Zeiger den Griff am Clipende trifft. `x` ab dem linken Rand des Rasters, `y` ab dem

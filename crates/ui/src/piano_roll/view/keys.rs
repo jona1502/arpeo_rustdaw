@@ -84,7 +84,7 @@ impl PianoRollView {
             }
             _ => {}
         }
-        let (before, len) = (open.notes.clone(), open.length);
+        let (before, room) = (open.notes.clone(), open.room());
         let selected = self.selected.clone();
         match key {
             "a" => {
@@ -111,18 +111,29 @@ impl PianoRollView {
                 } else {
                     self.paste_at
                 };
-                if let Some(placed) = paste(&before, &board, at, len, self.grid) {
+                self.hint_over_limit(&board.placed_at(self.grid.snap(at)), cx);
+                if let Some(placed) = paste(&before, &board, at, room, self.grid) {
                     self.paste_at = placed.next;
-                    if self.step_mode {
-                        self.step.set_cursor(placed.next, self.grid, len);
+                    self.commit_growing(
+                        before,
+                        placed.after,
+                        placed.selected,
+                        NotesEdit::PASTE,
+                        cx,
+                    );
+                    if let Some(open) = self.open.as_ref().filter(|_| self.step_mode) {
+                        self.step.set_cursor(placed.next, self.grid, open.length);
                     }
-                    self.commit(before, placed.after, placed.selected, NotesEdit::PASTE, cx);
                 }
             }
             _ => {
-                if let Some(placed) = duplicate(&before, &selected, len, self.grid) {
+                let copied = copy_selection(&before, &selected);
+                if let Some((board, at)) = copied.zip(block_end(&before, &selected, self.grid)) {
+                    self.hint_over_limit(&board.placed_at(at), cx);
+                }
+                if let Some(placed) = duplicate(&before, &selected, room, self.grid) {
                     self.paste_at = placed.next;
-                    self.commit(
+                    self.commit_growing(
                         before,
                         placed.after,
                         placed.selected,
@@ -156,11 +167,11 @@ impl PianoRollView {
             &self.selected,
             steps,
             semitones,
-            open.length,
+            open.room(),
             self.grid,
             lock,
         ) {
-            self.commit(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
+            self.commit_growing(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
         }
         true
     }
