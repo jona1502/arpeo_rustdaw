@@ -49,6 +49,12 @@ impl Shell {
         self.export.requested || self.export.dialog.is_some() || self.export.job.is_some()
     }
 
+    /// Ein Export läuft oder ist gerade fertig, ohne dass wirklich einer rechnet.
+    #[cfg(test)]
+    pub(super) fn pretend_exporting(&mut self, job: Option<ExportProgress>) {
+        self.export.job = job;
+    }
+
     /// Menü "Exportieren …".
     pub(super) fn request_export(&mut self, cx: &mut Context<Self>) {
         // Speichern und Öffnen wechseln den Ordner, in den exportiert wird.

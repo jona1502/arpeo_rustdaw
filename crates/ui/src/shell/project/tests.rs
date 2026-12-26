@@ -667,6 +667,31 @@ fn the_export_waits_until_a_file_command_is_done(cx: &mut TestAppContext) {
     assert!(shell.read_with(cx, |s, _| s.is_exporting()));
 }
 
+/// Schließen während eines Exports fragt nach und wartet, bis er seine Dateien weggeräumt hat.
+#[gpui::test]
+fn closing_during_an_export_asks_and_lets_it_clean_up(cx: &mut TestAppContext) {
+    let (shell, cx, store) = shell(cx);
+    let progress = crate::song::export::ExportProgress::new();
+    shell.update(cx, |s, _| s.pretend_exporting(Some(progress.clone())));
+    assert!(!shell.update(cx, |s, cx| s.may_close(cx)));
+    cx.run_until_parked();
+    assert!(prompt_text(cx).contains("Export"));
+    answer(cx, "Weiter exportieren");
+    assert!(!progress.is_cancelled());
+    assert_eq!(store.state().closed, 0);
+
+    assert!(!shell.update(cx, |s, cx| s.may_close(cx)));
+    cx.run_until_parked();
+    answer(cx, "Abbrechen und schließen");
+    assert!(progress.is_cancelled());
+    assert_eq!(store.state().closed, 0, "wartet auf das Aufräumen");
+    shell.update(cx, |s, _| s.pretend_exporting(None));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(store.state().closed, 1);
+}
+
 mod autosave;
 
 /// Eine laufende Instanz, deren neuester Zustand erst nach dem Abholen bekannt ist.
