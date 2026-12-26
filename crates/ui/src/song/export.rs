@@ -338,6 +338,7 @@ struct ProgressState {
     fraction: AtomicU32,
     cancelled: AtomicBool,
     step: Mutex<String>,
+    stems_lowered: AtomicU32,
 }
 
 impl ExportProgress {
@@ -370,6 +371,17 @@ impl ExportProgress {
     pub fn step(&self) -> String {
         let step = self.0.step.lock().unwrap_or_else(|e| e.into_inner());
         step.clone()
+    }
+
+    /// Merkt sich, um wie viel dB alle Stems leiser geschrieben werden.
+    pub fn set_stems_lowered(&self, db: f32) {
+        let bits = db.to_bits();
+        self.0.stems_lowered.store(bits, Ordering::Relaxed);
+    }
+
+    /// Um wie viel dB alle Stems leiser sind, damit keiner übersteuert, 0 ohne Absenkung.
+    pub fn stems_lowered(&self) -> f32 {
+        f32::from_bits(self.0.stems_lowered.load(Ordering::Relaxed))
     }
 
     /// Bittet den Export aufzuhören.
@@ -649,6 +661,9 @@ mod tests {
         assert_eq!(b.step(), "");
         a.set_step("Stem 1 von 2: Kick".into());
         assert_eq!(b.step(), "Stem 1 von 2: Kick");
+        assert_eq!(b.stems_lowered(), 0.0);
+        a.set_stems_lowered(3.2);
+        assert_eq!(b.stems_lowered(), 3.2);
         assert!(!a.is_cancelled());
         b.cancel();
         assert!(a.is_cancelled());
