@@ -57,4 +57,4 @@ Wer Effekte umsortierte, verlor ihre Reglerwerte, und zwei gleiche Effekte tausc
 * **Eine duplizierte Spur** beginnt mit den Reglerwerten des Originals.
 * **Engine.** Die Werte gehen sofort für die neuen Plätze hinaus und noch einmal, wenn der Song angekommen ist. Die app verwirft Werte, deren Art nicht zum Platz passt, ein älterer Stand unterwegs könnte sie sonst löschen.
 * **Verschieben auf eine andere Spur oder den Master** ist ein Schritt im Verlauf (`MoveEffectEdit`), vorher waren es zwei. Die Automation des Effekts zieht zum neuen Besitzer mit. Hat dort ein früherer Effekt eine Lane mit demselben Ziel hinterlassen, weicht sie, Undo bringt sie wieder. Eine Kopie lässt die Automation beim Original.
-* **Offen.** Der Master hat weiter keine Bedienung zum Umsortieren.
+* **Master.** Ziehen mit Strg ordnet seine Effekte um wie die einer Spur, in Spurliste, Mixer und Vollbild Mixer, ein Undo Schritt samt Werten, Bypass, Fenster und Automation. Die Engine blendet den alten Effekt je Platz aus und den neuen ein, ein Test tauscht zwei Plätze mitten im Ton.

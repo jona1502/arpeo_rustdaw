@@ -326,6 +326,7 @@ mod tests {
                 path: "/usr/lib/clap/a.clap".into(),
                 instance,
                 instrument: false,
+                cables: Default::default(),
             }),
         }
     }

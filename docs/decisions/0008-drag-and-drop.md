@@ -96,3 +96,8 @@ Der Nutzer legte mit "+ Spur" eine Spur an, zog eine MP3 darauf und bekam einen 
 * **Bild und Ton.** `AssetTable::follow_tempo` hält `nominal_ticks` auf der geltenden Karte. Mit mehreren Tempo Punkten rechnet die Wellenform wie der Plan in Sekunden über die Karte. Ein Test vergleicht beide Spalte für Spalte (`rustdaw_app`, `clip_place_tests`).
 * **Gespeicherte Projekte** ändert das Öffnen nicht. Ein durch den alten Fehler zu kurzer Clip ist von einem absichtlich gekürzten nicht sicher zu unterscheiden, er lässt sich am rechten Rand wieder aufziehen.
 * **Grenze.** Wird ein Clip an eine Stelle mit anderem Tempo gezogen oder dort geschnitten, rechnen die Werkzeuge der Zeitleiste weiter in Ticks. Das betrifft nur Songs mit mehreren Tempo Punkten.
+
+## Nachtrag: Wo eine Ablage beginnt
+
+* Die erste Ablage in ein Projekt ohne Clips und jede Datei über 60 Sekunden (`MAX_LOOP_SECONDS`, ein ganzer Song) beginnen bei 0, egal wo die Maus steht. Kürzere Dateien (Loops) beginnen wie bisher am gerasteten Tick unter der Maus. Mit Alt gilt immer die Maus.
+* Liegen MIDI Dateien in derselben Ablage, beginnen beide weiter an derselben Stelle.

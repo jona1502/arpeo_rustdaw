@@ -33,3 +33,10 @@ Auto BPM ist in der Transportleiste ein Schalter (ADR 0011 Nachtrag, PR 72), ein
 * **Anbindung.** Das Trait `tempo_detect::TempoDetector` (`detect(&Path) -> Result<f64, String>`, `Send + Sync`) setzt die app um, `ui` liest weiter keine Dateien. `app::tempo_decode::AnalysisDetector` dekodiert die ersten 60 Sekunden (WAV mit `hound`, alles andere mit `symphonia`), mittelt die Kanäle und ruft die Analyse. `run_with_detector` nimmt es entgegen, die älteren Einstiege nehmen `NoDetector` (findet nie ein Tempo). Mit `RUSTDAW_MOCK=1` antwortet `FixedDetector` mit 128 BPM.
 * **Ablauf.** Die Shell erkennt auf dem Hintergrund Executor, die Oberfläche bleibt frei. Bei mehreren Dateien gilt die erste mit Tempo. Das Tempo geht über `ShellState::set_bpm` als ein `SetTempoEdit`, ist also mit Undo rückgängig zu machen. Die Titelleiste meldet "Tempo erkannt: 128 BPM (kick.wav)" oder "Kein Tempo erkannt: kick.wav". `ImportReport` hat dafür das neue Feld `file_paths`, `SongEvent::AudioImported` trägt Pfade statt Namen.
 * **Unverändert.** `model` und `protocol`.
+
+## Nachtrag: Eigenes Tempo
+
+* **Eintippen.** Ein Klick auf das Tempo der Transportleiste macht die Zahl zum Eingabefeld (20 bis 400 BPM, Punkt oder Komma). Enter oder ein Klick daneben übernimmt, Escape bricht ab. Eine unpassende Zahl lässt das Feld offen, die Statusleiste nennt die Spanne. Das Mausrad geht wie bisher.
+* **Es gilt vor Auto BPM.** Wer das Tempo tippt oder am Mausrad stellt, hat es selbst gewählt, auch wenn es das angezeigte ist. Der nächste Import ins leere Projekt fragt und erkennt dann nicht, Tempo und Audio bleiben unverändert, die Statusleiste sagt es. Der Merker steht nur in der Shell: nach Undo, in einem anderen Projekt und nach dem Befehl "Tempo erkennen" entscheidet wieder Auto BPM.
+* **Hinter einem Tempo Wechsel** ändert die Eingabe den Wechsel, der an der Spielposition gilt, denn dessen Zahl steht in der Leiste. Das Mausrad ändert weiter den Anfang des Songs.
+* **Unverändert.** `model` und `protocol`.

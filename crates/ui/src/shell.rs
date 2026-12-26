@@ -17,7 +17,7 @@ use crate::audio_settings::{AudioDevices, AudioHost};
 use crate::bottom_panel::{BottomTab, ensure_tab, show_tab};
 use crate::bpm_ask::{BpmAnswer, Decision, answer_to_store, decide};
 use crate::bpm_dialog::{BpmDialog, BpmDialogEvent};
-use crate::browser::{Browser, StatusMessage};
+use crate::browser::{Browser, PickEffect, StatusMessage};
 use crate::capture::{CaptureRing, LiveEvent, Now, extract, plan_clip, status_text};
 use crate::chrome::dropdown::HistoryLabels;
 use crate::chrome::popup::TransportPopup;
@@ -83,7 +83,7 @@ use crate::mixer::view::{MixerEvent, MixerView};
 use crate::mixer::wiring::MixerEdit;
 use crate::pages::Page;
 use crate::pages::beat::BeatPage;
-use crate::pages::song::{SongEvent, SongPage};
+use crate::pages::song::{ClipPlace, SongEvent, SongPage};
 use crate::palette::{OpenCommandPalette, Palette, PaletteEvent};
 use crate::piano_roll::NotesEdit;
 use crate::piano_roll::ghosts;
@@ -92,6 +92,7 @@ use crate::piano_roll::wiring::{clip_meter, selected_clip};
 use crate::plugin_instances::{NoInstances, PluginInstances};
 use crate::plugin_settings::{NoPlugins, PluginPort};
 use crate::popup::effect::EffectLayer;
+use crate::popup::effect_cables::{PluginList, Wiring, cable_edit};
 use crate::popup::effect_logic::{self, EffectInfo, InsertOwner, Key};
 use crate::popup::track_settings::TrackSettingsLayer;
 use crate::popup::track_settings_logic::{TrackSettingsInfo, info as settings_info};
@@ -107,7 +108,7 @@ use crate::song::inserts::{self, InsertEdit, SetSlotEdit};
 use crate::song::midi_files::ImportMidiEdit;
 use crate::song::page_logic::recording_not_played_status;
 use crate::song::plugin_choice;
-use crate::song::publish::{SongFeed, SongKey, SongSink};
+use crate::song::publish::{PlayPoint, SongFeed, SongKey, SongSink, SongSnapshot};
 use crate::song::record_place::TakeTiming;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::TrackManageEdit;
@@ -760,13 +761,19 @@ impl ShellState {
     }
 }
 
+pub(crate) mod bpm_entry;
+#[cfg(test)]
+mod bpm_entry_tests;
 mod chains;
+#[cfg(test)]
+mod clip_place_tests;
 #[cfg(test)]
 mod clip_tempo_tests;
 mod export;
 #[cfg(test)]
 mod font_tests;
 mod insert_move;
+mod insert_open;
 #[cfg(test)]
 mod loop_record_tests;
 mod midi;
@@ -786,6 +793,17 @@ use project::ProjectFiles;
 
 /// Takt, in dem die Shell die Verbindung zur Engine abfragt, etwa 60 Mal pro Sekunde.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Wovon eine Auswertung im Hintergrund ausging. Was der Nutzer seitdem geändert hat, gilt.
+struct Begun {
+    /// Tempo der Transportleiste.
+    bpm: f32,
+    /// Lage der Clips.
+    places: Vec<ClipPlace>,
+}
+
+/// Meldung, wenn das Tempo wechselte, während die Clips ausgewertet wurden.
+const TEMPO_CHANGED: &str = "Tempo inzwischen geändert, Clips bleiben, wo sie liegen";
 
 /// Wurzelansicht des Fensters: obere Leiste mit Transport und Pegel, Step Grid im Hauptbereich.
 pub struct Shell {
@@ -885,6 +903,7 @@ pub struct Shell {
     _bottom_subscriptions: [Subscription; 3],
     /// Hält die Verbindung zum Browser am Leben: dessen Meldungen landen in der Statusleiste.
     _browser_status: Subscription,
+    _browser_pick: Subscription,
     /// Die offenen Effektfenster der Insert Plätze.
     pub(crate) effects: EffectLayer,
     /// Die offenen Spur Einstellungsfenster (ADR 0011 Nachtrag).
@@ -903,12 +922,18 @@ pub struct Shell {
     pub(crate) plugin_instances: Rc<dyn PluginInstances>,
     /// Zuletzt gezeichneter Stand der laufenden Plugins.
     plugin_views: u64,
+    /// Das zuletzt eingesetzte Plugin, solange sein Fenster noch aussteht.
+    waiting_plugin: Option<insert_open::WaitingPlugin>,
     /// Ein Befehl will das Einstellungsfenster öffnen, geöffnet wird beim nächsten Zeichnen.
     settings_requested: bool,
     /// Wo die Oberfläche Einstellungen merkt (die Antwort auf "BPM automatisch erkennen?").
     prefs: Rc<dyn Preferences>,
     /// Das offene Fenster "BPM automatisch erkennen?" samt Abo, `None` wenn geschlossen.
     bpm_dialog: Option<(Entity<BpmDialog>, Subscription)>,
+    /// Das Tempo wird gerade in der Transportleiste eingetippt.
+    bpm_entry: Option<bpm_entry::BpmEntry>,
+    /// Vom Nutzer selbst gewähltes Tempo, es gilt vor Auto BPM.
+    own_tempo: Option<bpm_entry::OwnTempo>,
     /// Die Dateien, nach denen gefragt werden soll. Das Fenster öffnet beim nächsten Zeichnen
     /// (dort gibt es das Fenster für den Fokus), und es gehört zu diesen Dateien.
     bpm_request: Option<Vec<PathBuf>>,
@@ -1005,11 +1030,24 @@ impl Shell {
                         shell.fill_duplicate(copy, cx);
                     }
                 }
-                SongEvent::ClipEdit(edit) => shell.state.record((**edit).clone()),
-                SongEvent::ClipGroupEdit(edit) => shell.state.record((**edit).clone()),
+                SongEvent::ClipEdit(edit) => {
+                    shell.state.record((**edit).clone());
+                    // Sofort statt im nächsten Takt: man hört auf das Loslassen.
+                    shell.publish_song(Instant::now(), cx);
+                }
+                SongEvent::ClipGroupEdit(edit) => {
+                    shell.state.record((**edit).clone());
+                    shell.publish_song(Instant::now(), cx);
+                }
                 SongEvent::CompEdit(edit) => shell.state.record((**edit).clone()),
                 SongEvent::Insert(edit) => match &**edit {
-                    InsertEdit::Set(e) => shell.state.record(e.clone()),
+                    InsertEdit::Set(e) => {
+                        shell.state.record(e.as_ref().clone());
+                        // Bypass und Entfernen laufen auch hier durch.
+                        if e.old == Slot::Empty {
+                            shell.show_inserted((InsertOwner::Track(e.track), e.slot), cx);
+                        }
+                    }
                     InsertEdit::Move(e) => {
                         shell.move_effects(e.slot_order(true), cx);
                         shell.state.record(e.clone());
@@ -1158,6 +1196,9 @@ impl Shell {
             shell.status = Some((msg.0.clone().into(), Instant::now()));
             cx.notify();
         });
+        let browser_pick = cx.subscribe(&browser, |shell, _browser, pick: &PickEffect, cx| {
+            shell.insert_picked(pick.0, cx);
+        });
         let poller = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -1219,6 +1260,7 @@ impl Shell {
             piano_key: None,
             _bottom_subscriptions: bottom_subscriptions,
             _browser_status: browser_status,
+            _browser_pick: browser_pick,
             effects: EffectLayer::default(),
             track_settings: TrackSettingsLayer::default(),
             palette: None,
@@ -1228,10 +1270,13 @@ impl Shell {
             plugin_list: None,
             plugin_instances: Rc::new(NoInstances),
             plugin_views: 0,
+            waiting_plugin: None,
             settings_requested: false,
             shortcuts_requested: false,
             prefs: Rc::new(MemoryPreferences::default()),
             bpm_dialog: None,
+            bpm_entry: None,
+            own_tempo: None,
             bpm_request: None,
             stretch_dialog: None,
             stretch_request: None,
@@ -1453,6 +1498,7 @@ impl Shell {
             plugin_choice::set_plugins(&self.plugin_port.plugins());
             self.browser.update(cx, |_, cx| cx.notify());
         }
+        self.poll_waiting_plugin(cx);
         let views = self.plugin_instances.revision();
         let stand = (self.song_page.read(cx).revision(), views);
         if self.lane_params_of.replace(stand) != Some(stand) {
@@ -1751,12 +1797,21 @@ impl Shell {
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         let busy = page.is_dragging(cx);
+        let running = self.state.transport.playing && !self.state.position_held();
+        let playing = running.then_some(PlayPoint {
+            tick: self.state.position,
+            at: now,
+        });
         // Vor dem Stand, der sie startet.
         for (from, to) in plugin_choice::take_copies() {
             self.plugin_instances.copy_state(from, &to);
         }
         self.song_feed.poll(key, busy, now, |revision| {
-            page.song_snapshot(revision, bpm, metronome, click, cx)
+            let snapshot = page.song_snapshot(revision, bpm, metronome, click, cx);
+            SongSnapshot {
+                playing,
+                ..snapshot
+            }
         });
     }
 
@@ -1769,6 +1824,14 @@ impl Shell {
         let targets = self.song_page.read(cx).imported_clips();
         if warp && self.song_page.read(cx).has_audio_besides(&targets) {
             self.warp_imported(targets, cx);
+            cx.notify();
+            return;
+        }
+        // Ein selbst gewähltes Tempo bleibt, das Audio auch: ohne Frage und ohne Erkennung.
+        if self.chrome.auto_bpm
+            && let Some(message) = self.own_tempo_message(cx)
+        {
+            self.status = Some((message.into(), Instant::now()));
             cx.notify();
             return;
         }
@@ -1801,6 +1864,7 @@ impl Shell {
         ));
         let detector = self.detector.clone();
         let paths = paths.to_vec();
+        let begun = self.begun(&targets, cx);
         let page = self.song_page.read(cx);
         let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
         let warp_targets = if warp {
@@ -1833,7 +1897,7 @@ impl Shell {
             // Schlägt das fehl, ist die Shell weg und es gibt nichts mehr zu setzen.
             this.update(cx, |shell, cx| {
                 if shell.song_page.read(cx).epoch() == epoch {
-                    shell.finish_detect(found, &names, cx);
+                    shell.finish_detect(found, &names, &begun, cx);
                 }
             })
             .ok();
@@ -1919,16 +1983,54 @@ impl Shell {
         cx.notify();
     }
 
+    /// Hält fest, wovon eine Auswertung der Clips `clips` ausgeht.
+    fn begun(&self, clips: &[ClipId], cx: &App) -> Begun {
+        Begun {
+            bpm: self.state.transport.bpm,
+            places: self.song_page.read(cx).clip_places(clips),
+        }
+    }
+
+    /// Nimmt Clips aus, die der Nutzer seit `begun` selbst verschoben hat: sie werden nicht
+    /// ausgerichtet, eine Dehnung lässt sie, wo sie sind. Gibt den Text dazu zurück.
+    fn keep_moved(
+        &self,
+        begun: &Begun,
+        clips: &mut Vec<ClipBeats>,
+        warps: &mut [WarpItem],
+        cx: &App,
+    ) -> Option<String> {
+        let moved = self.song_page.read(cx).moved_since(&begun.places);
+        clips.retain(|c| !moved.contains(&c.clip));
+        for item in warps.iter_mut().filter(|w| moved.contains(&w.clip)) {
+            if let WarpPlan::Stretch { beats, .. } = &mut item.plan {
+                *beats = None;
+            }
+        }
+        match moved.len() {
+            0 => None,
+            1 => Some("Ein verschobener Clip bleibt, wo er liegt".to_owned()),
+            n => Some(format!("{n} verschobene Clips bleiben, wo sie liegen")),
+        }
+    }
+
     /// Zweiter Teil von [`Shell::detect_tempo`] im UI Thread: setzt das Tempo (rückgängig
     /// machbar) und meldet, oder meldet, dass keine Datei ein Tempo hatte.
     fn finish_detect(
         &mut self,
         found: Option<(Detected, Vec<ClipBeats>, Vec<WarpItem>)>,
         names: &[String],
+        begun: &Begun,
         cx: &mut Context<Self>,
     ) {
         let message = match found {
-            Some((detected, clips, warps)) => {
+            Some((detected, ..)) if self.state.transport.bpm != begun.bpm => {
+                let own = crate::transport::bpm_label(self.state.transport.bpm);
+                let found = detected_message(detected.bpm, &detected.name);
+                format!("{found}, dein Tempo {own} BPM bleibt")
+            }
+            Some((detected, mut clips, mut warps)) => {
+                let kept = self.keep_moved(begun, &mut clips, &mut warps, cx);
                 let bpm = f64::from((detected.bpm as f32).clamp(BPM_MIN, BPM_MAX));
                 // Erst das Tempo, dann ausrichten: die Edits rechnen mit den Ticks danach.
                 let audio = self
@@ -1953,7 +2055,7 @@ impl Shell {
                         bpm,
                     ));
                 }
-                if let Some(text) = self.start_warps(&warps, bpm, cx) {
+                for text in self.start_warps(&warps, bpm, cx).into_iter().chain(kept) {
                     message.push_str(". ");
                     message.push_str(&text);
                 }
@@ -1991,6 +2093,7 @@ impl Shell {
     /// abweichendem Tempo wird gedehnt, die übrigen am Takt ausgerichtet (siehe
     /// [`Shell::finish_warp`]).
     fn warp_imported(&mut self, targets: Vec<ClipId>, cx: &mut Context<Self>) {
+        let begun = self.begun(&targets, cx);
         let page = self.song_page.read(cx);
         let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(&targets));
         let warp_targets = page.warp_targets(&targets);
@@ -2005,10 +2108,17 @@ impl Shell {
         });
         let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
-            let (clips, warps) = work.await;
+            let (mut clips, mut warps) = work.await;
             this.update(cx, |shell, cx| {
                 if shell.song_page.read(cx).epoch() == epoch {
-                    shell.finish_warp(bpm, &clips, &warps, cx);
+                    // Bei einem anderen Tempo passt das Ergebnis nicht mehr.
+                    if shell.state.transport.bpm != begun.bpm {
+                        shell.status = Some((TEMPO_CHANGED.into(), Instant::now()));
+                        cx.notify();
+                        return;
+                    }
+                    let kept = shell.keep_moved(&begun, &mut clips, &mut warps, cx);
+                    shell.finish_warp(bpm, &clips, &warps, kept, cx);
                 }
             })
             .ok();
@@ -2023,6 +2133,7 @@ impl Shell {
         bpm: f64,
         clips: &[ClipBeats],
         warps: &[WarpItem],
+        kept: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let outcome = self
@@ -2032,9 +2143,16 @@ impl Shell {
             self.state.set_bpm_and_align(bpm as f32, None, edit);
             self.forward_events(cx);
         }
-        let message = self
+        let texts: Vec<String> = self
             .start_warps(warps, bpm, cx)
-            .unwrap_or_else(|| "Loops passen schon zum Projekt Tempo".to_owned());
+            .into_iter()
+            .chain(kept)
+            .collect();
+        let message = if texts.is_empty() {
+            "Loops passen schon zum Projekt Tempo".to_owned()
+        } else {
+            texts.join(". ")
+        };
         self.status = Some((message.into(), Instant::now()));
         cx.notify();
     }
@@ -2043,6 +2161,7 @@ impl Shell {
     /// der Transportleiste in einem Hintergrund Task und richtet danach aus (siehe
     /// [`Shell::finish_align`]).
     fn begin_align(&mut self, clips: &[ClipId], cx: &mut Context<Self>) {
+        let begun = self.begun(clips, cx);
         let page = self.song_page.read(cx);
         let (beats_per_bar, jobs) = (page.bar_beats(), page.align_targets(clips));
         if jobs.is_empty() {
@@ -2058,9 +2177,15 @@ impl Shell {
         });
         let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {
-            let found = work.await;
+            let mut found = work.await;
             this.update(cx, |shell, cx| {
                 if shell.song_page.read(cx).epoch() == epoch {
+                    if shell.state.transport.bpm != begun.bpm {
+                        shell.status = Some((TEMPO_CHANGED.into(), Instant::now()));
+                        cx.notify();
+                        return;
+                    }
+                    shell.keep_moved(&begun, &mut found, &mut [], cx);
                     shell.finish_align(bpm, &found, cx);
                 }
             })
@@ -2867,6 +2992,18 @@ impl Shell {
             MixerEdit::Master(e) => self.state.record(e),
             MixerEdit::Output(e) => self.state.record(e),
         }
+        match *event {
+            MixerEvent::Insert {
+                track,
+                slot,
+                choice: InsertChoice::Effect(_),
+            } => self.show_inserted((InsertOwner::Track(track), slot), cx),
+            MixerEvent::MasterInsert {
+                slot,
+                choice: InsertChoice::Effect(_),
+            } => self.show_inserted((InsertOwner::Master, slot), cx),
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -2878,6 +3015,23 @@ impl Shell {
         };
         let edit = inserts::bypass_edit(self.song_page.read(cx).project(), track, key.1);
         if let Some(edit) = edit {
+            self.apply_slot_edit(edit, cx);
+        }
+    }
+
+    /// Legt ein Kabel des Plugins im Platz `key` auf eine andere Spur, ein Undo Schritt.
+    pub(crate) fn wire_plugin(
+        &mut self,
+        key: Key,
+        list: PluginList,
+        other: Option<TrackId>,
+        cx: &mut Context<Self>,
+    ) {
+        let InsertOwner::Track(track) = key.0 else {
+            return;
+        };
+        let project = self.song_page.read(cx).project();
+        if let Some(edit) = cable_edit(project, track, key.1, list, other) {
             self.apply_slot_edit(edit, cx);
         }
     }
@@ -3034,11 +3188,16 @@ impl Shell {
 
     /// Die Angaben zu den offenen Effektfenstern, in Zeichenreihenfolge.
     fn effect_infos(&self, cx: &Context<Self>) -> Vec<(Key, EffectInfo)> {
-        let project = self.song_page.read(cx).project();
+        let page = self.song_page.read(cx);
+        let (project, frozen) = (page.project(), page.frozen_ids());
         self.effects
             .keys()
             .iter()
-            .filter_map(|&k| effect_logic::info(project, k).map(|i| (k, i)))
+            .filter_map(|&k| {
+                let mut info = effect_logic::info(project, k)?;
+                info.wiring = Wiring::of(project, k, frozen);
+                Some((k, info))
+            })
             .collect()
     }
 
@@ -3614,6 +3773,7 @@ impl Shell {
         self.state.nudge_bpm(delta, |bpm| {
             page.update(cx, |page, cx| page.change_tempo(bpm, cx))
         });
+        self.keep_own_tempo(cx);
         self.forward_events(cx);
         cx.notify();
     }
@@ -3865,6 +4025,7 @@ impl Render for Shell {
                 docks: self.docks,
                 snap: self.song_page.read(cx).snap(cx),
                 bpm_answer: self.prefs.bpm_answer(),
+                bpm_entry: self.bpm_entry.as_ref(),
                 compact: f32::from(window.viewport_size().width) < COMPACT_BELOW,
                 full_mixer: self.full_mixer_open,
             },

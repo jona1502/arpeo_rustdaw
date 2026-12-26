@@ -38,10 +38,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::assets::Icon;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, FontWeight, Hsla, IntoElement,
-    PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, Window, canvas, fill,
-    font, point, px, quad, size, transparent_black,
+    PathBuilder, Pixels, Point, SharedString, Styled, TextAlign, TextRun, TransformationMatrix,
+    Window, canvas, fill, font, point, px, quad, size, transparent_black,
 };
 use rustdaw_model::{
     Clip, ClipContent, ClipId, Fades, Project, Rgb, TakeGroup, TempoCurve, TempoMap, Tick, TimeSig,
@@ -836,8 +837,6 @@ fn paint_load_state(
 
 /// Deckkraft der Tönung über dem Clip einer eingefrorenen Spur.
 const FROZEN_TINT_ALPHA: f32 = 0.16;
-/// Zeichen der Marke an eingefrorenen Clips und Spurköpfen.
-pub const FREEZE_MARK: &str = "\u{2744}";
 
 /// Tönung und Schneeflocke über einem Clip einer eingefrorenen Spur (ADR 0043).
 fn paint_frozen(rect: Rect, t: &Theme, frame: &Frame, window: &mut Window, cx: &mut App) {
@@ -851,16 +850,20 @@ fn paint_frozen(rect: Rect, t: &Theme, frame: &Frame, window: &mut Window, cx: &
         BorderStyle::Solid,
     ));
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        paint_text(
-            &SharedString::new_static(FREEZE_MARK),
-            FONT_LABEL,
-            FontWeight::MEDIUM,
-            hsla(t.accent),
+        let mark = Bounds::new(
             frame.pt(
                 rect.right() - LOAD_LABEL_PAD - FONT_LABEL,
-                rect.y + LOAD_LABEL_PAD + FONT_LABEL / 2.0,
+                rect.y + LOAD_LABEL_PAD,
             ),
-            window,
+            size(px(FONT_LABEL), px(FONT_LABEL)),
+        );
+        // Ohne die Flocke bleibt die Tönung als Zeichen.
+        let _ = window.paint_svg(
+            mark,
+            Icon::Snowflake.path().into(),
+            None,
+            TransformationMatrix::unit(),
+            hsla(t.accent),
             cx,
         );
     });

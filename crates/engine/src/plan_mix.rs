@@ -1356,6 +1356,7 @@ impl PlanMixer {
             }
         }
         cables.clear_keys(n);
+        cables.delayed = delays;
         for &i in order.iter().take(*span) {
             if delays && comp.is_removed(i) {
                 continue;
@@ -1369,6 +1370,9 @@ impl PlanMixer {
             ) else {
                 continue; // kann nicht vorkommen, `order` haelt nur Indizes unter PLAN_MIX_TRACKS
             };
+            if delays {
+                cables.delay_keys(comp, i, n);
+            }
             let mut chain = None;
             if let Some(c) = chain_no
                 && let (Some(ch), Some(quiet), Some(asleep), Some(stale)) = (
@@ -1473,10 +1477,11 @@ impl PlanMixer {
                     cables.clear_taps(i, n);
                 }
                 let sung = if mask_has(&sung, i) { heard } else { 0 };
+                let live = mask_has(&monitored, i) && chain.is_live();
                 let mut wired = TrackCables {
                     cables,
                     track: i,
-                    guides: guides.map(|g| g.late(comp.arrival(i) + sung)),
+                    guides: guides.map(|g| g.late(comp.arrival(i, live) + sung)),
                 };
                 chain.process_wired(bl, br, &mut wired);
                 if !is_used {
@@ -1632,6 +1637,11 @@ struct PlanCables {
     /// Signal der Quellen nach ihren Inserts, `NOTE_BLOCK` Frames je Spur.
     key_l: Box<[f32]>,
     key_r: Box<[f32]>,
+    /// Dieselben Signale so spaet, wie sie am Platz gebraucht werden, `NOTE_BLOCK` Frames je
+    /// Schluessel. Gelten nur mit `delayed`.
+    late_l: Box<[f32]>,
+    late_r: Box<[f32]>,
+    delayed: bool,
     /// Die weiteren Ausgaenge der Spur, die gerade rechnet, `NOTE_BLOCK` Frames je Abgriff.
     tap_l: Box<[f32]>,
     tap_r: Box<[f32]>,
@@ -1656,6 +1666,9 @@ impl PlanCables {
             tap_len: 0,
             key_l: zeros(PLAN_MIX_TRACKS),
             key_r: zeros(PLAN_MIX_TRACKS),
+            late_l: zeros(PLAN_MAX_CABLES),
+            late_r: zeros(PLAN_MAX_CABLES),
+            delayed: false,
             tap_l: zeros(PLAN_MAX_CABLES),
             tap_r: zeros(PLAN_MAX_CABLES),
         }
@@ -1724,8 +1737,49 @@ impl PlanCables {
 
     /// Ob ein Platz der Spur gerade einen hoerbaren Schluessel bekommt.
     fn has_key(&self, track: usize, n: usize) -> bool {
-        let mut keys = self.keys().iter().filter(|k| k.track == track);
-        keys.any(|k| is_loud(&self.key_l, k.source, n) || is_loud(&self.key_r, k.source, n))
+        let mut keys = self.keys().iter().enumerate();
+        keys.any(|(k, key)| {
+            let (l, r, at) = self.key_at(k, key);
+            key.track == track && (is_loud(l, at, n) || is_loud(r, at, n))
+        })
+    }
+
+    /// Puffer und Platz darin fuer den Schluessel `k`.
+    fn key_at(&self, k: usize, key: &PlanKey) -> (&[f32], &[f32], usize) {
+        if self.delayed {
+            (&self.late_l, &self.late_r, k)
+        } else {
+            (&self.key_l, &self.key_r, key.source)
+        }
+    }
+
+    /// Verzoegert die Schluessel der Spur, bevor ihre Kette rechnet.
+    fn delay_keys(&mut self, comp: &mut Compensation, track: usize, n: usize) {
+        for (k, key) in self.keys.iter().enumerate().take(self.key_len) {
+            if key.track != track {
+                continue;
+            }
+            let (from, to) = (key.source * NOTE_BLOCK, k * NOTE_BLOCK);
+            let (Some(sl), Some(sr), Some(dl), Some(dr)) = (
+                self.key_l.get(from..from + n),
+                self.key_r.get(from..from + n),
+                self.late_l.get_mut(to..to + n),
+                self.late_r.get_mut(to..to + n),
+            ) else {
+                continue; // kann nicht vorkommen
+            };
+            let sounds = sl.iter().chain(sr).any(|s| *s != 0.0);
+            let signal = sounds.then_some((sl, sr));
+            let heard = comp.run_key(k, signal, n, |f, l, r| {
+                if let (Some(dl), Some(dr)) = (dl.get_mut(f), dr.get_mut(f)) {
+                    (*dl, *dr) = (l, r);
+                }
+            });
+            if !heard {
+                dl.fill(0.0);
+                dr.fill(0.0);
+            }
+        }
     }
 
     /// Ob die Kette der Spur wegen eines Kabels wach bleiben muss, nach ihrem Stueck.
@@ -1779,14 +1833,12 @@ impl Cables for TrackCables<'_> {
         _sidechain: Option<usize>,
         range: Range<usize>,
     ) -> Option<(&[f32], &[f32])> {
-        let mut keys = self.cables.keys().iter();
-        let key = keys.find(|k| k.track == self.track && k.slot == slot)?;
-        let at = key.source * NOTE_BLOCK;
+        let mut keys = self.cables.keys().iter().enumerate();
+        let (k, key) = keys.find(|(_, k)| k.track == self.track && k.slot == slot)?;
+        let (left, right, at) = self.cables.key_at(k, key);
+        let at = at * NOTE_BLOCK;
         let range = at + range.start..at + range.end;
-        Some((
-            self.cables.key_l.get(range.clone())?,
-            self.cables.key_r.get(range)?,
-        ))
+        Some((left.get(range.clone())?, right.get(range)?))
     }
 
     fn fade_taps(&mut self, slot: usize, range: Range<usize>, gains: &[f32]) {

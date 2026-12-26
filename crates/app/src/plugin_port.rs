@@ -166,6 +166,8 @@ fn view(look: Look) -> PluginView {
             .collect(),
         presets: look.presets,
         preset: look.preset,
+        sidechain: look.caps.sidechain,
+        outputs: usize::from(look.caps.outputs),
         latency: look.latency,
         misses: look.misses,
         note: look.note,

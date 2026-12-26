@@ -676,3 +676,58 @@ fn inserting_and_removing_does_not_click(share: usize) {
 }
 
 in_shares!(inserting_and_removing_does_not_click: inserting_does_not_click_1 0, inserting_does_not_click_2 1, inserting_does_not_click_3 2, inserting_does_not_click_4 3);
+
+/// Umsortieren auf Master oder Spur: zwei Plaetze tauschen mitten im Ton Art, Werte und Bypass,
+/// alles vor demselben Block, wie die app es schickt.
+#[test]
+fn swapping_two_effects_does_not_click() {
+    type Setting = (InsertKind, &'static [(u8, f32)], bool);
+    let eq: Setting = (InsertKind::Eq, &[(2, 9.0), (5, -6.0)], false);
+    let pairs: [(Setting, Setting); 4] = [
+        (eq, (InsertKind::Compressor, &[(0, -30.0), (5, 6.0)], false)),
+        // Mit Latenz und mit Bypass.
+        (
+            (InsertKind::Rack(RackKind::Maximizer), &[(0, -6.0)], false),
+            (InsertKind::Rack(RackKind::SoftClip), &[(0, 6.0)], false),
+        ),
+        (eq, (InsertKind::Saturation, &[(1, 12.0)], true)),
+        ((InsertKind::Reverb, &[], false), eq),
+    ];
+    let put = |chain: &mut InsertChain, slot, (kind, values, bypass): Setting| {
+        chain.install(slot, Box::new(InsertFx::new(kind, SR)));
+        chain.set_bypass(slot, bypass);
+        for &(param, value) in values {
+            chain.set_param(slot, param, value);
+        }
+    };
+    for (a, b) in pairs {
+        for (name, input) in sounds() {
+            for block in [37, 512] {
+                let mut chain = InsertChain::new(SR);
+                put(&mut chain, 0, a);
+                put(&mut chain, 1, b);
+                let (mut l, mut r) = (input.clone(), input.clone());
+                let blocks = l.chunks_mut(block).zip(r.chunks_mut(block));
+                for (n, (l, r)) in blocks.enumerate() {
+                    if n == 24_000 / block {
+                        put(&mut chain, 0, b);
+                        put(&mut chain, 1, a);
+                    }
+                    if n == 40_000 / block {
+                        put(&mut chain, 0, a);
+                        put(&mut chain, 1, b);
+                    }
+                    chain.process(l, r);
+                }
+                let (at, share) = worst_click(&l);
+                println!("{:?} {:?} {name} {block}: {share:.2}", a.0, b.0);
+                assert!(
+                    share < 1.0,
+                    "{:?} {:?} {name} {block}: {share} bei {at}",
+                    a.0,
+                    b.0
+                );
+            }
+        }
+    }
+}
