@@ -11,6 +11,7 @@ pub mod knob;
 pub mod mini_meter;
 pub mod segmented;
 pub mod slider;
+pub mod text_field;
 pub mod value_field;
 
 use gpui::Hsla;

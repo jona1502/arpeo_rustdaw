@@ -53,7 +53,7 @@ use crate::song::master_row_view;
 use crate::song::midi_files::{ImportMidiEdit, MidiFiles, NoMidiFiles};
 use crate::song::new_track::new_track_edit;
 use crate::song::pads::{PadRequest, READ_ONLY_NOTE, engine_tick};
-use crate::song::page_logic::{RenameKey, clip_name, hover_next, recording_status, rename_key};
+use crate::song::page_logic::{clip_name, hover_next, recording_status};
 use crate::song::plugin_choice;
 use crate::song::publish::{ClickSettings, SongSnapshot, build_snapshot};
 use crate::song::record_place::{TakeTiming, place};
@@ -80,8 +80,8 @@ use crate::song::track_layout::{
 use crate::song::track_list::{self, SlotWindow, has_rec_button, toggle_edit};
 use crate::song::track_manage_view::{self, RowUi};
 use crate::song::track_ops::{
-    NameInput, OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit,
-    display_order, duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
+    OpenMenu, TrackDrag, TrackManageEdit, TrackMenuItem, content_y, delete_edit, display_order,
+    duplicate_edit, line_for_gap, rename_edit, selection_after_delete,
 };
 use crate::song::track_sidebar;
 use crate::song::track_view::{Sidebar, TrackView, TrackViewMode, list_avail};
@@ -105,6 +105,7 @@ use crate::transients::{
     DEFAULT_STEP, NoTransientDetector, TransientCache, TransientDetector, sensitivity_of,
 };
 use crate::widgets::slider::{Scale, SliderState};
+use crate::widgets::text_field::{FieldKey, TextField};
 
 mod align;
 mod chords;
@@ -296,7 +297,7 @@ struct ColorPicker {
 /// Eine laufende Namenseingabe am Ort.
 struct Renaming {
     track: TrackId,
-    input: NameInput,
+    input: TextField,
 }
 
 /// Das offene Menü an einem Insert Platz: Effektauswahl bei freiem, Chip Menü bei belegtem
@@ -1649,7 +1650,7 @@ impl SongPage {
         };
         self.rename = Some(Renaming {
             track,
-            input: NameInput::new(&t.name),
+            input: TextField::new(&t.name),
         });
         self.track_sel = Some(track);
         self.menu.close();
@@ -1682,7 +1683,7 @@ impl SongPage {
         }
     }
 
-    /// Hängt Text an den Namen im Feld.
+    /// Tippt Text in das Feld.
     pub(crate) fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if let Some(renaming) = &mut self.rename {
             renaming.input.push_text(text);
@@ -1692,19 +1693,14 @@ impl SongPage {
 
     /// Eine Taste im Eingabefeld: Enter übernimmt, Escape bricht ab, sonst wird getippt.
     pub(crate) fn on_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        match rename_key(&k.key, k.key_char.as_deref(), m.control, m.alt, m.platform) {
-            RenameKey::Commit => self.commit_rename(cx),
-            RenameKey::Cancel => self.cancel_rename(cx),
-            RenameKey::Backspace => {
-                if let Some(renaming) = &mut self.rename {
-                    renaming.input.backspace();
-                }
-                cx.notify();
-            }
-            RenameKey::Type(text) => self.type_text(&text, cx),
-            RenameKey::Ignore => {}
+        let Some(renaming) = &mut self.rename else {
+            return;
+        };
+        match renaming.input.key(&event.keystroke) {
+            FieldKey::Commit => self.commit_rename(cx),
+            FieldKey::Cancel => self.cancel_rename(cx),
+            FieldKey::Changed => cx.notify(),
+            FieldKey::Ignored => {}
         }
     }
 
@@ -2326,7 +2322,7 @@ impl Render for SongPage {
                 .rename
                 .as_ref()
                 .zip(self.rename_focus.as_ref())
-                .map(|(r, focus)| (r.track, r.input.text(), focus)),
+                .map(|(r, focus)| (r.track, &r.input, focus)),
             picker: self.picker.as_ref().map(|p| (p.track, &p.focus)),
             cols,
             collapsed: Some(&self.collapsed),
@@ -2610,7 +2606,7 @@ mod tests {
             p.commit_rename(cx);
         });
         page.read_with(cx, |p, _| {
-            assert!(p.project().track(track).unwrap().name.ends_with("Neu"));
+            assert_eq!(p.project().track(track).unwrap().name, "Neu");
         });
         let manage = events
             .borrow()

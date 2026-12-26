@@ -23,7 +23,7 @@ use crate::theme::Theme;
 use crate::timeline::plugin_params::PluginParams;
 use crate::timeline::rows::{RowHeights, RowLayout};
 use crate::transport::TogglePlay;
-use crate::widgets::caret::typed;
+use crate::widgets::text_field::TextField;
 
 gpui::actions!(
     track,
@@ -48,7 +48,7 @@ pub struct RowUi<'a> {
     /// Die gewählte Spur.
     pub selected: Option<TrackId>,
     /// Die Spur, deren Name gerade geändert wird, mit Text und Fokus des Eingabefelds.
-    pub rename: Option<(TrackId, &'a str, &'a FocusHandle)>,
+    pub rename: Option<(TrackId, &'a TextField, &'a FocusHandle)>,
     /// Die Spur mit offener Farbauswahl samt Fokus der Auswahl.
     pub picker: Option<(TrackId, &'a FocusHandle)>,
     /// Breiten der drei Spalten.
@@ -163,7 +163,7 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
         .text_size(px(FONT_TRACK))
         .text_color(Hsla::from(t.text));
     match ui.rename {
-        Some((rename_id, text, focus)) if rename_id == id => base
+        Some((rename_id, field, focus)) if rename_id == id => base
             .id(format!("track-name-input-{}", id.0))
             .key_context("TrackRename")
             .track_focus(focus)
@@ -173,7 +173,7 @@ pub fn name(track: &Track, ui: &RowUi, t: &Theme, cx: &mut Context<SongPage>) ->
             .whitespace_nowrap()
             .rounded(px(CHIP_RADIUS))
             .bg(Hsla::from(t.control))
-            .child(typed(text.to_owned()))
+            .child(field.view(&t))
             .on_key_down(cx.listener(|page, event, _, cx| page.on_rename_key(event, cx)))
             // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange sie
             // läuft: sonst startet beim Tippen die Wiedergabe, der Mixer geht auf oder die Seite

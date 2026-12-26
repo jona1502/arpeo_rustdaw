@@ -34,37 +34,6 @@ pub fn normalize_name(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Texteingabe für den Namen: wie die Anfrage der Befehlspalette ein Text, an den Zeichen
-/// hängen und von dem die Rücktaste das letzte nimmt.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NameInput {
-    text: String,
-}
-
-impl NameInput {
-    /// Eingabe mit dem bisherigen Namen als Anfangswert.
-    pub fn new(initial: &str) -> Self {
-        Self {
-            text: initial.to_string(),
-        }
-    }
-
-    /// Der Text, so wie er jetzt im Feld steht.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Hängt Text an. Steuerzeichen (Zeilenumbruch, Tabulator) werden ignoriert.
-    pub fn push_text(&mut self, text: &str) {
-        self.text.extend(text.chars().filter(|c| !c.is_control()));
-    }
-
-    /// Löscht das letzte Zeichen, bei leerem Feld passiert nichts.
-    pub fn backspace(&mut self) {
-        self.text.pop();
-    }
-}
-
 /// Benennt eine Spur um.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameTrackEdit {
@@ -798,25 +767,6 @@ mod tests {
         assert_eq!(normalize_name("Ein  Name").as_deref(), Some("Ein  Name"));
         assert_eq!(normalize_name(""), None);
         assert_eq!(normalize_name("   \t "), None);
-    }
-
-    #[test]
-    fn name_input_appends_filters_controls_and_backspaces() {
-        let mut input = NameInput::new("Bass");
-        assert_eq!(input.text(), "Bass");
-        input.push_text(" 2");
-        input.push_text("\n\t");
-        assert_eq!(input.text(), "Bass 2");
-        input.backspace();
-        input.backspace();
-        assert_eq!(input.text(), "Bass");
-        // Umlaute sind ein Zeichen, kein Byte.
-        input.push_text("ö");
-        input.backspace();
-        assert_eq!(input.text(), "Bass");
-        let mut empty = NameInput::default();
-        empty.backspace();
-        assert_eq!(empty.text(), "");
     }
 
     #[test]

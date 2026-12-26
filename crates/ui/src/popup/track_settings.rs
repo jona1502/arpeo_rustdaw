@@ -40,12 +40,12 @@ use crate::song::effect_menu::EffectMenu;
 use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
-use crate::song::track_ops::{NameInput, normalize_name};
+use crate::song::track_ops::normalize_name;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
-use crate::widgets::caret::typed;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
 use crate::widgets::slider::{Scale, Slider, SliderEvent};
+use crate::widgets::text_field::{FieldKey, TextField};
 use crate::widgets::value_field::{format_db, format_pan};
 
 /// Innenabstand des Rumpfes in Pixeln.
@@ -216,7 +216,7 @@ pub struct TrackSettingsLayer {
     /// Öffnen, das die Shell beim nächsten Zeichnen ausführt (dort gibt es das Fenster).
     pending: Vec<TrackId>,
     /// Die Spur, deren Name gerade getippt wird, mit dem Text.
-    rename: Option<(TrackId, NameInput)>,
+    rename: Option<(TrackId, TextField)>,
     /// Der freie Insert Platz, dessen Effektliste aufgeklappt ist.
     insert_menu: Option<(TrackId, usize)>,
 }
@@ -355,7 +355,7 @@ impl TrackSettingsLayer {
                 .rename
                 .as_ref()
                 .filter(|(t, _)| *t == info.track)
-                .map(|(_, input)| input.text().to_string());
+                .map(|(_, input)| input.clone());
             let menu = self
                 .insert_menu
                 .filter(|(t, _)| *t == info.track)
@@ -417,22 +417,14 @@ impl TrackSettingsLayer {
             return None;
         };
         let mut done = None;
-        match k.key.as_str() {
-            "enter" => {
+        match input.key(k) {
+            FieldKey::Commit => {
                 let name = input.text().to_string();
                 self.rename = None;
                 done = normalize_name(&name).map(|name| MixerEvent::Rename { track, name });
             }
-            "escape" => self.rename = None,
-            "backspace" => input.backspace(),
-            _ => {
-                let m = &k.modifiers;
-                if !(m.control || m.alt || m.platform)
-                    && let Some(text) = &k.key_char
-                {
-                    input.push_text(text);
-                }
-            }
+            FieldKey::Cancel => self.rename = None,
+            FieldKey::Changed | FieldKey::Ignored => {}
         }
         cx.notify();
         done
@@ -502,7 +494,7 @@ fn drag_surface(window: &Window, cx: &mut Context<Shell>) -> AnyElement {
 struct Layout {
     pos: (f32, f32),
     max_h: f32,
-    renaming: Option<String>,
+    renaming: Option<TextField>,
     menu: Option<usize>,
 }
 
@@ -583,7 +575,7 @@ fn value_text(text: String, t: &Theme) -> Div {
 /// Namensfeld: Text mit Klick zum Ändern, beim Tippen mit Schreibmarke.
 fn name_field(
     info: &TrackSettingsInfo,
-    renaming: Option<&str>,
+    renaming: Option<&TextField>,
     t: &Theme,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
@@ -607,7 +599,7 @@ fn name_field(
         .overflow_hidden()
         .whitespace_nowrap();
     match renaming {
-        Some(text) => field.child(typed(text.to_owned())),
+        Some(input) => field.child(input.view(t)),
         None => field.cursor_text().child(info.name.clone()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |shell, _: &MouseDownEvent, window, cx| {
@@ -618,7 +610,7 @@ fn name_field(
                     .track(track)
                     .map(|t| t.name.clone());
                 if let Some(name) = name {
-                    shell.track_settings.rename = Some((track, NameInput::new(&name)));
+                    shell.track_settings.rename = Some((track, TextField::new(&name)));
                     if let Some(focus) = shell.track_settings.focus.get(&track) {
                         window.focus(focus, cx);
                     }
@@ -986,7 +978,7 @@ fn settings_window(
         .p(px(PAD))
         .child(row(
             "Name",
-            name_field(info, layout.renaming.as_deref(), &t, cx),
+            name_field(info, layout.renaming.as_ref(), &t, cx),
             &t,
         ))
         .child(row("Farbe", div(), &t))

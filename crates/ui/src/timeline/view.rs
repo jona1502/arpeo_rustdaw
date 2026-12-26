@@ -55,9 +55,8 @@ use super::actions::{
     PrevMarker, SelectAllClips, SplitClip, SpotClip, ToggleFollow, ToggleLoop,
 };
 use super::arrange::{
-    ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, TextField,
-    commit_name, drag_section, finish_section_drag, header_hit, initial_text, next_section_name,
-    plan_section,
+    ArrangePreview, ArrangeRequest, EditTarget, HeaderHit, SectionDrag, SectionZone, commit_name,
+    drag_section, finish_section_drag, header_hit, initial_text, next_section_name, plan_section,
 };
 use super::autolane_edit::LaneEdit;
 use super::canvas::{LaneTip, TimelineInput, timeline_canvas};
@@ -111,7 +110,7 @@ use crate::song::pads::shown_tick;
 use crate::song::playhead::{PlayheadClock, song_length};
 use crate::theme::Theme;
 use crate::transients::{DEFAULT_STEP, SENSITIVITY_STEPS};
-use crate::widgets::caret::typed;
+use crate::widgets::text_field::{FieldKey, TextField};
 
 mod autolane;
 mod chordedit;
@@ -1950,30 +1949,18 @@ impl TimelineView {
         let Some(editing) = self.editing.as_mut() else {
             return;
         };
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        match k.key.as_str() {
-            "escape" => self.cancel_editing(cx),
+        match editing.field.key(&event.keystroke) {
+            FieldKey::Cancel => self.cancel_editing(cx),
             // Eine ungültige Position schließt das Feld nicht, es zeigt den Fehler.
-            "enter"
+            FieldKey::Commit
                 if matches!(editing.target, EditSubject::Spot(_))
                     && parse_position(editing.field.text(), &self.project.tempo_map).is_none() =>
             {
                 editing.error = true;
             }
-            "enter" => self.commit_editing(cx),
-            "backspace" => {
-                editing.field.backspace();
-                editing.error = false;
-            }
-            _ => {
-                if !(m.control || m.alt || m.platform)
-                    && let Some(text) = &k.key_char
-                {
-                    editing.field.push_text(text);
-                    editing.error = false;
-                }
-            }
+            FieldKey::Commit => self.commit_editing(cx),
+            FieldKey::Changed => editing.error = false,
+            FieldKey::Ignored => {}
         }
         cx.stop_propagation();
         cx.notify();
@@ -2297,7 +2284,7 @@ impl Render for TimelineView {
                         .on_mouse_down_out(
                             cx.listener(|this, _: &MouseDownEvent, _, cx| this.commit_editing(cx)),
                         )
-                        .child(typed(editing.field.text().to_owned())),
+                        .child(editing.field.view(&t)),
                 );
                 // Die Positionseingabe erklärt unter dem Feld, was sie versteht.
                 if matches!(editing.target, EditSubject::Spot(_)) {

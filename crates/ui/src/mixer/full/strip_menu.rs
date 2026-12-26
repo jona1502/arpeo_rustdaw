@@ -23,10 +23,9 @@ use crate::shell::{Redo, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
-use crate::song::track_ops::NameInput;
 use crate::transport::TogglePlay;
-use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
+use crate::widgets::text_field::{FieldKey, TextField};
 
 const MENU_W: f32 = 160.0;
 const SWATCH_SIZE: f32 = 16.0;
@@ -46,7 +45,7 @@ struct OpenStripMenu {
 #[derive(Default)]
 pub struct StripUi {
     menu: Option<OpenStripMenu>,
-    rename: Option<(TrackId, NameInput)>,
+    rename: Option<(TrackId, TextField)>,
     focus: Option<FocusHandle>,
     /// Das Feld nimmt beim nächsten Zeichnen den Fokus.
     pub(super) focus_pending: bool,
@@ -162,7 +161,7 @@ impl FullMixerView {
         let Some(t) = self.project().track(track) else {
             return;
         };
-        self.strip.rename = Some((track, NameInput::new(&t.name)));
+        self.strip.rename = Some((track, TextField::new(&t.name)));
         self.strip.menu = None;
         if self.strip.focus.is_none() {
             self.strip.focus = Some(cx.focus_handle());
@@ -201,24 +200,14 @@ impl FullMixerView {
     }
 
     fn on_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        match k.key.as_str() {
-            "enter" => self.commit_rename(cx),
-            "escape" => self.cancel_rename(cx),
-            "backspace" => {
-                if let Some((_, input)) = &mut self.strip.rename {
-                    input.backspace();
-                }
-                cx.notify();
-            }
-            _ => {
-                if !(m.control || m.alt || m.platform)
-                    && let Some(text) = &k.key_char
-                {
-                    self.type_text(text, cx);
-                }
-            }
+        let Some((_, input)) = &mut self.strip.rename else {
+            return;
+        };
+        match input.key(&event.keystroke) {
+            FieldKey::Commit => self.commit_rename(cx),
+            FieldKey::Cancel => self.cancel_rename(cx),
+            FieldKey::Changed => cx.notify(),
+            FieldKey::Ignored => {}
         }
     }
 
@@ -242,7 +231,7 @@ impl FullMixerView {
                 .whitespace_nowrap()
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.control))
-                .child(typed(input.text().to_owned()))
+                .child(input.view(&t))
                 .on_key_down(cx.listener(|this, event, _, cx| {
                     this.on_rename_key(event, cx);
                     cx.stop_propagation();

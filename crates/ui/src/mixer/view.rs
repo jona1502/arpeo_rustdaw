@@ -47,12 +47,11 @@ use crate::song::colors::swatches;
 use crate::song::effect_menu::EffectMenu;
 use crate::song::track_list::{SlotWindow, rgb_hsla};
 use crate::song::track_manage_view::RenameTrack;
-use crate::song::track_ops::NameInput;
 use crate::theme::Theme;
 use crate::transport::TogglePlay;
-use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
+use crate::widgets::text_field::{FieldKey, TextField};
 
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
 const READOUT_W: f32 = FADER_THUMB_W + 8.0 + 2.0 * MINI_METER_BAR_W + MINI_METER_GAP;
@@ -339,7 +338,7 @@ pub struct MixerView {
     /// Das offene Kontextmenü eines Kanalzugs, höchstens eines und nie zusammen mit `menu`.
     strip_menu: Option<OpenStripMenu>,
     /// Die Spur, deren Name gerade geändert wird, mit dem Text im Eingabefeld.
-    rename: Option<(TrackId, NameInput)>,
+    rename: Option<(TrackId, TextField)>,
     rename_focus: Option<FocusHandle>,
     /// Das Feld nimmt beim nächsten Zeichnen den Fokus.
     focus_pending: bool,
@@ -758,7 +757,7 @@ impl MixerView {
         let Some(t) = self.project.track(track) else {
             return;
         };
-        self.rename = Some((track, NameInput::new(&t.name)));
+        self.rename = Some((track, TextField::new(&t.name)));
         self.menu = None;
         self.strip_menu = None;
         if self.rename_focus.is_none() {
@@ -798,24 +797,14 @@ impl MixerView {
 
     /// Eine Taste im Eingabefeld: Enter übernimmt, Escape bricht ab, sonst wird getippt.
     fn on_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        match k.key.as_str() {
-            "enter" => self.commit_rename(cx),
-            "escape" => self.cancel_rename(cx),
-            "backspace" => {
-                if let Some((_, input)) = &mut self.rename {
-                    input.backspace();
-                }
-                cx.notify();
-            }
-            _ => {
-                if !(m.control || m.alt || m.platform)
-                    && let Some(text) = &k.key_char
-                {
-                    self.type_text(text, cx);
-                }
-            }
+        let Some((_, input)) = &mut self.rename else {
+            return;
+        };
+        match input.key(&event.keystroke) {
+            FieldKey::Commit => self.commit_rename(cx),
+            FieldKey::Cancel => self.cancel_rename(cx),
+            FieldKey::Changed => cx.notify(),
+            FieldKey::Ignored => {}
         }
     }
 
@@ -840,7 +829,7 @@ impl MixerView {
                 .whitespace_nowrap()
                 .rounded(px(CHIP_RADIUS))
                 .bg(Hsla::from(t.control))
-                .child(typed(input.text().to_owned()))
+                .child(input.view(&t))
                 .on_key_down(cx.listener(|this, event, _, cx| this.on_rename_key(event, cx)))
                 // Der Eingabe gehören Leertaste, Tab, Strg+Tab, F9, Undo und die Palette, solange
                 // sie läuft: sonst startet beim Tippen die Wiedergabe, der Mixer schließt sich

@@ -378,35 +378,6 @@ pub fn commit_name(project: &Project, target: EditTarget, text: &str) -> Option<
     }
 }
 
-/// Einzeiliges Textfeld, nimmt Zeichen an wie die Befehlspalette: Steuerzeichen fallen weg,
-/// die Rücktaste löscht das letzte Zeichen.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TextField {
-    text: String,
-}
-
-impl TextField {
-    /// Feld mit Anfangstext.
-    pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into() }
-    }
-
-    /// Der Text.
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// Hängt Text an, Steuerzeichen werden ignoriert.
-    pub fn push_text(&mut self, text: &str) {
-        self.text.extend(text.chars().filter(|c| !c.is_control()));
-    }
-
-    /// Löscht das letzte Zeichen, bei leerem Feld passiert nichts.
-    pub fn backspace(&mut self) {
-        self.text.pop();
-    }
-}
-
 /// Trefferzone in einem Sektionsblock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectionZone {
@@ -841,18 +812,6 @@ mod tests {
             commit_name(&p, EditTarget::Section(SectionId(9)), "X"),
             None
         );
-    }
-
-    #[test]
-    fn text_field_filters_control_characters() {
-        let mut f = TextField::new("Am");
-        f.push_text("7\n\t");
-        assert_eq!(f.text(), "Am7");
-        f.backspace();
-        f.backspace();
-        f.backspace();
-        f.backspace();
-        assert_eq!(f.text(), "");
     }
 
     #[test]

@@ -8,8 +8,7 @@ use gpui::{Div, SharedString, anchored, deferred};
 use super::*;
 use crate::design::FONT_LABEL;
 use crate::song::pads::{PadEdit, PadRequest, READ_ONLY_NOTE};
-use crate::timeline::arrange::TextField;
-use crate::widgets::caret::typed;
+use crate::widgets::text_field::{FieldKey, TextField};
 use rustdaw_model::{PadId, ScratchPad};
 
 /// Breite des Felds.
@@ -131,26 +130,17 @@ impl SongPage {
     }
 
     fn on_pad_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let m = &k.modifiers;
-        let key = rename_key(&k.key, k.key_char.as_deref(), m.control, m.alt, m.platform);
-        match key {
-            RenameKey::Commit => self.commit_pad_name(cx),
-            RenameKey::Cancel => {
+        let Some((_, field)) = &mut self.pad_panel.rename else {
+            return;
+        };
+        match field.key(&event.keystroke) {
+            FieldKey::Commit => self.commit_pad_name(cx),
+            FieldKey::Cancel => {
                 self.pad_panel.rename = None;
                 self.release_focus = true;
             }
-            RenameKey::Backspace => {
-                if let Some((_, field)) = &mut self.pad_panel.rename {
-                    field.backspace();
-                }
-            }
-            RenameKey::Type(text) => {
-                if let Some((_, field)) = &mut self.pad_panel.rename {
-                    field.push_text(&text);
-                }
-            }
-            RenameKey::Ignore => return,
+            FieldKey::Changed => {}
+            FieldKey::Ignored => return,
         }
         cx.stop_propagation();
         cx.notify();
@@ -200,7 +190,7 @@ impl SongPage {
         let playing = self.project.active_pad == Some(id);
         let shown = self.pad_panel.selected == Some(id);
         let name = match &self.pad_panel.rename {
-            Some((renamed, field)) if *renamed == id => typed(field.text().to_owned()),
+            Some((renamed, field)) if *renamed == id => field.view(&t),
             _ => div().child(pad.name.clone()),
         };
         let mark = if playing { "\u{25CF}" } else { "\u{25B6}" };
