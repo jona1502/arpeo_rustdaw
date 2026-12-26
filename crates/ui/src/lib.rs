@@ -72,6 +72,7 @@ pub mod transport;
 pub mod tune;
 pub mod tune_melody;
 pub mod widgets;
+pub mod window_place;
 
 use std::rc::Rc;
 use std::sync::Arc;
