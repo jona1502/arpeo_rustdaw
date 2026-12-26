@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gpui::{
     ExternalPaths, FileDropEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    Point, TestAppContext, VisualTestContext, point, size,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
 };
 use rustdaw_model::{ClipId, TrackKind};
 
@@ -465,4 +465,21 @@ fn timeline_and_editor_share_small_windows(cx: &mut TestAppContext) {
         assert_inside(cx, "song-timeline", half);
         assert!(timeline.size.width >= px(500.0), "{w}x{h}: {timeline:?}");
     }
+}
+
+#[gpui::test]
+fn all_steps_can_be_reached_in_a_small_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    cx.simulate_resize(size(px(1280.0), px(720.0)));
+    go(&shell, Page::Beat, cx);
+    let editor = bounds(cx, "beat-editor");
+    assert!(bounds(cx, "beat-grid").right() > editor.right());
+    cx.simulate_event(ScrollEvent {
+        position: editor.center(),
+        delta: ScrollDelta::Pixels(point(px(-1.0e5), px(0.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let end = bounds(cx, "beat-grid").right();
+    assert!((end - editor.right()).abs() < px(1.0), "{end:?} {editor:?}");
 }
