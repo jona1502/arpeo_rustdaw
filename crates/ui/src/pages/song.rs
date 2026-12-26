@@ -1636,7 +1636,7 @@ impl SongPage {
     }
 
     /// Wendet einen Edit der Spurverwaltung an und meldet ihn.
-    fn apply_manage(&mut self, edit: TrackManageEdit, cx: &mut Context<Self>) {
+    pub(crate) fn apply_manage(&mut self, edit: TrackManageEdit, cx: &mut Context<Self>) {
         edit.apply_project(&mut self.project);
         cx.emit(SongEvent::Manage(Box::new(edit)));
         self.project_edited(cx);

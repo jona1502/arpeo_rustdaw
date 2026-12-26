@@ -262,6 +262,7 @@ impl FullMixerView {
                 let full = SharedString::from(track.name.clone());
                 let theme = t;
                 base.id(format!("full-mixer-name-{}", id.0))
+                    .debug_selector(|| format!("full-mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
                     .hint(move || NameTip(full.clone(), theme))

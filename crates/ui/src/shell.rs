@@ -787,6 +787,8 @@ mod record;
 #[cfg(test)]
 mod record_input_tests;
 #[cfg(test)]
+mod rename_tests;
+#[cfg(test)]
 mod takes_tests;
 #[cfg(test)]
 mod title_menu_tests;

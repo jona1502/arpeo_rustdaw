@@ -859,6 +859,7 @@ impl MixerView {
                 let full = SharedString::from(strip_title(StripKind::Track, Some(track)));
                 let theme = self.theme;
                 base.id(format!("mixer-name-{}", id.0))
+                    .debug_selector(|| format!("mixer-name-{}", id.0))
                     .truncate()
                     .child(full.clone())
                     .hint(move || NameTip(full.clone(), theme))
