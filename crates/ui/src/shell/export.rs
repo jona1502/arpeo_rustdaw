@@ -10,7 +10,8 @@ use super::*;
 use crate::chrome::volume::db_to_gain;
 use crate::export_dialog::{ExportDialog, ExportDialogEvent};
 use crate::song::export::{
-    ExportFormat, ExportProgress, ExportRequest, ExportSettings, Exporter, NoExporter, StemState,
+    ExportContent, ExportFormat, ExportProgress, ExportRequest, ExportSettings, Exporter,
+    NoExporter,
 };
 
 /// Wie oft der Fortschritt ins Fenster geht.
@@ -19,8 +20,8 @@ const PROGRESS_POLL: Duration = Duration::from_millis(100);
 /// Was die Shell zum Export hält.
 pub(super) struct ExportHost {
     port: Arc<dyn Exporter>,
-    /// Ein Befehl will das Fenster öffnen, geöffnet wird beim nächsten Zeichnen.
-    pub(super) requested: bool,
+    /// Ein Befehl will das Fenster öffnen, geöffnet wird beim nächsten Zeichnen, mit dieser Wahl.
+    pub(super) requested: Option<ExportContent>,
     /// Das offene Fenster samt Abo auf seine Meldungen.
     pub(super) dialog: Option<(Entity<ExportDialog>, Subscription)>,
     /// Der laufende Export.
@@ -31,7 +32,7 @@ impl Default for ExportHost {
     fn default() -> Self {
         Self {
             port: Arc::new(NoExporter),
-            requested: false,
+            requested: None,
             dialog: None,
             job: None,
         }
@@ -46,7 +47,7 @@ impl Shell {
 
     /// Ob das Fenster offen ist oder ein Export läuft.
     pub(super) fn is_exporting(&self) -> bool {
-        self.export.requested || self.export.dialog.is_some() || self.export.job.is_some()
+        self.export.requested.is_some() || self.export.dialog.is_some() || self.export.job.is_some()
     }
 
     /// Ob gerade gerechnet oder geschrieben wird.
@@ -67,8 +68,8 @@ impl Shell {
         self.export.job = job;
     }
 
-    /// Menü "Exportieren …".
-    pub(super) fn request_export(&mut self, cx: &mut Context<Self>) {
+    /// Menü "Exportieren …" und "Stems exportieren …", `content` ist im Fenster vorgewählt.
+    pub(super) fn request_export(&mut self, content: ExportContent, cx: &mut Context<Self>) {
         // Speichern und Öffnen wechseln den Ordner, in den exportiert wird.
         if self.is_file_command_running() {
             self.status = Some((
@@ -78,7 +79,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        self.export.requested = true;
+        self.export.requested = Some(content);
         cx.notify();
     }
 
@@ -135,15 +136,27 @@ impl Shell {
     }
 
     /// Öffnet das Fenster "Exportieren" mit Fokus darin.
-    pub(super) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_export_dialog(
+        &mut self,
+        content: ExportContent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let port = self.export.port.clone();
         let settings = ExportSettings::new(
             port.default_dir().unwrap_or_default(),
             String::new(),
             port.default_rate(),
         );
-        let project = self.export_request(settings.clone(), cx).project;
+        let request = self.export_request(settings.clone(), cx);
+        let mut tracks = port.stem_choices(&request);
+        let page = self.song_page.read(cx);
+        for choice in &mut tracks {
+            choice.frozen = page.is_frozen(choice.track);
+        }
+        let project = request.project;
         let settings = ExportSettings {
+            content,
             name: port.default_name(&project.name),
             ..settings
         };
@@ -152,8 +165,11 @@ impl Shell {
             .filter_map(|format| Some((format, port.missing(format)?)))
             .collect();
         let theme = self.theme;
-        let dialog =
-            cx.new(|cx| ExportDialog::new(settings, project, theme, cx).with_missing(missing));
+        let dialog = cx.new(|cx| {
+            ExportDialog::new(settings, project, theme, cx)
+                .with_missing(missing)
+                .with_tracks(tracks)
+        });
         let sub = cx.subscribe_in(
             &dialog,
             window,
@@ -190,11 +206,7 @@ impl Shell {
         if self.export.job.is_some() {
             return;
         }
-        let mut request = self.export_request(settings, cx);
-        // Bis das Fenster eine Wahl anbietet, gelten die hörbaren Spuren.
-        let tracks = self.export.port.stem_choices(&request).into_iter();
-        let heard = tracks.filter(|t| t.state == StemState::Heard);
-        request.settings.stem_tracks = heard.map(|t| t.track).collect();
+        let request = self.export_request(settings, cx);
         let progress = ExportProgress::new();
         self.export.job = Some(progress.clone());
         let port = self.export.port.clone();
@@ -210,7 +222,9 @@ impl Shell {
                             return false;
                         }
                         if let Some((dialog, _)) = &shell.export.dialog {
-                            dialog.update(cx, |d, cx| d.set_progress(ticker.get(), cx));
+                            dialog.update(cx, |d, cx| {
+                                d.set_progress(ticker.get(), ticker.step(), cx)
+                            });
                         }
                         true
                     })
@@ -262,7 +276,14 @@ fn exported_message(files: &[PathBuf]) -> String {
     match files {
         [] => "Nichts exportiert".to_owned(),
         [one] => format!("Exportiert: {}", one.display()),
-        [first, rest @ ..] => format!("Exportiert: {} und {} Stems", first.display(), rest.len()),
+        // Der Song liegt neben dem Ordner der Stems.
+        [first, rest @ ..] if rest.iter().all(|p| p.parent() != first.parent()) => {
+            format!("Exportiert: {} und {} Stems", first.display(), rest.len())
+        }
+        [first, ..] => {
+            let folder = first.parent().unwrap_or(first).display();
+            format!("Exportiert: {} Stems in {folder}", files.len())
+        }
     }
 }
 

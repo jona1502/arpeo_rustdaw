@@ -49,7 +49,7 @@ fn the_dialogs_draw_with_the_own_font() {
     draws(|shell, window, cx| shell.toggle_palette(window, cx));
     draws(|shell, window, cx| shell.toggle_shortcuts(window, cx));
     draws(|shell, window, cx| shell.toggle_settings(window, cx));
-    draws(|shell, window, cx| shell.open_export_dialog(window, cx));
+    draws(|shell, window, cx| shell.open_export_dialog(ExportContent::SongAndStems, window, cx));
     draws(|shell, window, cx| shell.open_bpm_dialog(vec!["a.wav".into()], window, cx));
     draws(|shell, window, cx| {
         shell.open_stretch_dialog((ClipId(1), "Clip".into(), None), window, cx);

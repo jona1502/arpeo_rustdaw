@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::commands::{FILE_EXPORT, FILE_LOAD_DEMO};
+use crate::commands::{FILE_EXPORT, FILE_EXPORT_STEMS, FILE_LOAD_DEMO};
 use crate::mock::{MockEngine, demo_rows};
-use crate::song::export::{ExportFormat, ExportRange, StemChoice};
+use crate::song::export::{ExportFormat, ExportRange, StemChoice, StemState};
 
 /// Merkt sich die Aufträge und antwortet wie eingestellt.
 struct Fake {
@@ -112,4 +112,37 @@ fn a_failed_export_keeps_the_dialog_with_the_reason(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     shell.read_with(cx, |shell, _| assert!(shell.export.dialog.is_none()));
+}
+
+#[gpui::test]
+fn the_stems_command_opens_the_dialog_with_only_stems(cx: &mut TestAppContext) {
+    let folder = "/bounced/Lied Stems";
+    let files = ["01 a.wav", "02 b.wav"].map(|f| PathBuf::from(folder).join(f));
+    let (shell, fake, cx) = open(cx, Ok(files.to_vec()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.run_command(FILE_EXPORT_STEMS, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let seen = fake.seen.lock().unwrap();
+    let request = seen.last().expect("Auftrag");
+    assert_eq!(request.settings.content, ExportContent::Stems);
+    let all: Vec<_> = request.project.tracks.iter().map(|t| t.id).collect();
+    assert_eq!(request.settings.stem_tracks, all);
+    shell.read_with(cx, |shell, _| {
+        let (text, _) = shell.status.as_ref().expect("Meldung");
+        assert_eq!(text.as_ref(), format!("Exportiert: 2 Stems in {folder}"));
+    });
+}
+
+#[test]
+fn the_message_tells_song_and_stems_apart() {
+    let of = |files: &[&str]| {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        exported_message(&files)
+    };
+    assert_eq!(of(&["/b/x.wav"]), "Exportiert: /b/x.wav");
+    let both = of(&["/b/x.wav", "/b/x Stems/01 a.wav", "/b/x Stems/02 b.wav"]);
+    assert_eq!(both, "Exportiert: /b/x.wav und 2 Stems");
 }

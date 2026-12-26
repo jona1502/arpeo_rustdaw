@@ -57,14 +57,14 @@ fn enter_starts_with_the_typed_name_and_escape_aborts(cx: &mut TestAppContext) {
     };
     assert_eq!(settings.name, "Lie 2");
     view.read_with(cx, |d, _| {
-        assert_eq!(*d.phase(), ExportPhase::Running(0.0));
+        assert_eq!(*d.phase(), ExportPhase::Running(0.0, String::new()));
     });
     // Ein zweites Enter startet nichts, die Angaben stehen fest.
     cx.simulate_keystrokes("enter x");
     assert_eq!(events.borrow().len(), 1);
     cx.simulate_keystrokes("escape escape");
     assert_eq!(events.borrow()[1..], [ExportDialogEvent::Abort]);
-    view.update(cx, |d, cx| d.set_progress(0.9, cx));
+    view.update(cx, |d, cx| d.set_progress(0.9, "Song".into(), cx));
     view.read_with(cx, |d, _| {
         assert_eq!(*d.phase(), ExportPhase::Aborting);
         assert_eq!(d.settings().name, "Lie 2");
@@ -133,4 +133,72 @@ fn a_missing_format_is_shown_but_cannot_be_chosen(cx: &mut TestAppContext) {
     view.read_with(cx, |d, _| {
         assert_eq!(d.settings().format, ExportFormat::Wav);
     });
+}
+
+/// Vier Spuren: hörbar, stumm, Bus und leer.
+fn tracks() -> Vec<StemChoice> {
+    let states = [
+        ("Kick", StemState::Heard, true),
+        ("Alt", StemState::Muted, true),
+        ("Bus", StemState::Heard, false),
+        ("Leer", StemState::Empty, false),
+    ];
+    let tracks = states.into_iter().enumerate();
+    tracks
+        .map(|(i, (name, state, own))| StemChoice {
+            track: TrackId(i as u32),
+            name: name.into(),
+            state,
+            own,
+            frozen: false,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn stems_offer_the_tracks_with_the_audible_ones_ticked(cx: &mut TestAppContext) {
+    let settings = ExportSettings::new("/x".into(), "Lied".into(), 48_000);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        ExportDialog::new(settings, project(), Theme::dark(), cx).with_tracks(tracks())
+    });
+    cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+    assert!(cx.debug_bounds("export-stems").is_none());
+    click(cx, "export-content-2");
+    let chosen = |cx: &mut VisualTestContext| -> Vec<u32> {
+        view.read_with(cx, |d, _| d.chosen().iter().map(|t| t.0).collect())
+    };
+    assert_eq!(chosen(cx), [0, 2]);
+    click(cx, "export-track-1");
+    assert_eq!(chosen(cx), [0, 1, 2]);
+    // Eine leere Spur lässt sich nicht wählen.
+    click(cx, "export-track-3");
+    assert_eq!(chosen(cx), [0, 1, 2]);
+    // Ein Bus geht nur mit Effekten, die Wahl bleibt aber gemerkt.
+    click(cx, "export-dry-1");
+    assert_eq!(chosen(cx), [0, 1]);
+    click(cx, "export-dry-0");
+    assert_eq!(chosen(cx), [0, 1, 2]);
+    click(cx, "export-tracks-none");
+    view.read_with(cx, |d, _| {
+        let want = "Bitte mindestens eine Spur für die Stems wählen";
+        assert_eq!(d.blockers(), [want]);
+    });
+    click(cx, "export-tracks-all");
+    assert_eq!(chosen(cx), [0, 1, 2]);
+}
+
+/// Das längste Formular passt in ein niedriges Fenster, die Knöpfe bleiben sichtbar.
+#[gpui::test]
+fn the_buttons_stay_visible_in_a_low_window(cx: &mut TestAppContext) {
+    let mut settings = ExportSettings::new("/x".into(), "Lied".into(), 48_000);
+    settings.content = ExportContent::SongAndStems;
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        ExportDialog::new(settings, project(), Theme::dark(), cx).with_tracks(tracks())
+    });
+    for height in [420.0, 800.0] {
+        cx.simulate_resize(gpui::size(px(900.0), px(height)));
+        cx.run_until_parked();
+        let ok = cx.debug_bounds("export-ok").expect("Knopf");
+        assert!(ok.bottom() < px(height), "{height}: {ok:?}");
+    }
 }
