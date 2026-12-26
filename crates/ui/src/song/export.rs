@@ -196,6 +196,11 @@ impl ExportSettings {
         }
     }
 
+    /// Die Abtastrate der Datei.
+    pub fn rate(&self) -> u32 {
+        self.sample_rate
+    }
+
     /// Der Dateiname mit Endung.
     pub fn file_name(&self) -> String {
         format!("{}.{}", self.file_stem(), self.format.extension())
@@ -462,8 +467,12 @@ mod tests {
         assert_eq!(s.bitrate, ExportBitrate::K320);
         s.depth = ExportDepth::Float32;
         s.set_format(ExportFormat::Mp3);
-        assert_eq!(s.sample_rate, 48_000);
+        assert_eq!(s.rate(), 48_000);
         assert_eq!(s.file_name(), "Lied 48kHz 320kbit.mp3");
+        // Nur geliehen: beim WAV gilt wieder die gewählte Rate.
+        s.set_format(ExportFormat::Wav);
+        assert_eq!(s.file_name(), "Lied 96kHz 32float.wav");
+        s.set_format(ExportFormat::Mp3);
         s.sample_rate = 44_100;
         s.bitrate = ExportBitrate::K128;
         s.set_format(ExportFormat::Mp3);
