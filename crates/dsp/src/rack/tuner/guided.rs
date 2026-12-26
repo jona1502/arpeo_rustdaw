@@ -612,20 +612,24 @@ fn a_fading_tone_stays_on_its_note_after_a_rest() {
 /// Wer kurz vor der naechsten Note neu ansetzt und dann von ihr weg weiter rutscht, bleibt auf ihr.
 #[test]
 fn a_tone_already_on_the_next_note_does_not_fall_back() {
-    // Hoch gesprungen (das meint die hoehere Note), dann in Schritten hinunter.
-    let x = voice(SR, 1.4, |t| {
-        note_hz(match t {
-            t if t < 0.42 => 50.0,
-            t if t < 0.46 => 53.0,
-            _ => 51.4,
+    let steps = steps(&[(0, 24_000, 52), (24_000, 67_200, 55)]);
+    let spans = [Span {
+        at: 0,
+        song: Some(0),
+    }];
+    let cue = Cue::new(&steps, &spans, 0);
+    let mut guide = super::guide::Guide::default();
+    let notes: Vec<Option<i32>> = (0..150)
+        .map(|i| {
+            // Bei 380 ms hoch gesprungen, das meint die hoehere Note, ab 430 ms hinunter.
+            let pitch = [50.0, 53.0, 51.4][usize::from(i >= 76) + usize::from(i >= 86)];
+            let at = (&cue, 240 * i, SR);
+            guide.follow(at, pitch, (i == 0, 0.0), true, 0.005)
         })
-    });
-    let notes = [(0, 24_000, 52), (24_000, 67_200, 55)];
-    let heard = pitches(&play(&mut build(true, false, true), &x, &steps(&notes)));
-    let back = heard[465..1_300]
-        .iter()
-        .filter(|v| (**v - 52.0).abs() < 0.5);
-    assert!(back.count() < 10, "{:?}", &heard[430..530]);
+        .collect();
+    let first = notes.iter().position(|n| *n == Some(55)).unwrap();
+    assert!((76..86).contains(&first), "{first}");
+    assert!(notes[first..].iter().all(|n| *n == Some(55)), "{notes:?}");
 }
 
 /// Mit einer neuen Note wird der Spielraum enger. Die Stimme mit Vibrato springt dabei nicht, die
