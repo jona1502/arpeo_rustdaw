@@ -313,6 +313,8 @@ fn plugin(t: &mut Setup, health: PluginHealth, has_window: bool) {
 
 fn view(health: PluginHealth, has_window: bool) -> PluginView {
     PluginView {
+        sidechain: false,
+        outputs: 0,
         health,
         has_window,
         window_open: false,

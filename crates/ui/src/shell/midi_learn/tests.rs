@@ -305,6 +305,7 @@ fn a_plugin_parameter_follows_by_its_instance(cx: &mut TestAppContext) {
                         path: "/x.vst3".into(),
                         instance: 5,
                         instrument: false,
+                        cables: Default::default(),
                     }),
                 };
             });
@@ -479,6 +480,7 @@ fn no_jump_after_the_target_was_unreachable(cx: &mut TestAppContext) {
                         path: "/x.vst3".into(),
                         instance: 5,
                         instrument: false,
+                        cables: Default::default(),
                     }),
                 };
             });
@@ -552,9 +554,9 @@ fn undo_during_a_move_leaves_a_moved_effect_alone(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let turned = knobs(cx, 0)[0];
     assert_ne!(turned, start);
-    let (track, from, to) = (TrackId(1), 0, 3);
+    let (owner, from, to) = (crate::fxdrop::FxOwner::Track(TrackId(1)), 0, 3);
     shell.update(cx, |s, cx| {
-        s.apply_mixer(&MixerEvent::MoveInsert { track, from, to }, cx);
+        s.apply_mixer(&MixerEvent::MoveInsert { owner, from, to }, cx);
         cx.notify();
     });
     cx.run_until_parked();

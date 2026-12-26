@@ -2006,7 +2006,7 @@ impl SongPage {
         if let Some(edit) =
             inserts::insert_edit(&self.project, menu.track, menu.slot, effect.slot())
         {
-            self.apply_insert(InsertEdit::Set(edit), cx);
+            self.apply_insert(InsertEdit::Set(Box::new(edit)), cx);
         }
     }
 

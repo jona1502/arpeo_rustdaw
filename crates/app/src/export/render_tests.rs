@@ -348,6 +348,89 @@ fn muted_tracks_get_no_stem_and_solo_keeps_its_path() {
     assert!(peak(&group) > 0.02);
 }
 
+/// Ein Plugin mit Kabeln im Projekt. Den Klang im Platz bestimmt [`InsertSetting`].
+fn wired(sidechain: Option<TrackId>, output: Option<TrackId>) -> rustdaw_model::Slot {
+    let mut cables = rustdaw_model::PluginCables {
+        sidechain,
+        ..Default::default()
+    };
+    cables.set_output(0, output);
+    rustdaw_model::Slot::Plugin {
+        name: "P".to_owned(),
+        bypass: false,
+        external: Some(rustdaw_model::PluginRef {
+            id: "a.b".to_owned(),
+            path: "/x.clap".into(),
+            instance: 1,
+            instrument: false,
+            cables: Box::new(cables),
+        }),
+    }
+}
+
+/// Die Datei einer Spur mit Sidechain klingt wie im Mix, die Quelle ist darin nicht zu hören.
+#[test]
+fn a_stem_keeps_the_sidechain_of_its_track() {
+    let mut p = song();
+    let t = timing();
+    let (first, member) = (p.tracks[0].id, p.tracks[2].id);
+    p.tracks[2].inserts[0] = wired(Some(first), None);
+    // Die Quelle selbst ist stumm, der Schlüssel kommt trotzdem.
+    p.tracks[0].mute = true;
+    let gate = InsertSetting {
+        slot: 0,
+        kind: InsertKind::Compressor,
+        bypass: false,
+        values: vec![-40.0, 100.0, 0.0, 0.01, 50.0, 24.0],
+        plugin: None,
+    };
+    let ins = vec![(member, vec![gate])];
+    let j = job(&p, &t, &ins, &[], 1.0);
+    let len = 140_000;
+    let mix = run(&j, None, false, Length::Exact(len));
+    let mut sum = run(&j, Some(1), false, Length::Exact(len));
+    let group = run(&j, Some(3), false, Length::Exact(len));
+    sum.left
+        .iter_mut()
+        .zip(&group.left)
+        .for_each(|(a, b)| *a += b);
+    sum.right
+        .iter_mut()
+        .zip(&group.right)
+        .for_each(|(a, b)| *a += b);
+    let diff = max_diff(&sum, &mix);
+    assert!(diff < 1e-5, "Summe weicht um {diff} ab");
+    p.tracks[2].inserts[0] = wired(None, None);
+    let j = job(&p, &t, &ins, &[], 1.0);
+    let own = run(&j, Some(3), false, Length::Exact(len));
+    assert!(max_diff(&own, &group) > 0.01, "der Schlüssel wirkt");
+}
+
+/// Eine Spur, auf der nur der weitere Ausgang eines Plugins spielt, bekommt eine Datei, auch wenn
+/// die Spur des Plugins stumm ist.
+#[test]
+fn a_track_fed_by_a_plugin_output_gets_a_stem() {
+    let mut p = song();
+    let t = timing();
+    let all = (0, 120_000);
+    let extra = add_track(&mut p, TrackKind::Audio);
+    p.tracks[1].inserts[0] = wired(None, Some(p.tracks[extra].id));
+    let j = job(&p, &t, &[], &[], 1.0);
+    assert_eq!(stem_tracks(&j, all, &mut source), [0, 1, 2, 3, 4, 5]);
+    p.tracks[1].mute = true;
+    let j = job(&p, &t, &[], &[], 1.0);
+    assert_eq!(stem_tracks(&j, all, &mut source), [0, 2, 3, 4, 5]);
+    p.tracks[1].mute = false;
+    // Solo wirkt vorwärts über das Kabel, nicht rückwärts.
+    p.tracks[1].solo = true;
+    let j = job(&p, &t, &[], &[], 1.0);
+    assert_eq!(stem_tracks(&j, all, &mut source), [1, 5]);
+    p.tracks[1].solo = false;
+    p.tracks[extra].solo = true;
+    let j = job(&p, &t, &[], &[], 1.0);
+    assert_eq!(stem_tracks(&j, all, &mut source), [5]);
+}
+
 /// Die Rauschunterdrückung mit Stärke 0 verzögert nur, um 1024 Frames (ADR 0055).
 fn pure_delay() -> InsertSetting {
     InsertSetting {
