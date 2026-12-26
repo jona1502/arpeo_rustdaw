@@ -46,8 +46,7 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"RDPH");
 pub const VERSION: u32 = 6;
 /// Höchstens so viele Kanäle je Richtung. Stufe 2 kennt nur Stereo.
 pub const MAX_CHANNELS: u32 = 2;
-/// So viele Ausgänge eines Plugins neben dem Haupt Ausgang werden bedient.
-pub const EXTRA_OUTPUTS: u32 = 15;
+pub use crate::control::{CONTROL_PITCH, CONTROL_PRESSURE, EXTRA_OUTPUTS};
 /// Höchste Blockgröße in Frames.
 pub const MAX_FRAMES: u32 = 8192;
 /// Ausrichtung der Puffer, eine Cache Zeile.
@@ -114,10 +113,6 @@ impl PackedNote {
     }
 }
 
-/// Nummer in [`PackedControl::number`]: Druck auf die ganze Tastatur (Channel Pressure).
-pub const CONTROL_PRESSURE: u8 = 128;
-/// Nummer in [`PackedControl::number`]: das Pitch Rad.
-pub const CONTROL_PITCH: u8 = 129;
 /// Kennzeichen eines [`PackedControl`] im obersten Byte.
 const CONTROL_KIND: u8 = 2;
 

@@ -100,6 +100,7 @@ pub fn await_and_promote<P: Promoter>(
 /// Kennung des aktuellen Threads über `audio_thread_priority`. Im Erfolgsfall nur
 /// `gettid`, `getpid` und `pthread_getschedparam`, keine Allokation (Quelle der Crate
 /// geprüft, der Fehlerpfad allokiert und wird bei uns nie erreicht, `None` genügt).
+#[cfg(target_os = "linux")]
 pub fn capture_current() -> Option<Info> {
     audio_thread_priority::get_current_thread_info()
         .ok()
@@ -107,9 +108,18 @@ pub fn capture_current() -> Option<Info> {
         .and_then(|b| <Info>::try_from(b.as_slice()).ok())
 }
 
+/// Anderswo gibt es keine Kennung, der Callback behält die Priorität, die cpal und das System ihm
+/// geben.
+#[cfg(not(target_os = "linux"))]
+pub fn capture_current() -> Option<Info> {
+    None
+}
+
 /// Beförderung über rtkit (D-Bus `org.freedesktop.RealtimeKit1`).
+#[cfg(target_os = "linux")]
 pub struct Rtkit;
 
+#[cfg(target_os = "linux")]
 impl Promoter for Rtkit {
     fn promote(&mut self, info: Info, sample_rate: u32, frames: u32) -> Result<(), String> {
         let info = audio_thread_priority::thread_info_deserialize(
@@ -127,13 +137,21 @@ impl Promoter for Rtkit {
 
 /// Befördert den Thread `tid` des Kindprozesses `pid` (der Audio Thread eines Plugin Hosts), wie
 /// [`Rtkit`]. Beide Kennungen sind die des Systems. Aufruf außerhalb des Audio Threads.
+#[cfg(target_os = "linux")]
 pub fn promote_other(pid: u32, tid: u32, sample_rate: u32, frames: u32) -> Result<(), String> {
     Rtkit.promote(foreign_info(pid, tid)?, sample_rate, frames)
+}
+
+/// Plugin Hosts gibt es bisher nur unter Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn promote_other(_: u32, _: u32, _: u32, _: u32) -> Result<(), String> {
+    Err("nur unter Linux".to_owned())
 }
 
 /// Die Kennung eines fremden Threads im Aufbau von `audio_thread_priority` (Quelle der Crate:
 /// Thread, `pthread_t`, Prozess, dann Regel und Priorität vor der Beförderung). Die Felder nach
 /// dem Prozess braucht nur das Zurücknehmen, das es hier nicht gibt.
+#[cfg(target_os = "linux")]
 fn foreign_info(pid: u32, tid: u32) -> Result<Info, String> {
     let mut info = capture_current().ok_or("keine Kennung")?;
     // `/proc/thread-self` ist ein Verweis auf `<pid>/task/<tid>`.
@@ -152,9 +170,15 @@ fn foreign_info(pid: u32, tid: u32) -> Result<Info, String> {
 
 /// Baut die Callback Seite für einen neuen Stream und startet den Kontroll Thread, der
 /// befördert und einen Fehler einmal ausgibt. Aufruf außerhalb des Audio Threads.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(unused_variables, reason = "nur rtkit fragt danach")
+)]
 pub fn guard(sample_rate: u32) -> Publisher<fn() -> Option<Info>> {
     let slot = Slot::new();
+    #[cfg(target_os = "linux")]
     let control = slot.clone();
+    #[cfg(target_os = "linux")]
     let _ = std::thread::Builder::new()
         .name("rtkit".into())
         .spawn(move || {
@@ -194,6 +218,7 @@ mod tests {
 
     const POLL: Duration = Duration::from_millis(1);
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_foreign_thread_keeps_the_layout_of_the_crate() {
         let info = foreign_info(4711, 4712).expect("Aufbau bekannt");
@@ -290,7 +315,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod size_tests {
     #[test]
     fn info_size_matches_the_crate() {

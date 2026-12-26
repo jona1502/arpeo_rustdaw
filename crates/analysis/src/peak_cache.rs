@@ -537,7 +537,7 @@ mod tests {
         let other_nanos = SourceKey::new(
             PathBuf::from("/music/loop.wav"),
             1234,
-            time + Duration::from_nanos(1),
+            time + Duration::from_nanos(100),
         );
         for other in [other_path, other_size, other_nanos] {
             assert_eq!(decode(&bytes, &other), Err(DecodeError::KeyMismatch));
@@ -643,8 +643,8 @@ mod tests {
         set_mtime(&source, UNIX_EPOCH + Duration::new(1_600_000_000, 500));
         let before = SourceKey::of(&source).unwrap();
         cache.store(&before, &sample_peaks()).unwrap();
-        // Gleiche Größe, eine Nanosekunde später.
-        set_mtime(&source, UNIX_EPOCH + Duration::new(1_600_000_000, 501));
+        // Gleiche Größe, 100 Nanosekunden später, feiner zählt Windows nicht.
+        set_mtime(&source, UNIX_EPOCH + Duration::new(1_600_000_000, 600));
         let after = SourceKey::of(&source).unwrap();
         assert_ne!(before, after);
         assert_eq!(cache.load(&after), None);

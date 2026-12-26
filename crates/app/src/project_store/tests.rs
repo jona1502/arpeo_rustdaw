@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -308,6 +309,7 @@ fn loading_takes_the_folder_too_and_changes_nothing() {
     assert!(store.load(&t.path("leer.rustdaw")).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn files_stay_when_the_new_file_is_in_place_but_the_write_reports_an_error() {
     let t = Tmp::new("dirsync");

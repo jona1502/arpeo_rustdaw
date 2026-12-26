@@ -87,7 +87,9 @@ fn encode(effect: &str, preset: &Preset) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::preset_files::MAX_BYTES;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Temp(PathBuf);
@@ -146,8 +148,11 @@ mod tests {
         assert!(text.contains("\n    \"Schwelle\": -6.5,\n"), "{text}");
         assert!(text.contains("\"effekt\": \"Comp\""), "{text}");
         json::parse(&text).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let files = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
         assert_eq!(files, 1, "keine Reste vom Schreiben");
     }
@@ -197,6 +202,7 @@ mod tests {
         assert!(!t.0.join("presets").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn broken_and_foreign_files_are_skipped_and_named() {
         let t = Temp::new("broken");
