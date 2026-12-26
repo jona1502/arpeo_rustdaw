@@ -195,14 +195,14 @@ fn on_solo_path(plan: &Plan) -> Vec<bool> {
 fn audible(plan: &Plan) -> Vec<bool> {
     let path = on_solo_path(plan);
     (0..plan.tracks.len())
-        .map(|i| {
-            let lane = plan
-                .lanes
-                .iter()
-                .any(|l| l.target == PlanTarget::TrackMute(i));
-            (lane || !plan.tracks[i].mute) && path[i]
-        })
+        .map(|i| unmuted(plan, i) && path[i])
         .collect()
+}
+
+/// Ob Spur `i` ohne Rücksicht auf ein Solo spielt. Eine Mute Lane zählt als hörbar.
+fn unmuted(plan: &Plan, i: usize) -> bool {
+    let mut lanes = plan.lanes.iter();
+    !plan.tracks[i].mute || lanes.any(|l| l.target == PlanTarget::TrackMute(i))
 }
 
 /// Nimmt alles weg, was ab `end` beginnt, und schneidet dort ab, was darüber hinaus läuft.
@@ -247,9 +247,10 @@ pub fn stem_infos(job: &ExportJob) -> Vec<StemInfo> {
     let heard = audible(&plan);
     let clips: Vec<bool> = tracks.iter().map(|t| !t.clips.is_empty()).collect();
     let taps = |j: usize| plan.taps.iter().filter(move |t| t.track == j);
-    // Ein weiterer Ausgang geht vor Fader und Mute ab.
+    // Ein Solo woanders leert keinen Bus, es macht ihn nur stumm. Ein weiterer Ausgang geht vor
+    // Fader und Mute ab.
     let arrives = |j: usize, i: usize| {
-        (heard[j] && reaches(&plan, j, i, Ways::Audio))
+        (unmuted(&plan, j) && reaches(&plan, j, i, Ways::Audio))
             || taps(j).any(|t| reaches(&plan, t.target, i, Ways::Audio))
     };
     let played = |i: usize| {
