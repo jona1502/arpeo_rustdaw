@@ -55,6 +55,7 @@ fn beats(first_downbeat: f64) -> BeatInfo {
         bar_seconds: 2.0,
         confidence: 0.9,
         downbeat_confidence: 0.9,
+        beat_count: 100,
     }
 }
 

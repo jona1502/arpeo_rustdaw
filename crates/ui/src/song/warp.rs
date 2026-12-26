@@ -112,6 +112,7 @@ pub fn whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> Option<BeatInfo
         bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
         confidence: 1.0,
         downbeat_confidence: 1.0,
+        beat_count: (seconds * bpm / 60.0).round() as u32,
     })
 }
 
@@ -259,6 +260,7 @@ mod tests {
                 bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
                 confidence: self.confidence,
                 downbeat_confidence: 0.9,
+                beat_count: 64,
             })
         }
     }
@@ -309,6 +311,7 @@ mod tests {
             bar_seconds: 2.0,
             confidence: 0.8,
             downbeat_confidence: 0.7,
+            beat_count: 64,
         };
         let s = scale_beats(&b, 0.5);
         assert_eq!(s.first_downbeat, 0.5);
