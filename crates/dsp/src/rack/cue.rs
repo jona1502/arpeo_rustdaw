@@ -91,6 +91,20 @@ impl<'a> Cue<'a> {
         })
     }
 
+    /// So lange gilt der Stand bei `t` noch, hoechstens `within` Samples.
+    #[must_use]
+    pub fn remains(&self, t: i64, within: i64) -> i64 {
+        let Some((at, index, song)) = self.place(t) else {
+            return 0;
+        };
+        let step = self.steps.get(self.passed(song));
+        let step = step.and_then(|s| i64::try_from(s.at - song).ok());
+        let span = self.spans.get(index + 1).map(|s| s.at.saturating_sub(at));
+        within
+            .min(step.unwrap_or(within))
+            .min(span.unwrap_or(within))
+    }
+
     /// Der naechste Einsatz in den `within` Samples nach `t`: Abstand und Noten dort. Ein Schritt,
     /// der nur Noten beendet, zaehlt nicht.
     #[must_use]
@@ -193,6 +207,18 @@ mod tests {
         assert_eq!([299, 300].map(|t| late.notes(t)), [0, C]);
         // Vor dem ersten bekannten Abschnitt ist nichts dran.
         assert_eq!(late.notes(0), 0);
+    }
+
+    #[test]
+    fn a_state_remains_until_the_next_step_or_jump() {
+        let steps = steps(&[(0, C), (1_000, 0)]);
+        let spans = spans(&[(0, Some(500)), (300, Some(0)), (2_000, None)]);
+        let cue = Cue::new(&steps, &spans, 0);
+        assert_eq!(cue.remains(100, 9_999), 200, "bis zum Sprung");
+        assert_eq!(cue.remains(400, 9_999), 900);
+        assert_eq!(cue.remains(400, 50), 50);
+        assert_eq!(cue.remains(1_500, 9_999), 500);
+        assert_eq!(cue.remains(2_500, 9_999), 0, "steht");
     }
 
     #[test]
