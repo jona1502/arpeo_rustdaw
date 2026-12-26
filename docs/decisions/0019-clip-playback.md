@@ -376,6 +376,8 @@ Baut auf dem Nachtrag "Metronom ohne Lautheit" auf. `protocol` und `model` bleib
 
 ## Nachtrag: Vorzähler (17.12.2026)
 
+Teilweise überholt: Bedienung und die Frage, welcher Start zählt, stehen in [0027-recording.md](0027-recording.md) (Nachtrag "3 2 1").
+
 Baut auf dem Nachtrag "Lautstärke und Akzent des Metronoms" auf (PR 196). `protocol` und `model` bleiben unverändert, es gibt kein neues Kommando.
 
 * **Wahl.** Weder ein negativer Start (die Position ist `u64`) noch ein um Takte verschobener Plan (das verschöbe Tempo Karte, Anzeige und Schleife), sondern ein Vorlauf im Plan: `Plan::count_in` (Klicks relativ zum Beginn des Vorzählers) und `Plan::count_in_frames`. `Playback::play` setzt aus dem Stand `count_in_left`. Solange er läuft, mischt `render` nur diese Klicks in den Klick Puffer (hinter Master Abgriff und Begrenzer, mit derselben Verzögerung wie die Klicks des Metronoms), Bereiche, Noten und Fader schweigen, `pos` steht. Die Songposition der Anzeige bleibt damit auf dem Startpunkt, danach beginnt die Wiedergabe dort mit der gewohnten kurzen Einblendung.
