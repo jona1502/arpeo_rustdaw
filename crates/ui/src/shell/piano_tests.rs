@@ -467,3 +467,108 @@ fn in_a_narrow_window_every_button_of_the_header_stays_in_view(cx: &mut TestAppC
         assert!(last.bottom() <= ruler, "{width}: {last:?} über {ruler:?}");
     }
 }
+
+#[gpui::test]
+fn transposing_a_shortened_clip_leaves_its_length_and_hidden_notes(cx: &mut TestAppContext) {
+    // Zwei Takte Noten in einem auf einen Takt gekürzten Clip, der neben dem Raster beginnt.
+    let notes = vec![n(0, 480, 60), n(1000, 480, 62), n(BAR + 960, 480, 64)];
+    let (shell, _, cx) = open(vec![clip(1, 100, BAR, notes)], cx);
+    keys("ctrl-a up", cx);
+    let want = vec![n(0, 480, 61), n(1000, 480, 63), n(BAR + 960, 480, 64)];
+    assert_eq!(stored(&shell, cx, 0), (BAR, want));
+    // Auch mit ihnen in der Auswahl ändert Transponieren nichts an der Länge.
+    shell.update(cx, |s, cx| {
+        s.piano.update(cx, |p, _| p.select_every_note());
+    });
+    keys("up", cx);
+    let (length, notes) = stored(&shell, cx, 0);
+    assert_eq!((length, notes[2]), (BAR, n(BAR + 960, 480, 65)));
+}
+
+#[gpui::test]
+fn a_clip_that_overlaps_the_next_has_room_up_to_its_own_end(cx: &mut TestAppContext) {
+    let clips = vec![
+        clip(1, 0, BAR, vec![n(0, 960, 60)]),
+        clip(2, BAR / 2, BAR, vec![]),
+    ];
+    let (shell, _, cx) = open(clips, cx);
+    keys("ctrl-a ctrl-d ctrl-d", cx);
+    assert_eq!(stored(&shell, cx, 0).1.len(), 3);
+    assert_eq!(status(&shell, cx), None);
+}
+
+#[gpui::test]
+fn a_new_note_survives_a_change_of_the_project_while_held(cx: &mut TestAppContext) {
+    let clips = vec![clip(1, 0, BAR, vec![]), clip(2, 2 * BAR, BAR, vec![])];
+    let (shell, _, cx) = open(clips, cx);
+    let hold = |cx: &mut VisualTestContext, spot| {
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: spot,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+    };
+    let spot = at(&shell, cx, 1000, 60);
+    hold(cx, spot);
+    // Eine Aufnahme oder Erkennung ändert das Projekt, hier sogar diesen Clip.
+    shell.update(cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| {
+                p.tracks[1].clips[0].content = ClipContent::Midi {
+                    notes: vec![n(0, 240, 50)],
+                };
+            });
+        });
+    });
+    cx.run_until_parked();
+    let to = at(&shell, cx, 1000, 61);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        stored(&shell, cx, 0).1,
+        vec![n(0, 240, 50), n(960, 240, 61)]
+    );
+    shell.update(cx, |s, cx| s.undo(cx));
+    assert_eq!(stored(&shell, cx, 0).1, vec![n(0, 240, 50)]);
+    // Wechselt dabei der Clip, bleibt die Note in ihrem.
+    hold(cx, spot);
+    shell.update(cx, |s, cx| {
+        let track = s.song_page.read(cx).project().tracks[1].id;
+        s.song_page
+            .update(cx, |page, cx| page.select_clip(track, ClipId(2), cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_up(spot, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        stored(&shell, cx, 0).1,
+        vec![n(0, 240, 50), n(960, 240, 60)]
+    );
+    assert!(stored(&shell, cx, 1).1.is_empty());
+}
+
+#[gpui::test]
+fn a_new_note_in_a_deleted_clip_leaves_no_undo_step(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(vec![clip(1, 0, BAR, vec![])], cx);
+    let before = undo_len(&shell, cx);
+    let spot = at(&shell, cx, 1000, 60);
+    cx.simulate_event(gpui::MouseDownEvent {
+        position: spot,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    shell.update(cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| p.tracks[1].clips.clear());
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_up(spot, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(undo_len(&shell, cx), before);
+}

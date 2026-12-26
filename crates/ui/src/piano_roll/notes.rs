@@ -361,6 +361,18 @@ mod tests {
     }
 
     #[test]
+    fn transposing_never_moves_a_note_in_time() {
+        let g = Grid {
+            phase: Tick(100),
+            ..grid(Snap::Div(16))
+        };
+        let notes = [n(0, 100, 60), n(333, 100, 64)];
+        let out = move_notes(&notes, &[0, 1], 0, 1, g);
+        assert_eq!(out, vec![n(0, 100, 61), n(333, 100, 65)]);
+        assert_eq!(move_notes(&notes, &[1], 1, 0, g)[1].start, Tick(380));
+    }
+
+    #[test]
     fn a_clip_inside_a_bar_snaps_to_the_lines_of_the_song() {
         // Der Clip beginnt 100 Ticks nach einer Taktlinie: Sechzehntel liegen bei 140, 380, ...
         let g = Grid {

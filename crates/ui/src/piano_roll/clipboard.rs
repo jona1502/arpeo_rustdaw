@@ -241,9 +241,11 @@ mod tests {
     }
 
     #[test]
-    fn select_all_lists_every_index() {
-        assert_eq!(select_all(3), vec![0, 1, 2]);
-        assert!(select_all(0).is_empty());
+    fn select_all_lists_every_note_that_starts_in_the_clip() {
+        let notes = [n(0, STEP, 60), n(STEP, STEP, 60), n(LEN.0, STEP, 60)];
+        assert_eq!(select_all(&notes, Tick(LEN.0 + 1)), vec![0, 1, 2]);
+        assert_eq!(select_all(&notes, LEN), vec![0, 1], "gekürzter Clip");
+        assert!(select_all(&[], LEN).is_empty());
     }
 
     #[test]

@@ -185,6 +185,39 @@ mod tests {
     }
 
     #[test]
+    fn only_notes_that_end_later_or_are_new_push_the_clip() {
+        let n = |start, pitch| rustdaw_model::Note {
+            start: Tick(start),
+            length: Tick(10),
+            pitch,
+            velocity: 90,
+        };
+        let before = [n(0, 60), n(100, 60), n(200, 61)];
+        let ends = |after: &[Note]| -> Vec<u64> {
+            pushed_back(&before, after)
+                .iter()
+                .map(|n| n.start.0)
+                .collect()
+        };
+        // Transponiert, nach vorn geschoben, unverändert: nichts drückt.
+        assert!(ends(&[n(0, 61), n(100, 61), n(200, 62)]).is_empty());
+        assert!(ends(&[n(0, 60), n(50, 60), n(150, 61)]).is_empty());
+        assert!(ends(&before).is_empty());
+        // Nur die verschobene, nicht die liegende.
+        assert_eq!(ends(&[n(100, 60), n(150, 60), n(200, 61)]), vec![150]);
+        // Eine Kette, in der jede Note auf den Platz der nächsten rückt.
+        assert_eq!(
+            ends(&[n(100, 60), n(200, 61), n(300, 60)]).last(),
+            Some(&300)
+        );
+        // Neue Noten.
+        assert_eq!(
+            ends(&[n(0, 60), n(100, 60), n(200, 61), n(150, 70)]),
+            vec![150]
+        );
+    }
+
+    #[test]
     fn alt_sets_the_clip_length_to_the_exact_tick() {
         let g = grid(Snap::Div(4));
         let step = g.step().expect("Raster an");

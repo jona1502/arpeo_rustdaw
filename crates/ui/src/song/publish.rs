@@ -395,6 +395,24 @@ mod tests {
     }
 
     #[test]
+    fn a_change_waits_for_a_sound_but_never_longer_than_the_limit() {
+        let rec = Rc::new(Recording::default());
+        let mut feed = feed(&rec);
+        let t0 = Instant::now();
+        let limit = MAX_HOLD.as_millis() as u64;
+        // Jede Taste ändert den Schlüssel, die Frist zählt ab der ersten Änderung.
+        assert!(feed.may_wait(key(1), t0));
+        assert!(feed.may_wait(key(2), ms(t0, limit - 1)));
+        assert!(!feed.may_wait(key(3), ms(t0, limit)));
+        let project = Project::new("t");
+        let build = |rev| build_snapshot(rev, &project, &AssetTable::new(), 120.0, None);
+        assert_eq!(feed.poll(key(3), false, ms(t0, limit), build), Some(1));
+        // Danach ist die Frist neu, ohne Änderung wartet nichts.
+        assert!(!feed.may_wait(key(3), ms(t0, limit + 1)));
+        assert!(feed.may_wait(key(4), ms(t0, limit + 500)));
+    }
+
+    #[test]
     fn only_used_assets_are_listed_once_and_sorted() {
         let mut assets = AssetTable::new();
         let a = assets.register(info("/m/a.wav"));

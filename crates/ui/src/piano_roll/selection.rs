@@ -172,8 +172,10 @@ mod tests {
     #[test]
     fn of_pitch_takes_every_note_in_that_row() {
         let notes = vec![n(0, 10, 60), n(10, 10, 62), n(20, 10, 60), n(30, 10, 61)];
-        assert_eq!(of_pitch(&notes, 60), vec![0, 2]);
-        assert!(of_pitch(&notes, 99).is_empty());
+        assert_eq!(of_pitch(&notes, 60, Tick(100)), vec![0, 2]);
+        assert!(of_pitch(&notes, 99, Tick(100)).is_empty());
+        // Hinter dem Clipende (gekürzter Clip) klingt nichts, dort wird auch nichts gewählt.
+        assert_eq!(of_pitch(&notes, 60, Tick(20)), vec![0]);
     }
 
     #[test]
