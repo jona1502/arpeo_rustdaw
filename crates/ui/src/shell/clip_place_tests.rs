@@ -44,6 +44,7 @@ impl TempoDetector for Port {
             bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
             confidence: 0.9,
             downbeat_confidence: 0.9,
+            beat_count: 120,
         })
     }
 }
@@ -210,4 +211,35 @@ fn a_loop_moved_during_its_stretch_stays_there(cx: &mut TestAppContext) {
     let clips = clips(&shell, cx);
     assert_eq!((clips[1].start, clips[1].offset), (to, Tick::ZERO));
     assert_eq!(clips[1].length, Tick(40 * PPQ), "gedehnt von 16 auf 20 s");
+}
+
+/// Ein Loop über ganze Takte beginnt auf der Eins, auch wenn sein stärkster Schlag woanders liegt:
+/// er springt nicht um Schläge, nichts fällt weg, und der Beginn liegt genau auf der Taktlinie.
+#[gpui::test]
+fn a_loop_of_whole_bars_keeps_its_beginning(cx: &mut TestAppContext) {
+    let (shell, cx) = open(BpmAnswer::Detect, cx);
+    // Fünf Takte bei 150 BPM. Die erste Ablage gibt das Tempo vor.
+    drop_at_mouse(&shell, &["8s.wav"], false, cx);
+    cx.run_until_parked();
+    // Zehn Takte, an der Maus. Danach einer, der bei 120 BPM gedehnt wird.
+    drop_at_mouse(&shell, &["16s.wav"], false, cx);
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| shell.nudge_bpm(-30.0, cx));
+    drop_at_mouse(&shell, &["9.6s.wav"], false, cx);
+    cx.run_until_parked();
+    let clips = clips(&shell, cx);
+    let places: Vec<(Tick, Tick)> = clips.iter().map(|c| (c.start, c.offset)).collect();
+    let bar = Tick(16 * PPQ);
+    assert_eq!(places[0], (Tick::ZERO, Tick::ZERO));
+    assert_eq!(places[1..], [(bar, Tick::ZERO), (bar, Tick::ZERO)]);
+    assert_eq!(clips[2].length, Tick(24 * PPQ), "sechs Takte, gedehnt");
+}
+
+#[gpui::test]
+fn a_loop_with_a_lead_in_is_still_aligned_by_its_beats(cx: &mut TestAppContext) {
+    let (shell, cx) = open(BpmAnswer::Detect, cx);
+    drop_at_mouse(&shell, &["7s.wav"], false, cx);
+    cx.run_until_parked();
+    let clip = clips(&shell, cx).remove(0);
+    assert_eq!((clip.start, clip.offset), (Tick::ZERO, Tick(720)));
 }

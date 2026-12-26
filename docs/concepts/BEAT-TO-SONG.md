@@ -3,6 +3,8 @@
 Stand: 16.12.2026  
 Status: Design- und Funktionskonzept
 
+> Stand der Umsetzung: Song und Beat zeigen vorerst dieselbe Zeitleiste. Änderungen auf Beat gelten auch im Song, "Add to Song" ist deshalb ausgeblendet. Das eigene Beat Arrangement aus den Abschnitten 2, 4 und 7 ist damit zurückgestellt, siehe den letzten Nachtrag in [ADR 0016](../decisions/0016-patterns-channel-rack-playlist.md).
+
 ## 1. Leitidee
 
 rustdaw verbindet Beatmaking und professionelle Songproduktion in einem Projekt. Der Nutzer baut einen Beat, fügt ihn direkt in das Song-Arrangement ein und nimmt unmittelbar Gesang oder Instrumente darauf auf.

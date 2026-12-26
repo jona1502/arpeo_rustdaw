@@ -1,49 +1,38 @@
 //! Beat Seite nach den Entwürfen `docs/design/beatidee1.1.png` und `beatidee1.2.png`:
-//! Werkzeugleiste, Seitenleiste mit Samples und Pattern Pool, Anordnung der Patterns oben und
-//! der Editor mit den Reitern Steps, Piano Roll, Clips und Devices unten.
+//! oben die Zeitleiste, unten eine Seitenleiste mit Samples und Pattern Pool und der Editor mit
+//! den Reitern Steps, Piano Roll, Clips und Devices.
 //!
-//! Gezeigt wird nur, was das Modell heute kennt: die Zeilen des Step Grids (eine Schleife der
+//! Die Zeitleiste ist dieselbe [`SongPage`] wie auf der Song Seite, samt Werkzeugleiste,
+//! Spurliste, Zoom und Auswahl. Es ist immer nur eine Seite sichtbar, die Ansicht hängt nie an
+//! zwei Stellen.
+//!
+//! Der Editor zeigt nur, was das Modell heute kennt: die Zeilen des Step Grids (eine Schleife der
 //! Engine mit 16 Steps) und die Piano Roll des gewählten MIDI Clips. Alles andere steht als
 //! [`Placeholder`] gedämpft und ohne Wirkung da, der Hinweis beim Überfahren nennt den Grund.
-
-use std::cell::Cell;
-use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Context, Div, ElementId, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div,
-    px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::assets::{Icon, icon};
 use crate::beat::editor::{BeatUi, EditorTab, LOOP_PATTERN, Placeholder};
-use crate::beat::layout::{
-    ARRANGE_ROW_H, BARS, EDITOR_TABS_H, RULER_H, SIDEBAR_W, TOOLBAR_H, TRACK_COL_W, bar_x,
-    playhead_x, split,
-};
-use crate::beat::preview::{MarkStyle, mark_style, step_marks};
+use crate::beat::layout::{EDITOR_H, EDITOR_TABS_H, SIDEBAR_W, TIMELINE_H};
 use crate::design::{
-    CHIP_H, CLIP_RADIUS, FONT_CHIP, FONT_LABEL, FONT_RULER, FONT_SMALL, FONT_TRACK, PLAYHEAD_W,
-    TOOL_BUTTON_H, TOOL_BUTTON_W, TOOL_GAP, TOOL_RADIUS, TOOLSTRIP_PAD_X, TOOLSTRIP_SEP_H,
-    TRACK_BUTTON, TRACK_SWATCH,
+    CHIP_H, FONT_CHIP, FONT_LABEL, FONT_SMALL, FONT_TRACK, TOOL_RADIUS, TRACK_BUTTON, TRACK_SWATCH,
 };
+use crate::focus_guard::BeatView;
+use crate::pages::song::SongPage;
 use crate::piano_roll::view::PianoRollView;
 use crate::step_grid::StepGrid;
 use crate::theme::{Color, TRACK_PALETTE_LEN, Theme};
-use crate::timeline::toolstrip::ZoomDir;
 use crate::widgets::floating::Floating;
 
 /// Höhe des Sample Streifens unter den Step Pads.
 const SAMPLE_STRIP_H: f32 = 56.0;
 /// Höhe eines Eintrags in der Seitenleiste.
 const SIDEBAR_ROW_H: f32 = 34.0;
-/// Kantenlänge eines Punkts in der Block Vorschau.
-const DOT: f32 = 4.0;
-/// Höhe eines Strichs in der Block Vorschau.
-const TICK_H: f32 = 9.0;
-/// Höhe der Kopfzeile eines Pattern Blocks.
-const BLOCK_HEAD_H: f32 = 18.0;
 
 /// Farbe der Zeile `row` aus der Spurpalette.
 pub fn row_color(theme: &Theme, row: usize) -> Color {
@@ -133,37 +122,22 @@ pub fn placeholder_button(
         .hint(placeholder_tip(p, t))
 }
 
-/// Senkrechter Trenner in einer Leiste.
-fn separator(t: &Theme) -> Div {
-    div()
-        .w(px(1.0))
-        .h(px(TOOLSTRIP_SEP_H))
-        .flex_none()
-        .bg(Hsla::from(t.border))
-}
-
-/// Was die Seite pro Zeile zeichnet, aus dem Step Grid kopiert.
-struct RowInfo {
-    name: String,
-    steps: Vec<bool>,
-}
-
-/// Die Beat Seite. Step Grid und Piano Roll gehören der Shell, die Seite hält nur Verweise und
+/// Die Beat Seite. Zeitleiste, Step Grid und Piano Roll gehören der Shell, die Seite hält nur Verweise und
 /// ihren eigenen Zustand ([`BeatUi`]).
 pub struct BeatPage {
+    song: Entity<SongPage>,
     grid: Entity<StepGrid>,
     piano: Entity<PianoRollView>,
     theme: Theme,
     ui: BeatUi,
-    /// Höhe unter der Werkzeugleiste aus dem letzten Bild.
-    body_h: Rc<Cell<f32>>,
     /// Zeichnet neu, wenn das Step Grid sich ändert (Steps, Abspielkopf).
     _grid_changed: Subscription,
 }
 
 impl BeatPage {
-    /// Beat Seite über Step Grid und Piano Roll der Shell.
+    /// Beat Seite über Zeitleiste, Step Grid und Piano Roll der Shell.
     pub fn new(
+        song: Entity<SongPage>,
         grid: Entity<StepGrid>,
         piano: Entity<PianoRollView>,
         theme: Theme,
@@ -171,11 +145,11 @@ impl BeatPage {
     ) -> Self {
         let grid_changed = cx.observe(&grid, |_, _, cx| cx.notify());
         Self {
+            song,
             grid,
             piano,
             theme,
             ui: BeatUi::default(),
-            body_h: Rc::new(Cell::new(0.0)),
             _grid_changed: grid_changed,
         }
     }
@@ -191,10 +165,25 @@ impl BeatPage {
         self.ui.tab()
     }
 
+    /// Reiter und Aufteilung, wie die Seite sie gerade zeigt.
+    pub fn view(&self) -> BeatView {
+        BeatView {
+            tab: self.ui.tab(),
+            maximized: self.ui.maximized(),
+        }
+    }
+
     /// Ob die Seite gerade die Piano Roll zeichnet. Die Shell zeigt sie dann nicht zusätzlich im
     /// unteren Dock, eine Ansicht darf nur an einer Stelle hängen.
     pub fn shows_piano(&self) -> bool {
         self.ui.tab() == EditorTab::PianoRoll
+    }
+
+    /// Zeigt die Piano Roll im Editor (Doppelklick auf einen MIDI Clip) und gibt ihr den Fokus.
+    pub fn open_piano(&mut self, cx: &mut Context<Self>) {
+        self.ui.select_tab(EditorTab::PianoRoll);
+        self.piano.update(cx, |piano, cx| piano.request_focus(cx));
+        cx.notify();
     }
 
     /// Wechselt den Reiter und gibt dem neuen Inhalt den Tastaturfokus.
@@ -213,122 +202,28 @@ impl BeatPage {
         cx.notify();
     }
 
-    /// Werkzeugleiste: Werkzeug, Raster, Zoom, Pattern und "Add to Song".
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.theme;
-        let zoom = |id: &'static str, glyph: Icon, dir: ZoomDir, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(TOOL_BUTTON_H))
-                .h(px(TOOL_BUTTON_H))
-                .rounded(px(TOOL_RADIUS))
-                .cursor_pointer()
-                .hover(|s| s.bg(Hsla::from(t.control)))
-                .child(icon(glyph).size(px(18.0)).text_color(Hsla::from(t.text)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.ui.zoom(dir) {
-                        cx.notify();
-                    }
-                }))
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(TOOL_GAP))
-            .h(px(TOOLBAR_H))
-            .px(px(TOOLSTRIP_PAD_X))
-            .bg(Hsla::from(t.toolstrip_bg))
-            .border_b_1()
-            .border_color(Hsla::from(t.border))
-            .child(
-                // Das einzige Werkzeug der Seite, immer aktiv.
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(TOOL_BUTTON_W))
-                    .h(px(TOOL_BUTTON_H))
-                    .rounded(px(TOOL_RADIUS))
-                    .border_1()
-                    .border_color(Hsla::from(t.accent))
-                    .bg(Hsla::from(t.background.mix(t.accent, 18)))
-                    .child(
-                        icon(Icon::Pointer)
-                            .size(px(18.0))
-                            .text_color(Hsla::from(t.accent)),
-                    ),
-            )
-            .child(separator(&t))
-            .child(
-                div()
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text))
-                    .child("Snap"),
-            )
-            .child(
-                // Steps sind Sechzehntel, das Raster der Seite steht fest.
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(CHIP_H))
-                    .px_2()
-                    .rounded(px(TOOL_RADIUS))
-                    .border_1()
-                    .border_color(Hsla::from(t.border))
-                    .text_size(px(FONT_CHIP))
-                    .text_color(Hsla::from(t.text_muted))
-                    .child("1/16"),
-            )
-            .child(separator(&t))
-            .child(zoom("beat-zoom-out", Icon::ZoomOut, ZoomDir::Out, cx))
-            .child(zoom("beat-zoom-in", Icon::ZoomIn, ZoomDir::In, cx))
-            .child(separator(&t))
-            .child(
-                placeholder_field(
-                    "beat-pattern",
-                    Placeholder::PatternChoice,
-                    LOOP_PATTERN,
-                    true,
-                    &t,
-                )
-                .w(px(120.0)),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("beat-add-to-song")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(TOOL_BUTTON_H - 4.0))
-                    .px_3()
-                    .rounded(px(TOOL_RADIUS))
-                    .border_1()
-                    .border_color(Hsla::from(t.border.mix(t.accent, 40)))
-                    .text_size(px(FONT_LABEL))
-                    .text_color(Hsla::from(t.text_dim))
-                    .child("Add to Song")
-                    .child("\u{2192}")
-                    .hint(placeholder_tip(Placeholder::AddToSong, t)),
-            )
+    /// Gibt dem Editor die ganze Höhe oder zeigt die Zeitleiste wieder. Offene Eingaben der
+    /// Zeitleiste gelten, bevor sie verschwindet.
+    fn toggle_maximized(&mut self, cx: &mut Context<Self>) {
+        self.song
+            .update(cx, |song, cx| song.finish_timeline_input(cx));
+        self.ui.toggle_maximized();
+        cx.notify();
     }
 
     /// Seitenleiste: der Ordner Samples (die Klänge der Zeilen) und der Pattern Pool.
-    fn sidebar(&self, rows: &[RowInfo], cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, rows: &[String], cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let open = self.ui.samples_open();
         let mut col = div()
+            .id("beat-sidebar")
+            .debug_selector(|| "beat-sidebar".into())
             .flex()
             .flex_col()
             .flex_none()
             .w(px(SIDEBAR_W))
             .h_full()
+            .overflow_y_scroll()
             .py_2()
             .bg(Hsla::from(t.panel))
             .border_r_1()
@@ -378,7 +273,7 @@ impl BeatPage {
                         .pl(px(48.0))
                         .text_size(px(FONT_CHIP))
                         .text_color(Hsla::from(t.text_muted))
-                        .child(row.name.clone()),
+                        .child(row.clone()),
                 );
             }
         }
@@ -435,152 +330,6 @@ impl BeatPage {
         )
     }
 
-    /// Anordnung: Spalte TRACK, Lineal mit Takten, je Zeile ein Pattern Block im ersten Takt
-    /// und der Abspielkopf der Schleife.
-    fn arrangement(
-        &self,
-        rows: &[RowInfo],
-        playhead: Option<u16>,
-        height: f32,
-    ) -> impl IntoElement {
-        let t = self.theme;
-        let bar_w = self.ui.bar_w();
-        let mut tracks = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(TRACK_COL_W))
-            .h_full()
-            .border_r_1()
-            .border_color(Hsla::from(t.border))
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .h(px(RULER_H))
-                    .px_3()
-                    .pb_1()
-                    .text_size(px(FONT_CHIP))
-                    .text_color(Hsla::from(t.text_muted))
-                    .child("TRACK"),
-            );
-        for (ix, row) in rows.iter().enumerate() {
-            tracks = tracks.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(ARRANGE_ROW_H))
-                    .px_3()
-                    .border_t_1()
-                    .border_color(Hsla::from(t.border))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(TRACK_SWATCH))
-                            .rounded(px(3.0))
-                            .bg(Hsla::from(row_color(&t, ix))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_size(px(FONT_TRACK))
-                            .text_color(Hsla::from(t.text))
-                            .child(row.name.clone()),
-                    )
-                    .child(placeholder_button(
-                        ("beat-arr-m", ix),
-                        Placeholder::ChannelMuteSolo,
-                        "M",
-                        &t,
-                    ))
-                    .child(placeholder_button(
-                        ("beat-arr-s", ix),
-                        Placeholder::ChannelMuteSolo,
-                        "S",
-                        &t,
-                    ))
-                    .child(placeholder_button(
-                        ("beat-arr-r", ix),
-                        Placeholder::RecordArm,
-                        "\u{25CB}",
-                        &t,
-                    )),
-            );
-        }
-
-        let content_w = bar_x(BARS, bar_w);
-        let mut lanes = div().relative().w(px(content_w)).h(px(height)).flex_none();
-        for bar in 0..BARS {
-            let x = bar_x(bar, bar_w);
-            lanes = lanes
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x + 4.0))
-                        .top(px(10.0))
-                        .text_size(px(FONT_RULER))
-                        .text_color(Hsla::from(t.text_muted))
-                        .child(format!("{}", bar + 1)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(RULER_H))
-                        .bottom_0()
-                        .w(px(1.0))
-                        .bg(Hsla::from(t.grid_bar)),
-                );
-        }
-        for (ix, row) in rows.iter().enumerate() {
-            let top = RULER_H + ix as f32 * ARRANGE_ROW_H;
-            lanes = lanes
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(top))
-                        .w(px(content_w))
-                        .h(px(1.0))
-                        .bg(Hsla::from(t.border)),
-                )
-                .child(pattern_block(&t, ix, row, bar_w, top));
-        }
-        if let Some(step) = playhead {
-            let len = rows.iter().map(|r| r.steps.len()).max().unwrap_or(0);
-            lanes = lanes.child(
-                div()
-                    .absolute()
-                    .left(px(playhead_x(step, len, bar_w)))
-                    .top(px(RULER_H - 6.0))
-                    .bottom_0()
-                    .w(px(PLAYHEAD_W))
-                    .bg(Hsla::from(t.playhead)),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_none()
-            .h(px(height))
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(Hsla::from(t.border))
-            .child(tracks)
-            .child(
-                div()
-                    .id("beat-arrangement")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_x_scroll()
-                    .child(lanes),
-            )
-    }
-
     /// Reiterleiste des Editors, rechts die Einstellungen des Reiters Steps und Maximieren.
     fn editor_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -624,7 +373,16 @@ impl BeatPage {
             };
             bar = bar.child(item);
         }
-        bar = bar.child(div().flex_1());
+        // Rechtsbündig, und bei wenig Platz abgeschnitten: der Knopf zum Maximieren bleibt immer
+        // erreichbar.
+        let mut settings = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_1()
+            .overflow_hidden()
+            .child(div().flex_1());
         if self.ui.tab() == EditorTab::Steps {
             let label = |text: &'static str| {
                 div()
@@ -632,7 +390,7 @@ impl BeatPage {
                     .text_color(Hsla::from(t.text_muted))
                     .child(text)
             };
-            bar = bar
+            settings = settings
                 .child(
                     placeholder_field(
                         "beat-editor-pattern",
@@ -668,12 +426,14 @@ impl BeatPage {
                     .mr_3(),
                 );
         }
-        bar.child(
+        bar.child(settings).child(
             div()
                 .id("beat-maximize")
+                .debug_selector(|| "beat-maximize".into())
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_none()
                 .size(px(28.0))
                 .rounded(px(TOOL_RADIUS))
                 .cursor_pointer()
@@ -684,10 +444,7 @@ impl BeatPage {
                         .size(px(16.0))
                         .text_color(Hsla::from(t.text)),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.ui.toggle_maximized();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_maximized(cx))),
         )
     }
 
@@ -742,79 +499,14 @@ impl BeatPage {
     }
 }
 
-/// Ein Pattern Block der Zeile `ix` im ersten Takt: Kopf mit Name, darunter die Steps der Zeile
-/// als Punkte oder Striche.
-fn pattern_block(t: &Theme, ix: usize, row: &RowInfo, bar_w: f32, top: f32) -> impl IntoElement {
-    let color = row_color(t, ix);
-    let w = (bar_w - 2.0).max(4.0);
-    let h = ARRANGE_ROW_H - 6.0;
-    let style = mark_style(&row.steps);
-    let mut marks = div().relative().w(px(w)).h(px(h - BLOCK_HEAD_H));
-    let mid = (h - BLOCK_HEAD_H) / 2.0;
-    for frac in step_marks(&row.steps) {
-        let x = frac * w;
-        marks = marks.child(match style {
-            MarkStyle::Dots => div()
-                .absolute()
-                .left(px(x - DOT / 2.0))
-                .top(px(mid - DOT / 2.0))
-                .size(px(DOT))
-                .bg(Hsla::from(color)),
-            MarkStyle::Ticks => div()
-                .absolute()
-                .left(px(x - 0.5))
-                .top(px(mid - TICK_H / 2.0))
-                .w(px(1.0))
-                .h(px(TICK_H))
-                .bg(Hsla::from(color)),
-        });
-    }
-    div()
-        .absolute()
-        .left(px(1.0))
-        .top(px(top + 3.0))
-        .w(px(w))
-        .h(px(h))
-        .overflow_hidden()
-        .rounded(px(CLIP_RADIUS))
-        .border_1()
-        .border_color(Hsla::from(t.clip_border(color)))
-        .bg(Hsla::from(t.clip_fill(color)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .h(px(BLOCK_HEAD_H))
-                .px_1()
-                .text_size(px(FONT_SMALL))
-                .text_color(Hsla::from(t.text))
-                .child(
-                    icon(Icon::PlayFilled)
-                        .size(px(8.0))
-                        .text_color(Hsla::from(t.text)),
-                )
-                .child(LOOP_PATTERN),
-        )
-        .child(marks)
-}
-
 impl Render for BeatPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let (rows, playhead, cursor_row) = {
+        let (rows, cursor_row) = {
             let state = self.grid.read(cx).state();
-            let rows: Vec<RowInfo> = state
-                .rows()
-                .iter()
-                .map(|r| RowInfo {
-                    name: r.name.clone(),
-                    steps: r.steps.clone(),
-                })
-                .collect();
-            (rows, state.playhead(), state.cursor().0)
+            let rows: Vec<String> = state.rows().iter().map(|r| r.name.clone()).collect();
+            (rows, state.cursor().0)
         };
-        let (arrange_h, _) = split(self.body_h.get(), rows.len(), self.ui.maximized());
         let body = match self.ui.tab() {
             EditorTab::PianoRoll => div()
                 .flex()
@@ -822,64 +514,67 @@ impl Render for BeatPage {
                 .flex_1()
                 .min_h_0()
                 .child(self.piano.clone()),
-            _ => {
-                let sample = rows.get(cursor_row).map(|r| r.name.clone());
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("beat-steps")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(self.grid.clone()),
-                    )
-                    .child(self.sample_strip(sample))
-            }
-        };
-        let body_h = self.body_h.clone();
-        let main = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                // Misst die Höhe für die Aufteilung im nächsten Bild.
-                canvas(
-                    move |bounds, window, _| {
-                        let h = bounds.size.height.as_f32();
-                        if body_h.replace(h) != h {
-                            window.refresh();
-                        }
-                    },
-                    |_, _, _, _| {},
+            _ => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("beat-steps")
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .items_start()
+                        .overflow_scroll()
+                        // So breit wie die Pads, damit sich alle Steps ins Bild scrollen lassen.
+                        .child(
+                            div()
+                                .debug_selector(|| "beat-grid".into())
+                                .flex_none()
+                                .child(self.grid.clone()),
+                        ),
                 )
-                .absolute()
-                .size_full(),
-            )
-            .when(arrange_h > 0.0, |d| {
-                d.child(self.arrangement(&rows, playhead, arrange_h))
-            })
-            .child(self.editor_tabs(cx))
-            .child(body);
+                .child(self.sample_strip(rows.get(cursor_row).cloned())),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(Hsla::from(t.background))
-            .child(self.toolbar(cx))
+            // Maximiert bekommt der Editor alles, die Zeitleiste ist dann nicht gezeichnet.
+            .when(!self.ui.maximized(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "beat-song".into())
+                        .flex_grow_1()
+                        .flex_shrink_1()
+                        .flex_basis(px(TIMELINE_H))
+                        .min_h_0()
+                        .border_b_1()
+                        .border_color(Hsla::from(t.border_strong))
+                        .child(self.song.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()
-                    .flex_1()
+                    .flex_grow_1()
+                    .flex_shrink_1()
+                    .flex_basis(px(EDITOR_H))
                     .min_h_0()
                     .child(self.sidebar(&rows, cx))
-                    .child(main),
+                    .child(
+                        div()
+                            .debug_selector(|| "beat-editor".into())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.editor_tabs(cx))
+                            .child(body),
+                    ),
             )
     }
 }

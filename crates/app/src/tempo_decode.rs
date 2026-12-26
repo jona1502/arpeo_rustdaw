@@ -175,6 +175,7 @@ impl TempoDetector for AnalysisDetector {
             bar_seconds: grid.beat_period * f64::from(beats_per_bar.max(1)),
             confidence: grid.confidence,
             downbeat_confidence: grid.downbeat_confidence,
+            beat_count: u32::try_from(grid.beats.len()).unwrap_or(u32::MAX),
         })
     }
 }

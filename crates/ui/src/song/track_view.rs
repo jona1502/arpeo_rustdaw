@@ -62,6 +62,13 @@ impl Default for TrackView {
 }
 
 impl TrackView {
+    /// Nur die Spalte TRACK, so steht die Spurliste auf der Beat Seite.
+    pub const FOLDED: Self = Self {
+        inserts: false,
+        sends: false,
+        mode: TrackViewMode::Columns,
+    };
+
     /// Die Spalten, die neben TRACK gezeichnet werden. In der Seitenleiste keine.
     pub fn shown(&self) -> Shown {
         match self.mode {

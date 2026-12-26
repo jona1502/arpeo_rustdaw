@@ -31,6 +31,7 @@ pub struct ClipPlace {
     track: TrackId,
     start: Tick,
     offset: Tick,
+    length: Tick,
 }
 
 impl SongPage {
@@ -44,11 +45,12 @@ impl SongPage {
                 track,
                 start: c.start,
                 offset: c.offset,
+                length: c.length,
             })
             .collect()
     }
 
-    /// Welche der Clips in `places` seitdem anders liegen (oder fehlen). Ihre Lage hat der Nutzer
+    /// Welche der Clips in `places` seitdem anders liegen, gekürzt oder geteilt sind (oder fehlen). Ihre Lage hat der Nutzer
     /// bestimmt, ein spätes Ergebnis verschiebt sie nicht mehr.
     pub fn moved_since(&self, places: &[ClipPlace]) -> Vec<ClipId> {
         let clips: Vec<ClipId> = places.iter().map(|p| p.clip).collect();

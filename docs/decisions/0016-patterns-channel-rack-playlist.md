@@ -152,3 +152,14 @@ Status dieses ADR bleibt Vorschlag. Die Beat Seite bekommt trotzdem schon den Au
   11. Werkzeuge, Scale, Chords, Arp, Strum und Humanize in der Kopfleiste der Piano Roll laut beatidee1.1: Skala und Akkord Stempel gibt es schon in der Piano Roll, Arp, Strum und Humanize nicht. Das betrifft nur `ui`, gehört aber zur Piano Roll und nicht zu diesem Umbau. Inzwischen umgesetzt, Humanize gab es schon, siehe ADR 0014, Nachtrag Arp, Strum und Reiter der Velocity Spur. Die Reiter Pan, Fine Pitch und Probability bleiben bis Punkt 6 gedämpft.
 * **Snap.** Die Werkzeugleiste zeigt fest 1/16, weil ein Step ein Sechzehntel ist. Ein wählbares Raster wird erst mit freien Pattern Blöcken sinnvoll.
 * Nicht von Hand geprüft: Aussehen gegen die Entwürfe, Aufteilung bei kleinen Fenstern (die Zeile im Reiter Steps braucht rund 1200 Pixel Breite), Hinweise beim Überfahren, Fokus beim Reiterwechsel, Malen in den Pads, Zoom und waagrechtes Scrollen der Anordnung, Hinweis im unteren Dock bei gleichzeitig offener Piano Roll.
+
+## Nachtrag: gemeinsame Zeitleiste auf Song und Beat
+
+Die gezeichnete Anordnung aus dem Nachtrag oben entfällt. Oben auf der Beat Seite steht jetzt dieselbe `SongPage` wie auf der Song Seite, mit Werkzeugleiste, Spurliste und Zeitleiste. `model`, `protocol` und `engine` bleiben unverändert.
+
+* **Eine Ansicht, zwei Orte.** Es gibt keine zweite Instanz und kein zweites Arrangement. Was man auf Beat verschiebt, ist auch im Song verschoben. Zoom, Scroll, Auswahl, Raster und Schleife gelten für beide Seiten.
+* **Kompakt.** Auf Beat sind Inserts und Sends eingeklappt. Das ist nur Anzeige, die Wahl der Song Seite bleibt.
+* **Befehle.** Ablage (Audio, MIDI, Stems, Ordner), Zwischenablage und Spur Befehle gelten auf beiden Seiten. Hat der Editor unten den Fokus, bekommt er seine Tasten. Verdeckt ein maximierter Editor die Zeitleiste, ruhen die Befehle für Clips und die gewählte Spur.
+* **Editor.** Steps und Piano Roll bleiben unten. Ein Doppelklick auf einen MIDI Clip öffnet auf Beat den Reiter Piano Roll statt des unteren Docks. Der Step Sequencer spielt weiter seine eigene Schleife.
+* **Entfallen.** Der feste Block "Pattern 1" in der Anordnung, ihr eigener Zoom, das feste Raster 1/16 und "Add to Song". Mit nur einer Zeitleiste gibt es nichts zu übertragen. Pattern Pool, Pattern Wahl und die übrigen Platzhalter bleiben gedämpft.
+* **Offen.** Patterns im Projekt folgen in einem eigenen Schritt. Erst dann stellt sich die Frage nach einem eigenen Beat Arrangement (Punkt 2 und 3 der Platzhalter oben) neu.
