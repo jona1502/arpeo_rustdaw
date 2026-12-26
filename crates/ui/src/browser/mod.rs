@@ -220,8 +220,10 @@ fn file_row(
     let name = SharedString::from(BrowserState::display_name(path));
     let payload = DragPayload::Files(vec![path.to_path_buf()]);
     let preview_label = name.clone();
+    let selector = format!("{}-{}", id.0, id.1);
     let mut row = div()
         .id(id)
+        .debug_selector(move || selector)
         .px_1()
         .pl(px(INDENT * depth as f32 + INDENT))
         .text_sm()
@@ -419,6 +421,12 @@ impl Browser {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    /// Der Filtertext.
+    #[cfg(test)]
+    pub(crate) fn filter(&self) -> &str {
+        &self.filter
     }
 
     /// Setzt ein neues Theme, etwa nach dem Umschalten zwischen hell und dunkel.
@@ -817,6 +825,7 @@ impl Render for Browser {
             div().text_color(Hsla::from(t.text_muted)).child("Filter")
         };
         let field = div()
+            .debug_selector(|| "browser-filter".into())
             .flex_none()
             .px_2()
             .py_1()

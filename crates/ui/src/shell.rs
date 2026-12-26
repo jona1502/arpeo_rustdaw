@@ -764,6 +764,8 @@ impl ShellState {
 pub(crate) mod bpm_entry;
 #[cfg(test)]
 mod bpm_entry_tests;
+#[cfg(test)]
+mod browser_focus_tests;
 mod chains;
 #[cfg(test)]
 mod clip_place_tests;
