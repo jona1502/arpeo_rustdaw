@@ -125,9 +125,20 @@ impl Project {
         Ok(())
     }
 
-    /// Ob das Signal der Spur `from` bei `to` ankommt: über Ausgänge, Sends und Kabel.
+    /// Ob das Signal der Spur `from` bei `to` ankommt: über Ausgänge, Sends und Kabel. Ein Kabel
+    /// gegen den Strom der Ausgänge und Sends wirkt nicht und zählt nicht mit.
     #[must_use]
     pub fn feeds(&self, from: TrackId, to: TrackId) -> bool {
+        self.reaches(from, to, |from, to| !self.reaches(to, from, |_, _| false))
+    }
+
+    /// Wie [`Project::feeds`], über die Kabel, für die `counts` mit Anfang und Ende gilt.
+    fn reaches(
+        &self,
+        from: TrackId,
+        to: TrackId,
+        counts: impl Fn(TrackId, TrackId) -> bool,
+    ) -> bool {
         let mut seen = Vec::new();
         let mut open = vec![from];
         while let Some(id) = open.pop() {
@@ -138,15 +149,17 @@ impl Project {
                 continue;
             }
             seen.push(id);
+            let counts = |to: &TrackId| counts(id, *to);
             if let Some(t) = self.track(id) {
                 open.extend(t.output);
                 open.extend(t.sends.iter().filter_map(|s| s.target));
                 for (_, cables) in t.cables() {
-                    open.extend(cables.targets().map(|(_, t)| t));
+                    open.extend(cables.targets().map(|(_, t)| t).filter(counts));
                 }
             }
             let listens = |t: &&Track| t.cables().any(|(_, c)| c.sidechain == Some(id));
-            open.extend(self.tracks.iter().filter(listens).map(|t| t.id));
+            let listening = self.tracks.iter().filter(listens).map(|t| t.id);
+            open.extend(listening.filter(counts));
         }
         false
     }
@@ -220,6 +233,36 @@ mod tests {
         assert!(p.feeds(DRUMS, BUS) && !p.feeds(BUS, DRUMS));
         p.tracks[3].sends[0].target = Some(KEYS);
         assert_eq!(p.check_sidechain(DRUMS, KEYS), Err(RouteError::Cycle));
+    }
+
+    #[test]
+    fn a_dead_cable_blocks_no_other() {
+        let mut p = project();
+        let listen = |to| PluginCables {
+            sidechain: Some(to),
+            ..PluginCables::default()
+        };
+        plug(&mut p, 2, listen(BUS));
+        assert_eq!(p.check_sidechain(BUS, BASS), Err(RouteError::Cycle));
+        // Der neue Ausgang nimmt dem Kabel die Wirkung, in Gegenrichtung ist jetzt Platz.
+        p.tracks[2].output = Some(BUS);
+        assert_eq!(p.check_sidechain(BUS, BASS), Ok(()));
+        plug(&mut p, 3, listen(BASS));
+        assert!(p.active_cables(&p.tracks[2]).is_empty());
+        assert_eq!(p.active_cables(&p.tracks[3]), [(1, listen(BASS))]);
+        // Dasselbe mit einem weiteren Ausgang gegen den Strom.
+        let mut out = PluginCables::default();
+        out.set_output(0, Some(BASS));
+        plug(&mut p, 3, out);
+        assert!(p.active_cables(&p.tracks[3]).is_empty());
+        assert!(!p.feeds(BUS, BASS) && p.feeds(BASS, BUS));
+        // Zwei Kabel allein im Kreis bleiben beide ohne Wirkung.
+        p.tracks[2].output = None;
+        plug(&mut p, 2, listen(BUS));
+        plug(&mut p, 3, listen(BASS));
+        for track in [2, 3] {
+            assert!(p.active_cables(&p.tracks[track]).is_empty());
+        }
     }
 
     #[test]
