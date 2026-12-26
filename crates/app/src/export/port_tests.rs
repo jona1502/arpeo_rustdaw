@@ -375,6 +375,10 @@ fn the_display_at_the_master_the_whole_song_and_the_file_agree() {
         let mut r = request(&dir, hidden_peak);
         r.master_gain = gain;
         let mut p = (*r.project).clone();
+        // Sechs Sekunden: im ersten Takt ist der Schlag am lautesten.
+        for i in 1..6 {
+            add_clip(&mut p, 0, 1, (1_920 * i, 1_920, 0), -2.0);
+        }
         let built_in = |name: &str| Slot::Plugin {
             name: name.into(),
             bypass: false,
@@ -430,7 +434,7 @@ fn the_display_at_the_master_the_whole_song_and_the_file_agree() {
         tx.send(Command::Play).unwrap();
         // Bis kurz vor das Songende, danach begänne der Song von vorn.
         let mut block = vec![0.0; 2 * 480];
-        for _ in 0..99 {
+        for _ in 0..598 {
             engine.render(&mut block);
             core.step();
         }
