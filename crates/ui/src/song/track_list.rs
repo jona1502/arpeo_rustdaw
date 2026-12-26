@@ -25,7 +25,7 @@ use crate::fx_chains::CHAINS_ENTRY;
 use crate::history::{TrackFlag, TrackFlagEdit};
 use crate::mixer::view::NameTip;
 use crate::mixer::{SlotMenu, slot_menu};
-use crate::monitor::{MONITOR_TIP, has_monitor_button};
+use crate::monitor::has_monitor_button;
 use crate::pages::song::{InsertMenu, SongEvent, SongPage};
 use crate::popup::effect_logic::InsertOwner;
 use crate::song::colors::swatches;
@@ -731,7 +731,18 @@ fn row(
                 .into_any_element()
         }
     };
+    // Scharfe und mitgehörte Spuren zeigen am unteren Rand ihren Eingangspegel.
+    let input_meter = ui.inputs.and_then(|i| i.meter(id)).map(|meter| {
+        div()
+            .absolute()
+            .bottom(px(INPUT_METER_GAP))
+            .left(px(TRACK_PAD_L))
+            .right(px(TRACK_BUTTON_PAD_R))
+            .child(meter)
+    });
     let name_cell = div()
+        .relative()
+        .children(input_meter)
         .flex()
         .flex_none()
         .items_center()
@@ -757,7 +768,7 @@ fn row(
                     div().size(px(TRACK_BUTTON)).into_any_element()
                 })
                 .child(if has_monitor_button(track) {
-                    monitor_button(track, ui.is_monitored(id), &t, cx).into_any_element()
+                    monitor_button(track, ui, &t, cx).into_any_element()
                 } else {
                     div().size(px(TRACK_BUTTON)).into_any_element()
                 }),
@@ -866,6 +877,8 @@ fn row(
     track_manage_view::row_handlers(row, id, &t, cx)
 }
 
+/// Abstand des Eingangspegels vom unteren Rand der Zeile.
+const INPUT_METER_GAP: f32 = 3.0;
 /// Deckkraft der Tönung einer eingefrorenen Zeile.
 const FROZEN_ROW_TINT: f32 = 0.10;
 /// Deckkraft der Insert Chips einer eingefrorenen Spur.
@@ -1027,10 +1040,19 @@ fn flag_button(
 }
 
 /// "I" neben der Aufnahme Taste: den Eingang der Spur mithören. Gesetzt ist der Knopf in der
-/// Farbe `monitor`, anders als der rote Rec Knopf. Ein Klick meldet [`SongEvent::ToggleMonitor`].
-fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>) -> Stateful<Div> {
+/// Farbe `monitor`, anders als der rote Rec Knopf. Ein Klick meldet [`SongEvent::ToggleMonitor`],
+/// ein Rechtsklick wählt den Eingang.
+fn monitor_button(
+    track: &Track,
+    ui: &RowUi,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
     let t = *t;
     let id = track.id;
+    let on = ui.is_monitored(id);
+    let inputs = ui.inputs.cloned().unwrap_or_default();
+    let tip = SharedString::from(inputs.tip(track));
     let button = div()
         .id(format!("track-monitor-{}", id.0))
         .flex()
@@ -1055,8 +1077,19 @@ fn monitor_button(track: &Track, on: bool, t: &Theme, cx: &mut Context<SongPage>
             .text_color(Hsla::from(t.text))
     };
     button
+        // Der gewählte Eingang fehlt am Gerät, es gilt der globale.
+        .when(inputs.missing(track), |b| {
+            b.border_color(Hsla::from(t.meter_warn))
+        })
         .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-        .hint(move || NameTip(MONITOR_TIP.into(), t))
+        .hint(move || NameTip(tip.clone(), t))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |page, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                page.choose_input(id, e.position, cx);
+            }),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|page, _, _, _| page.mark_row_control()),

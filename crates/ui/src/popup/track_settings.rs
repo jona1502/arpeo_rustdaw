@@ -24,6 +24,7 @@ use crate::assets::{Icon, icon};
 use crate::design::{CHIP_RADIUS, FONT_CHIP, FONT_RULER, FONT_SMALL, POPUP_RADIUS};
 use crate::history::TrackFlag;
 use crate::layer;
+use crate::link::InputPorts;
 use crate::midi_learn::ControlTarget;
 use crate::mixer::view::MixerEvent;
 use crate::mixer::{InsertChoice, clamp_db};
@@ -38,6 +39,7 @@ use crate::shell::{Redo, Shell, ShowMixer, ToggleMixerFull, TogglePage, Undo};
 use crate::song::colors::swatches;
 use crate::song::effect_menu::EffectMenu;
 use crate::song::sends::send_targets;
+use crate::song::track_input::{input_label, input_missing};
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_manage_view::RenameTrack;
 use crate::song::track_ops::{NameInput, normalize_name};
@@ -45,6 +47,7 @@ use crate::theme::Theme;
 use crate::transport::TogglePlay;
 use crate::widgets::caret::typed;
 use crate::widgets::dropdown::{Dropdown, DropdownEvent};
+use crate::widgets::input_meter::InputShow;
 use crate::widgets::slider::{Scale, Slider, SliderEvent};
 use crate::widgets::value_field::{format_db, format_pan};
 
@@ -219,12 +222,19 @@ pub struct TrackSettingsLayer {
     rename: Option<(TrackId, NameInput)>,
     /// Der freie Insert Platz, dessen Effektliste aufgeklappt ist.
     insert_menu: Option<(TrackId, usize)>,
+    /// Eingänge des Geräts, von der Shell gesetzt.
+    inputs: InputShow,
 }
 
 impl TrackSettingsLayer {
     /// Merkt vor, dass das Fenster der Spur geöffnet (oder nach vorn geholt) werden soll.
     pub fn request(&mut self, track: TrackId) {
         self.pending.push(track);
+    }
+
+    /// Übernimmt die Eingänge des Geräts.
+    pub(crate) fn set_inputs(&mut self, inputs: InputShow) {
+        self.inputs = inputs;
     }
 
     /// Die vorgemerkten Spuren, leert die Liste.
@@ -368,6 +378,7 @@ impl TrackSettingsLayer {
                     max_h: (view.1 - pos.1 - 8.0).max(SETTINGS_TITLE_H),
                     renaming,
                     menu,
+                    ports: self.inputs.ports.clone(),
                 },
                 focus,
                 panel,
@@ -504,6 +515,7 @@ struct Layout {
     max_h: f32,
     renaming: Option<String>,
     menu: Option<usize>,
+    ports: Option<std::rc::Rc<InputPorts>>,
 }
 
 /// Ein Knopf, der beim Drücken `f` ausführt.
@@ -677,6 +689,42 @@ fn color_grid(
         );
     }
     grid
+}
+
+/// Das Feld "Eingang": ein Klick öffnet die Wahl der Shell.
+fn input_field(
+    info: &TrackSettingsInfo,
+    ports: Option<&InputPorts>,
+    t: &Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let (track, tc) = (info.track, *t);
+    let missing = input_missing(info.input, ports);
+    div()
+        .id(format!("ts-input-{}", track.0))
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .h(px(22.0))
+        .px(px(8.0))
+        .rounded(px(CHIP_RADIUS))
+        .border_1()
+        .border_color(Hsla::from(t.border))
+        .bg(Hsla::from(t.control))
+        .text_size(px(FONT_CHIP))
+        .text_color(Hsla::from(if missing { t.meter_warn } else { t.text }))
+        .cursor_pointer()
+        .hover(move |s| s.border_color(Hsla::from(tc.border_strong)))
+        .on_click(cx.listener(move |shell, e: &gpui::ClickEvent, _, cx| {
+            shell.open_input_menu(track, e.position(), cx);
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(input_label(info.input, ports)),
+        )
 }
 
 fn insert_rows(
@@ -1065,6 +1113,13 @@ fn settings_window(
     }
     body = body
         .child(row("Schalter", flags, &t))
+        .children(info.has_monitor.then(|| {
+            row(
+                "Eingang",
+                input_field(info, layout.ports.as_deref(), &t, cx),
+                &t,
+            )
+        }))
         .child(row("Ausgang", panel.output.clone(), &t))
         .child(section("Inserts", &t))
         .children(insert_rows(info, layout.menu, &t, cx));

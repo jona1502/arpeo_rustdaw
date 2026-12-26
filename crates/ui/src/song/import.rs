@@ -66,6 +66,14 @@ pub enum ProbeError {
 pub trait AudioProbe: Send + Sync {
     /// Öffnet die Datei und liefert Dauer und grobe Spitzenwerte.
     fn probe(&self, path: &Path) -> Result<AudioInfo, ProbeError>;
+
+    /// Schreibt den Kanal `side` (0 links, 1 rechts) der Aufnahme als einkanalige Datei daneben
+    /// und liefert deren Pfad. Die Aufnahme selbst bleibt, wie sie ist. Wer nur liest, lehnt ab
+    /// (Voreinstellung).
+    fn mono_copy(&self, path: &Path, side: u16) -> Result<PathBuf, String> {
+        let _ = (path, side);
+        Err("hier nicht möglich".to_owned())
+    }
 }
 
 /// Leseschicht, die nichts liest: jede Datei ist "nicht unterstützt". Vorgabe, bis die app eine
@@ -131,6 +139,12 @@ pub struct AssetTable {
 }
 
 impl AssetTable {
+    /// Die Kennung der Datei `path`, wenn sie eingetragen ist.
+    pub fn id_of(&self, path: &Path) -> Option<AssetId> {
+        let (id, _) = self.assets.iter().find(|(_, a)| a.path == path)?;
+        Some(*id)
+    }
+
     /// Leere Tabelle, Kennungen ab 0.
     pub fn new() -> Self {
         Self::default()
@@ -934,6 +948,34 @@ pub(crate) fn punch_fades(
     .clamped(length)
 }
 
+/// Eine aufgenommene Datei und die Spuren, auf die sie gehört.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedFile {
+    /// Die gelesene Datei.
+    pub probed: Probed,
+    /// Ihre Spuren, meist eine.
+    pub tracks: Vec<TrackId>,
+    /// Name des Clips, `None` nimmt den der Datei.
+    pub name: Option<String>,
+}
+
+impl RecordedFile {
+    /// Eine Datei für jede scharfe Audio Spur.
+    pub fn for_armed(project: &Project, probed: Probed) -> Self {
+        Self {
+            probed,
+            tracks: armed_audio_tracks(project),
+            name: None,
+        }
+    }
+
+    /// Name des Clips.
+    pub fn clip_name(&self) -> String {
+        let own = self.name.clone();
+        own.unwrap_or_else(|| name_from_path(&self.probed.path))
+    }
+}
+
 /// Plant den Clip einer Aufnahme (ADR 0027): `probed` ist die aufgenommene Datei, auf jeder
 /// scharfen Audio Spur entsteht ein Clip ab `start`. Mit `punch` (Punch In und Out) wird er auf
 /// den Bereich gekürzt, die Datei bleibt ganz, und berührt sie den Bereich nicht, gibt es keinen
@@ -946,71 +988,84 @@ pub fn plan_recording(
     at: impl Into<Placement>,
     punch: Option<(Tick, Tick)>,
 ) -> ImportPlan {
+    let file = RecordedFile::for_armed(project, probed);
+    plan_recordings(project, assets, vec![file], at, punch)
+}
+
+/// Wie [`plan_recording`] für mehrere Dateien derselben Aufnahme, jede auf ihre Spuren (Eingang
+/// je Spur). Alles ist ein Undo Schritt. Spuren, die es nicht mehr gibt, bekommen nichts.
+pub fn plan_recordings(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    files: Vec<RecordedFile>,
+    at: impl Into<Placement>,
+    punch: Option<(Tick, Tick)>,
+) -> ImportPlan {
     let at = at.into();
     let mut report = ImportReport::default();
-    let armed = armed_audio_tracks(project);
-    let info = match probed.result {
-        Ok(info) if !armed.is_empty() => info,
-        Ok(_) => return ImportPlan { edit: None, report },
-        Err(skip) => {
-            match skip {
-                Skip::NotAudio => report.non_audio += 1,
-                Skip::Unsupported => report.unsupported += 1,
-                Skip::Unreadable(_) => report.unreadable += 1,
-                Skip::Empty => report.empty += 1,
-            }
-            return ImportPlan { edit: None, report };
-        }
-    };
-    let trim = recorded_trim(project, at, info.duration_seconds, punch);
-    let Some(PunchTrim {
-        start,
-        length,
-        offset,
-        cut_start,
-        cut_end,
-    }) = trim
-    else {
-        return ImportPlan { edit: None, report };
-    };
-    let name = name_from_path(&probed.path);
-    report.file_paths.push(probed.path.clone());
-    let asset = assets.register(AssetInfo {
-        path: probed.path,
-        duration_seconds: info.duration_seconds,
-        nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
-        peaks: info.peaks,
-        detail: info.detail,
-    });
-    // Gekürzte Kanten bekommen eine kurze Blende, damit Punch In und Out nicht knacken.
-    let fades = punch_fades(project, start, length, cut_start, cut_end);
     let mut entries = Vec::new();
-    for track in armed {
-        entries.push(ImportEntry {
-            new_track: None,
-            insert_after: None,
-            rename: None,
-            track,
-            clip: Clip {
-                comp_of: None,
-                id: project.next_clip_id(),
-                start,
-                length,
-                offset,
-                name: name.clone(),
-                color: None,
-                content: ClipContent::Audio {
-                    warp: None,
-                    asset,
-                    gain_db: 0.0,
-                    fades,
-                },
-            },
+    for mut file in files {
+        file.tracks.retain(|&id| project.track(id).is_some());
+        let name = file.clip_name();
+        let info = match file.probed.result {
+            Ok(info) if !file.tracks.is_empty() => info,
+            Ok(_) => continue,
+            Err(skip) => {
+                match skip {
+                    Skip::NotAudio => report.non_audio += 1,
+                    Skip::Unsupported => report.unsupported += 1,
+                    Skip::Unreadable(_) => report.unreadable += 1,
+                    Skip::Empty => report.empty += 1,
+                }
+                continue;
+            }
+        };
+        let Some(trim) = recorded_trim(project, at, info.duration_seconds, punch) else {
+            continue;
+        };
+        report.file_paths.push(file.probed.path.clone());
+        let asset = assets.register(AssetInfo {
+            path: file.probed.path,
+            duration_seconds: info.duration_seconds,
+            nominal_ticks: length_in_ticks(project, Tick::ZERO, info.duration_seconds),
+            peaks: info.peaks,
+            detail: info.detail,
         });
-        report.imported += 1;
+        // Gekürzte Kanten bekommen eine kurze Blende, damit Punch In und Out nicht knacken.
+        let fades = punch_fades(
+            project,
+            trim.start,
+            trim.length,
+            trim.cut_start,
+            trim.cut_end,
+        );
+        for track in file.tracks {
+            entries.push(ImportEntry {
+                new_track: None,
+                insert_after: None,
+                rename: None,
+                track,
+                clip: Clip {
+                    comp_of: None,
+                    id: project.next_clip_id(),
+                    start: trim.start,
+                    length: trim.length,
+                    offset: trim.offset,
+                    name: name.clone(),
+                    color: None,
+                    content: ClipContent::Audio {
+                        warp: None,
+                        asset,
+                        gain_db: 0.0,
+                        fades,
+                    },
+                },
+            });
+            report.imported += 1;
+        }
     }
     ImportPlan {
-        edit: Some(ImportAudioEdit { entries }),
+        edit: (!entries.is_empty()).then_some(ImportAudioEdit { entries }),
         report,
     }
 }

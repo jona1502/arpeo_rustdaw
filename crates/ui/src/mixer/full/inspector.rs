@@ -22,10 +22,10 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, fill,
-    point, px, size,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, fill, point, px, size,
 };
 use rustdaw_model::{SEND_SLOTS, Slot, Track, TrackId, TrackKind};
 
@@ -40,12 +40,15 @@ use crate::mixer::full::insert_move::reorder_edit;
 use crate::mixer::full::inspector_state::{FxSnapshot, InspectorNav, effect_tabs, main_params};
 use crate::mixer::full::rows::{db_label, pan_label};
 use crate::mixer::full::view::{FullMixerEvent, FullMixerView};
+use crate::mixer::output::output_label;
 use crate::mixer::view::MixerEvent;
 use crate::mixer::{clamp_pan, full::rows::first_free_send};
+use crate::monitor::has_monitor_button;
 use crate::popup::effect_logic::{InsertOwner, Key};
 use crate::song::inserts::ChipAction;
 use crate::song::sends::{can_have_sends, send_targets};
 use crate::song::slot_widgets::{SlotHost, insert_slot_row};
+use crate::song::track_input::input_label;
 use crate::song::track_list::rgb_hsla;
 use crate::song::track_view::insert_rows;
 use crate::theme::Theme;
@@ -436,7 +439,7 @@ pub fn view(mixer: &mut FullMixerView, cx: &mut Context<FullMixerView>) -> Optio
     };
     column = column
         .child(head(Some(track), &t, cx))
-        .child(io_section(&t))
+        .child(io_section(mixer, track, &t, cx))
         .child(section_title("Insert Stack", &t))
         .child(insert_stack(track, &t, cx));
     if can_have_sends(track) {
@@ -559,11 +562,12 @@ fn section_title(text: &'static str, t: &Theme) -> impl IntoElement {
         .child(text)
 }
 
-/// Feld mit festem Text, gedämpft, ohne Wirkung.
-fn readonly_field(text: &'static str, chevron: bool, t: &Theme) -> impl IntoElement {
+/// Feld mit gedämpftem Text und Pfeil.
+fn io_field(text: String, t: &Theme) -> Div {
     div()
         .flex()
         .flex_1()
+        .min_w_0()
         .items_center()
         .justify_between()
         .h(px(IO_ROW_H - 4.0))
@@ -573,22 +577,18 @@ fn readonly_field(text: &'static str, chevron: bool, t: &Theme) -> impl IntoElem
         .border_color(Hsla::from(t.border))
         .text_size(px(FONT_CHIP))
         .text_color(Hsla::from(t.text_muted))
-        .child(text)
-        .when(chevron, |d| {
-            d.child(
-                icon(Icon::ChevronDown)
-                    .size(px(ICON_S))
-                    .text_color(Hsla::from(t.text_dim)),
-            )
-        })
+        .child(div().min_w_0().truncate().child(text))
 }
 
-/// Input und Output. Das Modell kennt weder Eingang noch Ausgang je Spur, alles geht auf den
-/// Master: Input zeigt "—", Output fest "Main", beide öffnen nichts.
-fn io_section(t: &Theme) -> impl IntoElement {
-    // TODO: Output als Auswahl, sobald `Track::output` (Aufgabe feat/masterroute) in main ist,
-    // dieselbe Auswahl wie im Kanalzug. Input braucht ebenfalls ein Feld im Modell.
-    let row = |label: &'static str, value: &'static str, chevron: bool| {
+/// Input und Output. Input zeigt den Eingang der Audio Spur, ein Klick öffnet die Wahl. Output
+/// zeigt den Ausgang, gewählt wird er im Kanalzug.
+fn io_section(
+    mixer: &FullMixerView,
+    track: &Track,
+    t: &Theme,
+    cx: &mut Context<FullMixerView>,
+) -> impl IntoElement {
+    let row = |label: &'static str, field: AnyElement| {
         div()
             .flex()
             .flex_none()
@@ -602,15 +602,34 @@ fn io_section(t: &Theme) -> impl IntoElement {
                     .text_color(Hsla::from(t.text_muted))
                     .child(label),
             )
-            .child(readonly_field(value, chevron, t))
+            .child(field)
     };
+    let input = if has_monitor_button(track) {
+        let (id, tc) = (track.id, *t);
+        let ports = mixer.inputs().ports.clone();
+        let missing = mixer.inputs().missing(track);
+        io_field(input_label(track.input, ports.as_deref()), t)
+            .id("inspector-input")
+            .debug_selector(|| "inspector-input".into())
+            .text_color(Hsla::from(if missing { t.meter_warn } else { t.text }))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(Hsla::from(tc.border_strong)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let at = e.position();
+                this.emit_mixer(MixerEvent::InputMenu { track: id, at }, cx);
+            }))
+            .into_any_element()
+    } else {
+        io_field("\u{2014}".to_owned(), t).into_any_element()
+    };
+    let output = output_label(&mixer.project_rc(), track.id);
     div()
         .flex()
         .flex_col()
         .flex_none()
         .pt(px(6.0))
-        .child(row("Input", "\u{2014}", false))
-        .child(row("Output", "Main", true))
+        .child(row("Input", input))
+        .child(row("Output", io_field(output, t).into_any_element()))
 }
 
 /// Alle zehn Insert Plätze: Griff zum Ziehen, dann die Zeile aus den Slot Bausteinen

@@ -12,7 +12,7 @@
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
-use rustdaw_model::{Project, Tick};
+use rustdaw_model::{Project, Tick, TrackId};
 
 use super::geometry::Rect;
 use super::viewport::Viewport;
@@ -169,36 +169,49 @@ impl LiveRecording {
     }
 }
 
-/// Der geteilte Halter des wachsenden Clips: die Ansicht füttert ihn, der Zeichner liest mit.
-/// Geteilt, damit ein langes Take nicht pro Bild kopiert wird. Leer heißt: keine Aufnahme.
+/// Der geteilte Halter der wachsenden Clips, je Spur einer, `None` steht für alle scharfen
+/// Spuren: die Ansicht füttert ihn, der Zeichner liest mit. Geteilt, damit ein langes Take nicht
+/// pro Bild kopiert wird. Leer heißt: keine Aufnahme.
 #[derive(Clone, Debug, Default)]
-pub struct LiveFeed(Option<Rc<RefCell<LiveRecording>>>);
+pub struct LiveFeed(Vec<(Option<TrackId>, Rc<RefCell<LiveRecording>>)>);
 
 impl LiveFeed {
     /// Nimmt einen Stapel auf. Der erste legt den Clip an (`punch` gilt ab da), jeder weitere
     /// hängt an.
     pub fn apply(&mut self, batch: &LiveTake, punch: Option<(Tick, Tick)>) {
-        match &self.0 {
-            Some(live) => live.borrow_mut().apply(batch),
+        match self.0.iter().find(|(track, _)| *track == batch.track) {
+            Some((_, live)) => live.borrow_mut().apply(batch),
             None => {
-                self.0 = Some(Rc::new(RefCell::new(LiveRecording::new(batch, punch))));
+                let live = Rc::new(RefCell::new(LiveRecording::new(batch, punch)));
+                self.0.push((batch.track, live));
             }
         }
     }
 
     /// Nimmt den Clip weg, `true` wenn einer da war.
     pub fn clear(&mut self) -> bool {
-        self.0.take().is_some()
+        !std::mem::take(&mut self.0).is_empty()
     }
 
     /// Ob gerade ein Clip gezeigt wird.
     pub fn is_active(&self) -> bool {
-        self.0.is_some()
+        !self.0.is_empty()
     }
 
-    /// Der Clip zum Zeichnen.
+    fn find(&self, track: Option<TrackId>) -> Option<Ref<'_, LiveRecording>> {
+        let (_, live) = self.0.iter().find(|(t, _)| *t == track)?;
+        Some(live.borrow())
+    }
+
+    /// Der gemeinsame Clip aller scharfen Spuren.
     pub fn get(&self) -> Option<Ref<'_, LiveRecording>> {
-        self.0.as_ref().map(|live| live.borrow())
+        self.find(None)
+    }
+
+    /// Der Clip zum Zeichnen auf der Spur: ihr eigener, ist sie scharf, sonst der gemeinsame.
+    pub fn on_track(&self, track: TrackId, armed: bool) -> Option<Ref<'_, LiveRecording>> {
+        self.find(Some(track))
+            .or_else(|| self.get().filter(|_| armed))
     }
 }
 
@@ -220,6 +233,7 @@ mod tests {
 
     fn batch(start: u64, lead: u64, peaks: Vec<(f32, f32)>, lost: u64) -> LiveTake {
         LiveTake {
+            track: None,
             start: Tick(start),
             lead_micros: lead,
             wait_micros: Some(0),
@@ -370,6 +384,25 @@ mod tests {
         assert!(!feed.is_active());
         assert!(!feed.clear());
         assert!(shared.is_active(), "a clone drawn this frame stays valid");
+    }
+
+    #[test]
+    fn every_track_grows_its_own_clip() {
+        let mut feed = LiveFeed::default();
+        let (a, b) = (TrackId(1), TrackId(2));
+        for (track, len) in [(a, 4), (b, 4), (a, 2)] {
+            let mut batch = batch(0, 0, vec![(0.0, 0.1); len], 0);
+            batch.track = Some(track);
+            feed.apply(&batch, None);
+        }
+        assert_eq!(feed.on_track(a, false).map(|l| l.len()), Some(6));
+        assert_eq!(feed.on_track(b, true).map(|l| l.len()), Some(4));
+        assert!(feed.on_track(TrackId(3), true).is_none(), "nimmt nicht auf");
+        // Der gemeinsame Clip steht nur auf scharfen Spuren.
+        feed.apply(&batch(0, 0, vec![(0.0, 0.1)], 0), None);
+        assert!(feed.on_track(TrackId(3), true).is_some());
+        assert!(feed.on_track(TrackId(3), false).is_none());
+        assert!(feed.clear() && !feed.is_active());
     }
 
     #[test]

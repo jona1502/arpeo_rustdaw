@@ -165,6 +165,7 @@ fn live(file: &[f32], start: Tick, lead_micros: u64, wait_micros: u64) -> LiveRe
         })
         .collect();
     let batch = LiveTake {
+        track: None,
         start,
         lead_micros,
         wait_micros: Some(wait_micros),

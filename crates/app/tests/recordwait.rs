@@ -348,6 +348,7 @@ fn live(rig: &Rig, name: &str) -> (Option<f64>, Tick, Tick) {
         };
         pairs += b.peaks.len();
         let batch = LiveTake {
+            track: None,
             start: Tick(b.start_tick),
             lead_micros: b.lead_micros,
             wait_micros: b.wait_micros,

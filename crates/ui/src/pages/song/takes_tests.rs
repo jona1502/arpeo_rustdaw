@@ -10,13 +10,13 @@ use rustdaw_model::{
     AssetId, ClipId, Project, Rgb, Take, TakeGroup, TakeGroupId, Tick, Track, TrackId, TrackKind,
 };
 
-use super::super::SongEvent;
+use super::super::{SongEvent, TakeFiles, TakeJob};
 use super::*;
 use crate::history::Edit;
 use crate::song::comp::{fill_gaps, put_at};
 use crate::song::comp_edit::{CompKind, create_group};
 use crate::song::comp_guard::BLOCKED;
-use crate::song::import::{AudioInfo, Probed};
+use crate::song::import::{AudioInfo, Probed, RecordedFile};
 use crate::song::loop_takes::LoopTiming;
 use crate::song::record_place::TakeTiming;
 use crate::theme::Theme;
@@ -247,7 +247,10 @@ fn a_loop_recording_adds_the_takes_in_one_step_and_opens_the_lanes(cx: &mut Test
         lead_seconds: 0.0,
         wait_seconds: 0.0,
     };
-    let done = page.update(cx, |p, cx| p.finish_loop_recording(&file, timing, None, cx));
+    let done = page.update(cx, |p, cx| {
+        let file = RecordedFile::for_armed(&p.project, file);
+        p.finish_loop_recording(&[file], timing, None, cx).is_some()
+    });
     cx.run_until_parked();
     assert!(done);
     let mut after = current(&page, cx);
@@ -282,7 +285,14 @@ fn a_loop_recording_after_a_count_in_skips_the_waiting_time_in_the_file(cx: &mut
     };
     let range = Some((Tick(19_200), Tick(26_880)));
     page.update(cx, |p, cx| {
-        p.finish_recording(vec![file], timing, None, range, cx);
+        let job = TakeJob {
+            files: TakeFiles::Armed(file.path.clone()),
+            timing,
+            punch: None,
+            looped: range,
+            note: None,
+        };
+        p.finish_recording(vec![file], job, cx);
     });
     cx.run_until_parked();
     let after = current(&page, cx);

@@ -84,7 +84,12 @@ pub fn take_to_track(
     let length = to.saturating_sub(from);
     let fades = punch_fades(project, from, length, true, true);
     let mut copy = duplicate_edit(project, track, color)?.track;
-    copy.name = format!("{owner} {}", found.name);
+    // Der Take einer Aufnahme trägt den Namen der Spur schon ("Lead Vocal 03 Take 2").
+    copy.name = if found.name.starts_with(&owner) {
+        found.name.clone()
+    } else {
+        format!("{owner} {}", found.name)
+    };
     copy.take_groups.clear();
     copy.frozen = None;
     copy.mute = false;

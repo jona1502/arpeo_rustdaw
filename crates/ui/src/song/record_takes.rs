@@ -1,14 +1,14 @@
 //! Aus einer Loop Aufnahme wird je scharfer Audio Spur eine Take Gruppe (ADR 0038): alle Takes
-//! sind Ausschnitte derselben Datei, das Comp ist der letzte Take, wo er nichts hat der jüngste
+//! einer Spur sind Ausschnitte derselben Datei, das Comp ist der letzte Take, wo er nichts hat der jüngste
 //! davor.
 
-use rustdaw_model::{Clip, ClipContent, Project, Take, TakeGroup, Tick};
+use rustdaw_model::{Clip, ClipContent, Project, Take, TakeGroup, Tick, TrackId};
 
 use crate::song::comp::fill_gaps;
 use crate::song::comp_edit::{CompEdit, CompKind, create_group};
 use crate::song::import::{
-    AssetInfo, AssetTable, ImportAudioEdit, ImportEntry, Probed, armed_audio_tracks,
-    name_from_path, punch_fades,
+    AssetInfo, AssetTable, AudioInfo, ImportAudioEdit, ImportEntry, Probed, RecordedFile,
+    punch_fades,
 };
 use crate::song::loop_takes::{LoopTiming, loop_takes};
 use crate::timeline::edit::edge_fade_ticks;
@@ -32,28 +32,50 @@ pub fn plan_loop_recording(
     timing: LoopTiming,
     punch: Option<(Tick, Tick)>,
 ) -> Option<LoopRecording> {
-    let armed = armed_audio_tracks(project);
-    let info = probed.result.as_ref().ok()?;
-    if armed.is_empty() {
-        return None;
+    let file = RecordedFile::for_armed(project, probed.clone());
+    plan_loop_recordings(project, assets, &[file], timing, punch)
+}
+
+/// Wie [`plan_loop_recording`] für mehrere Dateien derselben Aufnahme, jede auf ihre Spuren. Die
+/// Durchgänge sind für alle dieselben, die längste Datei gibt sie vor.
+pub fn plan_loop_recordings(
+    project: &mut Project,
+    assets: &mut AssetTable,
+    files: &[RecordedFile],
+    timing: LoopTiming,
+    punch: Option<(Tick, Tick)>,
+) -> Option<LoopRecording> {
+    let mut usable = Vec::new();
+    for file in files {
+        let known = |id: &TrackId| project.track(*id).is_some();
+        let tracks: Vec<TrackId> = file.tracks.iter().copied().filter(known).collect();
+        if let (Ok(info), false) = (&file.probed.result, tracks.is_empty()) {
+            usable.push((file, info, tracks));
+        }
     }
-    let found = loop_takes(project, timing, info.duration_seconds, punch)?;
-    let asset = assets.register(AssetInfo {
-        path: probed.path.clone(),
-        duration_seconds: info.duration_seconds,
-        nominal_ticks: found.nominal_ticks,
-        peaks: info.peaks.clone(),
-        detail: info.detail.clone(),
-    });
+    let duration = usable
+        .iter()
+        .map(|(_, info, _)| info.duration_seconds)
+        .reduce(f64::max)?;
+    let found = loop_takes(project, timing, duration, punch)?;
     let end = found.start.saturating_add(found.length);
+    let mut register = |file: &RecordedFile, info: &AudioInfo| {
+        assets.register(AssetInfo {
+            path: file.probed.path.clone(),
+            duration_seconds: info.duration_seconds,
+            nominal_ticks: found.nominal_ticks,
+            peaks: info.peaks.clone(),
+            detail: info.detail.clone(),
+        })
+    };
     if let [only] = found.takes.as_slice() {
         let start = found.start.saturating_add(only.lead);
         let length = only.length.saturating_sub(only.lead);
         let fades = punch_fades(project, start, length, true, true);
-        let name = name_from_path(&probed.path);
-        let entries = armed
-            .into_iter()
-            .map(|track| ImportEntry {
+        let mut entries = Vec::new();
+        for (file, info, tracks) in usable {
+            let asset = register(file, info);
+            entries.extend(tracks.into_iter().map(|track| ImportEntry {
                 new_track: None,
                 insert_after: None,
                 rename: None,
@@ -63,7 +85,7 @@ pub fn plan_loop_recording(
                     start,
                     length,
                     offset: only.offset,
-                    name: name.clone(),
+                    name: file.clip_name(),
                     color: None,
                     content: ClipContent::Audio {
                         asset,
@@ -73,34 +95,37 @@ pub fn plan_loop_recording(
                     },
                     comp_of: None,
                 },
-            })
-            .collect();
+            }));
+        }
         return Some(LoopRecording::Clip(ImportAudioEdit { entries }));
     }
     // Kurze Blende an jeder Kante, die Takes sind mitten aus einer Datei geschnitten.
     let fade = edge_fade_ticks(project, found.start).min(edge_fade_ticks(project, end));
-    let mut changes = Vec::with_capacity(armed.len());
-    for track in armed {
-        let mut group = TakeGroup {
-            id: project.next_take_group_id(),
-            start: found.start,
-            length: found.length,
-            takes: Vec::with_capacity(found.takes.len()),
-            comp: Vec::new(),
-        };
-        for (i, span) in found.takes.iter().enumerate() {
-            group.takes.push(Take {
-                id: project.next_take_id(),
-                name: format!("Take {}", i + 1),
-                asset,
-                offset: span.offset,
-                lead: span.lead,
-                length: span.length,
-                gain_db: 0.0,
-            });
+    let mut changes = Vec::new();
+    for (file, info, tracks) in usable {
+        let asset = register(file, info);
+        for track in tracks {
+            let mut group = TakeGroup {
+                id: project.next_take_group_id(),
+                start: found.start,
+                length: found.length,
+                takes: Vec::with_capacity(found.takes.len()),
+                comp: Vec::new(),
+            };
+            for (i, span) in found.takes.iter().enumerate() {
+                group.takes.push(Take {
+                    id: project.next_take_id(),
+                    name: take_name(file.name.as_deref(), i + 1),
+                    asset,
+                    offset: span.offset,
+                    lead: span.lead,
+                    length: span.length,
+                    gain_db: 0.0,
+                });
+            }
+            fill_gaps(&mut group, fade);
+            changes.extend(create_group(project, track, group));
         }
-        fill_gaps(&mut group, fade);
-        changes.extend(create_group(project, track, group));
     }
     Some(LoopRecording::Takes(Box::new(CompEdit {
         kind: CompKind::Record,
@@ -109,13 +134,27 @@ pub fn plan_loop_recording(
     })))
 }
 
+/// Name des Takes `number`: "Lead Vocal 03 Take 2", ohne Namen der Aufnahme "Take 2".
+fn take_name(recording: Option<&str>, number: usize) -> String {
+    match recording {
+        Some(recording) => format!("{recording} Take {number}"),
+        None => format!("Take {number}"),
+    }
+}
+
+/// Der Name in der Take Zeile unter der Spur: nur "Take 2", die Spur steht darüber.
+#[must_use]
+pub fn short_take_name(name: &str) -> &str {
+    name.rfind(" Take ").map_or(name, |at| &name[at + 1..])
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
     use crate::history::Edit;
-    use crate::song::import::{AudioInfo, Skip, plan_recording};
+    use crate::song::import::{Skip, plan_recording};
     use rustdaw_model::{Rgb, Track, TrackKind};
 
     /// 120 BPM, Schleife von 1 s bis 5 s.

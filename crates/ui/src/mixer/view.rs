@@ -16,7 +16,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
-use rustdaw_model::{Project, Slot, Track, TrackId};
+use rustdaw_model::{InputChannels, Project, Slot, Track, TrackId};
 use rustdaw_protocol::{Event, MeterTarget};
 
 use crate::chrome::state::{LevelZone, level_zone};
@@ -52,6 +52,7 @@ use crate::theme::Theme;
 use crate::transport::TogglePlay;
 use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
+use crate::widgets::input_meter::InputShow;
 use crate::widgets::slider::{Scale, Slider, SliderEvent, SliderState};
 
 /// Breite der Zeile mit Clip Anzeige und Zahl, so breit wie Fader und Meter zusammen.
@@ -118,6 +119,20 @@ pub enum MixerEvent {
     ToggleMonitor {
         /// Die Spur.
         track: TrackId,
+    },
+    /// Die Wahl des Eingangs einer Spur wurde verlangt, die Shell zeigt die Liste.
+    InputMenu {
+        /// Die Spur.
+        track: TrackId,
+        /// Die Stelle im Fenster.
+        at: Point<Pixels>,
+    },
+    /// Den Eingang einer Spur setzen, `None` nimmt die globale Wahl.
+    Input {
+        /// Die Spur.
+        track: TrackId,
+        /// Der Eingang.
+        input: Option<InputChannels>,
     },
     /// Lautstärke einer Spur in dB, `from` ist der Wert vor diesem Schritt.
     Volume {
@@ -324,6 +339,8 @@ pub struct MixerView {
     project: Arc<Project>,
     /// Die Spuren mit "I", von der Shell gesetzt.
     monitored: HashSet<TrackId>,
+    /// Eingänge des Geräts und Eingangspegel, von der Shell gesetzt.
+    inputs: InputShow,
     theme: Theme,
     /// Pegel, Peak Hold und Clip Anzeigen aller Kanalzüge und des Masters.
     meters: MixerMeters,
@@ -369,6 +386,7 @@ impl MixerView {
             meters: MixerMeters::new(),
             meter_views: HashMap::new(),
             monitored: HashSet::new(),
+            inputs: InputShow::default(),
             faders: HashMap::new(),
             fader_bounds: HashMap::new(),
             pans: HashMap::new(),
@@ -415,6 +433,12 @@ impl MixerView {
                 self.pans.insert(id, slider);
             }
         }
+        cx.notify();
+    }
+
+    /// Übernimmt Eingänge und Eingangspegel von der Shell.
+    pub(crate) fn set_inputs(&mut self, inputs: InputShow, cx: &mut Context<Self>) {
+        self.inputs = inputs;
         cx.notify();
     }
 
@@ -1137,8 +1161,10 @@ impl MixerView {
     }
 
     /// "I" neben M und S: den Eingang der Audio Spur mithören (ADR 0027).
-    fn monitor_button(&self, id: TrackId, cx: &mut Context<Self>) -> impl IntoElement {
+    fn monitor_button(&self, track: &Track, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
+        let id = track.id;
+        let tip = SharedString::from(self.inputs.tip(track));
         let button = div()
             .id(format!("mixer-monitor-{}", id.0))
             .flex()
@@ -1163,8 +1189,21 @@ impl MixerView {
                 .text_color(Hsla::from(t.text))
         };
         button
+            .when(self.inputs.missing(track), |b| {
+                b.border_color(Hsla::from(t.meter_warn))
+            })
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
-            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
+            .hint(move || NameTip(tip.clone(), t))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(MixerEvent::InputMenu {
+                        track: id,
+                        at: e.position,
+                    });
+                }),
+            )
             .on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(MixerEvent::ToggleMonitor { track: id })),
             )
@@ -1368,8 +1407,13 @@ impl MixerView {
                     .child(self.flag_button(track, TrackFlag::Mute, cx))
                     .child(self.flag_button(track, TrackFlag::Solo, cx))
                     .when(crate::monitor::has_monitor_button(track), |row| {
-                        row.child(self.monitor_button(id, cx))
+                        row.child(self.monitor_button(track, cx))
                     }),
+            )
+            .children(
+                self.inputs
+                    .meter(id)
+                    .map(|m| div().w(px(READOUT_W)).child(m)),
             )
             .child(self.meter_readout(MeterTarget::Track(id), strip_meter, cx))
             .child(

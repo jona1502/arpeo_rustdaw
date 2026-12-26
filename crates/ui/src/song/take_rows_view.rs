@@ -99,7 +99,7 @@ pub fn take_row(
                 .truncate()
                 .text_size(px(FONT_CHIP))
                 .text_color(Hsla::from(t.text))
-                .child(take.name.clone()),
+                .child(crate::song::record_takes::short_take_name(&take.name).to_owned()),
         )
         .child(to_track)
         .child(remove);

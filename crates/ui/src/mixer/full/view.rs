@@ -63,6 +63,7 @@ use crate::song::sends::send_targets;
 use crate::song::track_list::rgb_hsla;
 use crate::theme::Theme;
 use crate::widgets::floating::Floating;
+use crate::widgets::input_meter::InputShow;
 use crate::widgets::knob::{KnobSpec, KnobState, Mapping, Unit};
 use crate::widgets::slider::{Scale, SliderState};
 
@@ -287,6 +288,8 @@ pub struct FullMixerView {
     pub inspector: InspectorState,
     /// Spuren mit "I", wie die Shell sie kennt.
     monitored: std::collections::HashSet<TrackId>,
+    /// Eingänge des Geräts und Eingangspegel, von der Shell gesetzt.
+    inputs: InputShow,
 }
 
 impl EventEmitter<FullMixerEvent> for FullMixerView {}
@@ -329,6 +332,7 @@ impl FullMixerView {
             scroll: ScrollHandle::new(),
             inspector: InspectorState::default(),
             monitored: std::collections::HashSet::new(),
+            inputs: InputShow::default(),
         }
     }
 
@@ -391,6 +395,17 @@ impl FullMixerView {
         self.filter = resolve_filter(&self.project, self.filter);
         self.bus = resolve_bus(&self.project, self.bus);
         cx.notify();
+    }
+
+    /// Übernimmt Eingänge und Eingangspegel von der Shell.
+    pub(crate) fn set_inputs(&mut self, inputs: InputShow, cx: &mut Context<Self>) {
+        self.inputs = inputs;
+        cx.notify();
+    }
+
+    /// Eingänge des Geräts und Eingangspegel.
+    pub(super) fn inputs(&self) -> &InputShow {
+        &self.inputs
     }
 
     /// Übernimmt die Spuren mit "I" von der Shell.
@@ -1501,8 +1516,10 @@ impl FullMixerView {
     }
 
     /// "I" neben dem Aufnahme Knopf: den Eingang der Audio Spur mithören (ADR 0027).
-    fn monitor_button(&self, id: TrackId, cx: &mut Context<Self>) -> AnyElement {
+    fn monitor_button(&self, track: &Track, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let id = track.id;
+        let tip = SharedString::from(self.inputs.tip(track));
         let on = self.monitored.contains(&id);
         let button = div()
             .id(SharedString::from(format!("fm-i-{}", id.0)))
@@ -1533,7 +1550,18 @@ impl FullMixerView {
         };
         button
             .child("I")
-            .hint(move || NameTip(crate::monitor::MONITOR_TIP.into(), t))
+            .when(self.inputs.missing(track), |b| {
+                b.border_color(Hsla::from(t.meter_warn))
+            })
+            .hint(move || NameTip(tip.clone(), t))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let at = e.position;
+                    this.emit_mixer(MixerEvent::InputMenu { track: id, at }, cx);
+                }),
+            )
             .hover(|s| s.border_color(Hsla::from(t.border_strong)))
             .into_any_element()
     }
@@ -1597,6 +1625,7 @@ impl FullMixerView {
             .gap(px(SECTION_GAP))
             .w(px(STRIP_W))
             .h(px(fixed_height(sections(self.tab)) + self.fader_h))
+            .relative()
             .py(px(STRIP_PAD - SELECTED_BORDER))
             .rounded(px(FIELD_RADIUS))
             .border(px(SELECTED_BORDER))
@@ -1650,6 +1679,15 @@ impl FullMixerView {
             .child(self.pan(track, cx))
             .child(self.value_box(db_label(track.volume_db)))
             .child(self.fader_block(FaderKey::Track(id), meter, cx))
+            // Im Abstand über den Knöpfen, die Höhe des Kanalzugs bleibt gleich.
+            .children(self.inputs.meter(id).map(|m| {
+                div()
+                    .absolute()
+                    .bottom(px(STRIP_PAD + BUTTONS_H + 2.0))
+                    .left(px(8.0))
+                    .right(px(8.0))
+                    .child(m)
+            }))
             .child(
                 div()
                     .flex()
@@ -1664,7 +1702,7 @@ impl FullMixerView {
                     .child(self.flag_button(track, TrackFlag::Solo, cx))
                     .child(self.flag_button(track, TrackFlag::RecArm, cx))
                     .when(crate::monitor::has_monitor_button(track), |row| {
-                        row.child(self.monitor_button(id, cx))
+                        row.child(self.monitor_button(track, cx))
                     }),
             )
     }

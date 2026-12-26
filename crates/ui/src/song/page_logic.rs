@@ -1,5 +1,5 @@
 //! Kleine Entscheidungen der Song Seite ohne gpui: Tasten im Namensfeld, Hover am Lautstärke
-//! Regler, Clipname für die Dehnen Anfrage und der Statustext einer Aufnahme.
+//! Regler, Clipname für die Dehnen Anfrage und Statustexte einer Aufnahme ohne Clip.
 
 use rustdaw_model::{ClipId, Project, TrackId};
 
@@ -61,17 +61,15 @@ pub fn clip_name(project: &Project, clip: ClipId) -> String {
         .unwrap_or_default()
 }
 
-/// Der Statustext nach einer Aufnahme: `tracks` ist die Zahl der angelegten Spuren, `None` wenn
-/// nichts angelegt wurde, `punch` ob ein Punch Bereich galt.
-pub fn recording_status(tracks: Option<usize>, punch: bool) -> String {
-    match tracks {
-        Some(tracks) => format!("Aufnahme auf {tracks} Spur(en) angelegt"),
-        None if punch => {
-            "Aufnahme nicht angelegt: sie erreicht den Punch Bereich nicht, die Datei bleibt"
-                .to_owned()
-        }
-        None => "Aufnahme nicht angelegt: keine scharfe Audio Spur oder Datei unlesbar".to_owned(),
+/// Der Statustext, wenn aus einer Aufnahme kein Clip wurde, `punch` ob ein Punch Bereich galt.
+/// Was entstand, sagt [`crate::song::record_status::landed_status`].
+pub fn recording_status(punch: bool) -> String {
+    if punch {
+        "Kein Clip: die Aufnahme erreicht den Punch Bereich nicht, die Datei bleibt"
+    } else {
+        "Kein Clip: die Spur ist nicht mehr da oder scharf, oder die Datei ist unlesbar"
     }
+    .to_owned()
 }
 
 /// Meldung nach einer Aufnahme, während der die Songposition nie lief (Stopp im Vorzähler oder
@@ -158,16 +156,8 @@ mod tests {
 
     #[test]
     fn recording_status_names_the_reason_when_nothing_was_created() {
-        assert_eq!(
-            recording_status(Some(2), false),
-            "Aufnahme auf 2 Spur(en) angelegt"
-        );
-        assert_eq!(
-            recording_status(Some(1), true),
-            "Aufnahme auf 1 Spur(en) angelegt"
-        );
-        assert!(recording_status(None, true).contains("Punch Bereich"));
-        assert!(recording_status(None, false).contains("keine scharfe Audio Spur"));
+        assert!(recording_status(true).contains("Punch Bereich"));
+        assert!(recording_status(false).contains("unlesbar"));
         let path = std::path::Path::new("/r/rec-1.wav");
         let text = recording_not_played_status(path, None);
         assert!(text.ends_with("/r/rec-1.wav") && text.contains("lief noch nicht"));

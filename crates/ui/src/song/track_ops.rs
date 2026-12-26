@@ -513,6 +513,8 @@ pub enum TrackMenuItem {
     Delete,
     /// Das schwebende Fenster mit allen Einstellungen der Spur öffnen.
     Settings,
+    /// Den Eingang der Audio Spur wählen (ADR 0027).
+    Input,
     /// Spur offline rendern und die Datei statt Clips und Inserts spielen (ADR 0043).
     Freeze,
     /// Die eingefrorene Spur wieder live spielen.
@@ -538,6 +540,7 @@ impl TrackMenuItem {
             Self::Duplicate => "Duplizieren",
             Self::Delete => "Löschen",
             Self::Settings => "Spur Einstellungen\u{2026}",
+            Self::Input => "Eingang wählen\u{2026}",
             Self::Freeze => "Spur einfrieren",
             Self::Unfreeze => "Auftauen",
             Self::ShowAutomation => "Automation zeigen",
@@ -545,6 +548,14 @@ impl TrackMenuItem {
             Self::ShowTakes => "Takes zeigen",
             Self::HideTakes => "Takes verbergen",
         }
+    }
+
+    /// Setzt bei einer Audio Spur "Eingang wählen" hinter die Einstellungen.
+    pub fn with_input(mut items: Vec<TrackMenuItem>, audio: bool) -> Vec<TrackMenuItem> {
+        if let (true, Some(at)) = (audio, items.iter().position(|i| *i == Self::Settings)) {
+            items.insert(at + 1, Self::Input);
+        }
+        items
     }
 
     /// Hängt für eine Spur mit Takes den Eintrag zum Auf- oder Zuklappen an. `shown`: `None`

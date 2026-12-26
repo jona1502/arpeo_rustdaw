@@ -7,6 +7,7 @@ pub mod caret;
 pub mod checkbox;
 pub mod dropdown;
 pub mod floating;
+pub mod input_meter;
 pub mod knob;
 pub mod mini_meter;
 pub mod segmented;

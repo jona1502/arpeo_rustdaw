@@ -20,6 +20,7 @@ use crate::song::colors::set_color_edit;
 use crate::song::inserts::{self, SetSlotEdit};
 use crate::song::plugin_choice::{self, copy_slot};
 use crate::song::sends::{self, SetSendEdit};
+use crate::song::track_input::{self, SetInputEdit};
 use crate::song::track_ops::{RenameTrackEdit, rename_edit};
 
 /// Ein Edit aus dem Mixer.
@@ -47,6 +48,8 @@ pub enum MixerEdit {
     Master(SetMasterSlotEdit),
     /// Ausgang einer Spur.
     Output(SetOutputEdit),
+    /// Eingang einer Spur.
+    Input(SetInputEdit),
 }
 
 impl MixerEdit {
@@ -87,6 +90,7 @@ impl MixerEdit {
             }
             // Das Effektfenster und die Auswahl sind Oberfläche, kein Projekt Edit.
             MixerEvent::ToggleMonitor { .. }
+            | MixerEvent::InputMenu { .. }
             | MixerEvent::OpenChains { .. }
             | MixerEvent::MidiMenu { .. }
             | MixerEvent::OpenEffect { .. }
@@ -136,6 +140,9 @@ impl MixerEdit {
             MixerEvent::MasterBypass { slot } => {
                 MixerEdit::Master(master::master_bypass_edit(project, slot)?)
             }
+            MixerEvent::Input { track, input } => {
+                MixerEdit::Input(track_input::input_edit(project, track, input)?)
+            }
             MixerEvent::Output { track, output } => {
                 MixerEdit::Output(output::output_edit(project, track, output)?)
             }
@@ -161,6 +168,7 @@ impl MixerEdit {
             MixerEdit::MoveEffect(e) => e,
             MixerEdit::Master(e) => e,
             MixerEdit::Output(e) => e,
+            MixerEdit::Input(e) => e,
         }
     }
 }

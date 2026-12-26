@@ -65,6 +65,8 @@ pub struct RowUi<'a> {
     pub frozen: Option<&'a std::collections::HashSet<TrackId>>,
     /// Die Spuren mit "I" (Eingang mithören), `None` heißt: keine.
     pub monitored: Option<&'a std::collections::HashSet<TrackId>>,
+    /// Eingänge des Geräts und Eingangspegel.
+    pub(crate) inputs: Option<&'a crate::widgets::input_meter::InputShow>,
     /// Die Spuren mit gezeigten Automation Zeilen, `None` heißt: keine.
     pub lanes: Option<&'a LanesShown>,
     /// Die Parameter der Plugins für die Namen der Lanes, `None` heißt: keine bekannt.
@@ -233,11 +235,13 @@ pub fn context_menu(
     blocked: bool,
     automation: bool,
     takes: Option<bool>,
+    audio: bool,
     t: &Theme,
     cx: &mut Context<SongPage>,
 ) -> AnyElement {
     let t = *t;
-    let items = TrackMenuItem::with_takes(TrackMenuItem::for_track(frozen, automation), takes)
+    let items = TrackMenuItem::with_input(TrackMenuItem::for_track(frozen, automation), audio);
+    let items = TrackMenuItem::with_takes(items, takes)
         .into_iter()
         .enumerate()
         .map(|(i, item)| {

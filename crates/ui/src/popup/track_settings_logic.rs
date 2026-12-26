@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use rustdaw_model::{Project, Rgb, SEND_SLOTS, Slot, Track, TrackId, TrackKind};
+use rustdaw_model::{InputChannels, Project, Rgb, SEND_SLOTS, Slot, Track, TrackId, TrackKind};
 
 use crate::history::TrackFlag;
 use crate::mixer::output::{OutputOption, output_options};
@@ -87,6 +87,8 @@ pub struct TrackSettingsInfo {
     pub has_monitor: bool,
     /// "I" ist an.
     pub monitor: bool,
+    /// Eingang der Spur, `None` nimmt die globale Wahl.
+    pub input: Option<InputChannels>,
     /// Beschriftung des Ausgangs.
     pub output_label: String,
     /// Wählbare Ausgänge (ohne gesperrte), die aktuelle Wahl steht in `output_selected`.
@@ -174,6 +176,7 @@ pub fn info(
         rec_arm: t.rec_arm,
         has_monitor: crate::monitor::has_monitor_button(t),
         monitor,
+        input: t.input,
         output_label,
         outputs,
         output_selected,

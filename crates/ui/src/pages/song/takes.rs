@@ -10,55 +10,48 @@ use crate::song::colors::next_free_color;
 use crate::song::comp_actions::{change_comp, dissolve, remove_take, take_to_track};
 use crate::song::comp_edit::{CompEdit, CompKind};
 use crate::song::comp_guard::BLOCKED;
-use crate::song::import::Probed;
+use crate::song::import::RecordedFile;
 use crate::song::loop_takes::LoopTiming;
-use crate::song::record_takes::{LoopRecording, plan_loop_recording};
+use crate::song::record_takes::{LoopRecording, plan_loop_recordings};
 
 impl SongPage {
-    /// Legt die Takes einer Loop Aufnahme an. `false`, wenn alles wie ohne Schleife bleibt:
-    /// dann ist nichts geschehen.
+    /// Legt die Takes einer Loop Aufnahme an und liefert, was die Meldung dazu sagt. `None`, wenn
+    /// alles wie ohne Schleife bleibt: dann ist nichts geschehen.
     pub(super) fn finish_loop_recording(
         &mut self,
-        file: &Probed,
+        files: &[RecordedFile],
         timing: LoopTiming,
         punch: Option<(Tick, Tick)>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let plan = plan_loop_recording(
+    ) -> Option<String> {
+        let plan = plan_loop_recordings(
             &mut self.project,
             &mut self.assets.borrow_mut(),
-            file,
+            files,
             timing,
             punch,
         );
-        let text = match plan {
-            Some(LoopRecording::Takes(edit)) => {
+        Some(match plan? {
+            LoopRecording::Takes(edit) => {
                 edit.apply_project(&mut self.project);
                 let takes = edit
                     .changes
                     .first()
                     .and_then(|c| c.after.group.as_ref())
                     .map_or(0, |(_, g)| g.takes.len());
-                let text = format!("Aufnahme: {takes} Takes, im Comp liegt der letzte");
                 // Die neuen Takes liegen aufgeklappt unter ihrer Spur.
                 for change in &edit.changes {
                     self.lanes_shown.show_takes(change.track);
                 }
                 cx.emit(SongEvent::CompEdit(edit));
-                text
+                format!("{takes} Takes, im Comp liegt der letzte")
             }
-            Some(LoopRecording::Clip(edit)) => {
+            LoopRecording::Clip(edit) => {
                 edit.apply_project(&mut self.project);
                 cx.emit(SongEvent::ImportAudio(Box::new(edit)));
-                "Aufnahme: nur ein ganzer Durchgang, ein Clip ohne Takes".to_owned()
+                "Nur ein ganzer Durchgang, ein Clip ohne Takes".to_owned()
             }
-            None => return false,
-        };
-        // Der echte Clip steht jetzt, die wachsende Anzeige geht.
-        self.clear_live_take(cx);
-        cx.emit(SongEvent::Status(text));
-        self.project_edited(cx);
-        true
+        })
     }
 }
 

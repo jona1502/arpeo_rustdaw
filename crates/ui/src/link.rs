@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use rustdaw_model::{KeyMode, ParamId, Tick, TrackId};
+use rustdaw_model::{InputChannels, KeyMode, ParamId, Tick, TrackId};
 use rustdaw_protocol::{Command, Event};
 
 use crate::fx_params::FxKind;
@@ -21,8 +21,11 @@ pub const MASTER_VOLUME: ParamId = ParamId(u32::MAX - 1);
 /// Was die Oberfläche mit einer fertigen Datei tut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Landing {
-    /// Auf jede scharfe Audio Spur legen, ab `start` (die Aufnahme vom Eingang, ADR 0027).
+    /// Die eine Datei auf jede scharfe Audio Spur legen, ab `start` (ADR 0027).
     Armed,
+    /// Je Spur ihre eigene Datei, alle ab `start` (Eingang je Spur, ADR 0027). Der Pfad der
+    /// [`Recorded`] ist der der ersten Datei.
+    Tracks(Vec<TrackFile>),
     /// Auf eine neue Audio Spur dieses Namens legen, sodass der Clip bei `start` endet (der
     /// Audio Logger bei laufender Wiedergabe, ADR 0030).
     NewTrackEnding(String),
@@ -31,6 +34,82 @@ pub enum Landing {
     NewTrackStarting(String),
     /// Nur sichern und den Pfad melden.
     SavedOnly,
+}
+
+/// Eine Spur, die aufnehmen soll (ADR 0027, Nachtrag Eingang je Spur).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordTrack {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Name der Spur, daraus wird der Name der Datei und des Clips.
+    pub name: String,
+    /// Eingang der Spur, `None` nimmt die globale Wahl.
+    pub input: Option<InputChannels>,
+    /// Kleinste laufende Nummer, die im Projekt noch frei ist.
+    pub number: u32,
+}
+
+/// Eine Spur, deren Eingang gerade gebraucht wird: sie ist scharf oder wird mitgehört.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputRoute {
+    /// Index in `Project::tracks`, wie bei [`EngineLink::set_monitor`].
+    pub index: usize,
+    /// Die Spur.
+    pub track: TrackId,
+    /// Eingang der Spur, `None` nimmt die globale Wahl.
+    pub input: Option<InputChannels>,
+}
+
+/// Die aufgenommene Datei einer Spur.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackFile {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Die Datei.
+    pub path: PathBuf,
+    /// Name des Clips, etwa "Lead Vocal 03".
+    pub name: String,
+    /// Was am Eingang ankam.
+    pub heard: Heard,
+}
+
+/// Was während einer Aufnahme am Eingang ankam.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Heard {
+    /// Signal, nichts Auffälliges.
+    #[default]
+    Signal,
+    /// Die ganze Zeit kein Signal.
+    Silence,
+    /// Eine Stereo Aufnahme, bei der über Sekunden nur eine Seite etwas hatte.
+    OneSide {
+        /// Die belegte Seite, 0 links, 1 rechts.
+        side: u16,
+        /// Der Eingang dieser Seite als Mono Wahl.
+        input: InputChannels,
+    },
+}
+
+/// Die Eingänge des gewählten Geräts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputPorts {
+    /// Zahl der Eingänge.
+    pub count: u16,
+    /// Namen der Eingänge, soweit das Gerät welche nennt, sonst leer.
+    pub names: Vec<String>,
+    /// Die globale Wahl, wie sie auf diesem Gerät gilt.
+    pub global: InputChannels,
+}
+
+/// Spitzenpegel am Eingang einer Spur seit dem letzten Abruf, linear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InputPeak {
+    /// Die Spur.
+    pub track: TrackId,
+    /// Links.
+    pub left: f32,
+    /// Rechts, bei einem Mono Eingang gleich links.
+    pub right: f32,
 }
 
 /// Eine beendete Aufnahme (ADR 0027): die WAV Datei und wo sie beginnt.
@@ -55,6 +134,8 @@ pub struct Recorded {
 /// Nur Anzeige: nichts davon gelangt ins Projekt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveTake {
+    /// Die Spur, `None` für alle scharfen Audio Spuren.
+    pub track: Option<TrackId>,
     /// Songposition des ersten Eingabe Callbacks (ohne Latenzausgleich).
     pub start: Tick,
     /// Um so viele Mikrosekunden beginnt der Clip früher (Latenzausgleich).
@@ -150,9 +231,12 @@ pub trait EngineLink: 'static {
     /// `sink`. Ohne neue Ereignisse wird `sink` nicht aufgerufen.
     fn poll(&mut self, sink: &mut dyn FnMut(Event));
 
-    /// Beginnt die Aufnahme vom Eingabegerät (ADR 0027). Die Startposition liest die Engine
-    /// in diesem Moment. Wer nicht aufnehmen kann, ignoriert es (Voreinstellung).
-    fn start_recording(&mut self) {}
+    /// Beginnt die Aufnahme vom Eingabegerät (ADR 0027), je Spur in `tracks` eine Datei von ihrem
+    /// Eingang. Die Startposition liest die Engine in diesem Moment. Wer nicht aufnehmen kann,
+    /// ignoriert es (Voreinstellung).
+    fn start_recording(&mut self, tracks: Vec<RecordTrack>) {
+        let _ = tracks;
+    }
 
     /// Beginnt die Aufnahme des Masters statt des Eingangs (Resampling, ADR 0030). Die Datei
     /// kommt über [`Self::take_recordings`] mit [`Landing::NewTrackStarting`], beendet wird mit
@@ -177,11 +261,11 @@ pub trait EngineLink: 'static {
         None
     }
 
-    /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme, `None` ohne
-    /// Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
+    /// Die seit dem letzten Aufruf neu berechneten Spitzen der laufenden Aufnahme, je Spur eine,
+    /// leer ohne Aufnahme oder bevor der erste Block ankam. Wer sie nicht liefert, ignoriert es
     /// (Voreinstellung).
-    fn poll_live_take(&mut self) -> Option<LiveTake> {
-        None
+    fn poll_live_takes(&mut self) -> Vec<LiveTake> {
+        Vec::new()
     }
 
     /// Wählt den Insert Platz, dessen Spektrum ein EQ Fenster zeigt, `None` schaltet den Abgriff
@@ -250,6 +334,28 @@ pub trait EngineLink: 'static {
     /// nicht monitoren kann, ignoriert es (Voreinstellung).
     fn set_monitor(&mut self, track: usize, on: bool) {
         let _ = (track, on);
+    }
+
+    /// Die Spuren, deren Eingang gebraucht wird (scharf oder mitgehört), ersetzt den vorigen
+    /// Aufruf. Solange es welche gibt, ist das Eingabegerät offen und misst
+    /// [`Self::take_input_peaks`]. Die Oberfläche ruft es nur bei einer Änderung auf, vor
+    /// [`Self::set_monitor`]. Wer keinen Eingang hat, ignoriert es (Voreinstellung).
+    fn set_inputs(&mut self, routes: &[InputRoute]) {
+        let _ = routes;
+    }
+
+    /// Spitzenpegel am Eingang der Spuren aus [`Self::set_inputs`] seit dem letzten Aufruf, leer
+    /// ohne offenes Gerät. Wer nichts misst, ignoriert es (Voreinstellung).
+    fn take_input_peaks(&mut self) -> Vec<InputPeak> {
+        Vec::new()
+    }
+
+    /// Fragt die Eingänge des gewählten Geräts neu ab, im Hintergrund.
+    fn request_input_ports(&mut self) {}
+
+    /// Die zuletzt abgefragten Eingänge, `None`, solange sie nicht bekannt sind.
+    fn input_ports(&self) -> Option<InputPorts> {
+        None
     }
 
     /// Spielt eine Live Note auf dem Instrument der Spur (Tastaturklavier, MIDI Eingang), auch
@@ -336,6 +442,11 @@ mod recording {
         queued: VecDeque<Event>,
         loop_ranges: Vec<Option<(Tick, Tick)>>,
         monitors: Vec<(usize, bool)>,
+        inputs: Vec<Vec<InputRoute>>,
+        input_peaks: Vec<InputPeak>,
+        ports: Option<InputPorts>,
+        port_requests: usize,
+        record_tracks: Vec<Vec<RecordTrack>>,
         live: Vec<LiveMsg>,
         targets: Vec<Option<usize>>,
         played: Vec<(u8, u8)>,
@@ -453,6 +564,31 @@ mod recording {
             self.0.borrow().monitors.clone()
         }
 
+        /// Die Aufrufe von `set_inputs` in Reihenfolge.
+        pub(crate) fn inputs(&self) -> Vec<Vec<InputRoute>> {
+            self.0.borrow().inputs.clone()
+        }
+
+        /// Stellt Pegel für `take_input_peaks` bereit.
+        pub(crate) fn push_input_peak(&self, peak: InputPeak) {
+            self.0.borrow_mut().input_peaks.push(peak);
+        }
+
+        /// Was `input_ports` liefert.
+        pub(crate) fn set_input_ports(&self, ports: Option<InputPorts>) {
+            self.0.borrow_mut().ports = ports;
+        }
+
+        /// Wie oft die Eingänge abgefragt wurden.
+        pub(crate) fn port_requests(&self) -> usize {
+            self.0.borrow().port_requests
+        }
+
+        /// Die Spuren je Aufruf von `start_recording`.
+        pub(crate) fn record_tracks(&self) -> Vec<Vec<RecordTrack>> {
+            self.0.borrow().record_tracks.clone()
+        }
+
         /// Die Aufrufe von `start_recording` und `stop_recording` in Reihenfolge.
         pub(crate) fn record_calls(&self) -> Vec<&'static str> {
             self.0.borrow().record_calls.clone()
@@ -478,7 +614,7 @@ mod recording {
             self.0.borrow_mut().recorded.push(recorded);
         }
 
-        /// Stellt Spitzen der laufenden Aufnahme für `poll_live_take` bereit.
+        /// Stellt Spitzen der laufenden Aufnahme für `poll_live_takes` bereit.
         pub(crate) fn push_live_take(&self, take: LiveTake) {
             self.0.borrow_mut().live_takes.push_back(take);
         }
@@ -533,6 +669,22 @@ mod recording {
             self.0.borrow_mut().monitors.push((track, on));
         }
 
+        fn set_inputs(&mut self, routes: &[InputRoute]) {
+            self.0.borrow_mut().inputs.push(routes.to_vec());
+        }
+
+        fn take_input_peaks(&mut self) -> Vec<InputPeak> {
+            std::mem::take(&mut self.0.borrow_mut().input_peaks)
+        }
+
+        fn request_input_ports(&mut self) {
+            self.0.borrow_mut().port_requests += 1;
+        }
+
+        fn input_ports(&self) -> Option<InputPorts> {
+            self.0.borrow().ports.clone()
+        }
+
         fn live_note(&mut self, msg: LiveMsg) {
             self.0.borrow_mut().live.push(msg);
         }
@@ -559,8 +711,10 @@ mod recording {
             inner.learning = learning;
         }
 
-        fn start_recording(&mut self) {
-            self.0.borrow_mut().record_calls.push("start");
+        fn start_recording(&mut self, tracks: Vec<RecordTrack>) {
+            let mut inner = self.0.borrow_mut();
+            inner.record_calls.push("start");
+            inner.record_tracks.push(tracks);
         }
 
         fn start_master_recording(&mut self) {
@@ -573,8 +727,8 @@ mod recording {
             inner.record_calls.push("stop");
         }
 
-        fn poll_live_take(&mut self) -> Option<LiveTake> {
-            self.0.borrow_mut().live_takes.pop_front()
+        fn poll_live_takes(&mut self) -> Vec<LiveTake> {
+            self.0.borrow_mut().live_takes.drain(..).collect()
         }
 
         fn set_analyzer(&mut self, target: Option<(InsertOwner, usize)>) {
