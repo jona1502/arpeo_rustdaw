@@ -187,6 +187,8 @@ fn typing_searches_at_once_and_enter_takes_the_first_hit(cx: &mut TestAppContext
     t.cx.run_until_parked();
     assert_eq!(t.probe.sent().len(), sent, "die Leertaste spielt nicht");
     assert!(!t.sees("effect-menu-folder-EQ"));
+    let caret = t.cx.debug_bounds("caret").expect("Schreibmarke");
+    assert!(caret.size.height > px(8.0) && caret.size.width < px(3.0));
     t.keys("enter");
     let key = t.key(0);
     assert_eq!(t.name(key).as_deref(), Some("Soft Clip"));

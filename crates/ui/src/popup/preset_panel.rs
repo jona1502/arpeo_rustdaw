@@ -18,6 +18,7 @@ use crate::assets::{Icon, icon};
 use crate::design::{FIELD_RADIUS, FONT_CHIP, FONT_SMALL, POPUP_RADIUS};
 use crate::fx_presets::{Preset, PresetEntry, PresetList, clean_name};
 use crate::theme::Theme;
+use crate::widgets::caret::typed;
 use crate::widgets::field_bg;
 
 /// Breite der Liste in Pixeln.
@@ -464,11 +465,15 @@ impl<T: PresetEntry> PresetPanel<T> {
         let focused = self.focus.is_focused(window);
         let empty = self.name.is_empty();
         let shown = match (empty, focused) {
-            (true, false) => "Name".to_owned(),
-            (_, true) => format!("{}▏", self.name),
-            _ => self.name.clone(),
+            (true, false) => one_line("Name".to_owned()),
+            (_, true) => typed(self.name.clone()),
+            _ => one_line(self.name.clone()),
         };
-        let field = one_line(shown)
+        let field = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .child(shown)
             .debug_selector(|| "preset-name".into())
             .flex()
             .items_center()

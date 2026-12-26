@@ -223,6 +223,81 @@ fn flac_files_hold_the_samples_of_the_wav_files() {
     assert_eq!(names(&dir.join("out")).len(), 6);
 }
 
+/// Ein gestelltes `lame` schreibt, was es bekommt, in die Datei.
+#[cfg(unix)]
+fn with_fake_lame(dir: &Path, script: &str) -> FileExporter {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("lame");
+    std::fs::write(&path, format!("#!/bin/sh\nfor out; do :; done\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    FileExporter::new(None).with_programs(bin.into())
+}
+
+#[cfg(unix)]
+#[test]
+fn mp3_files_and_stems_appear_under_their_names_or_not_at_all() {
+    let dir = tmp("mp3");
+    let mut r = request(&dir, tone);
+    r.settings.stems = true;
+    r.settings.set_format(ExportFormat::Mp3);
+    let progress = ExportProgress::new();
+    let exporter = with_fake_lame(&dir, "cat > \"$out\"");
+    assert_eq!(exporter.missing(ExportFormat::Mp3), None);
+    let files = exporter.export(&r, &progress).unwrap();
+    assert_eq!(progress.get(), 1.0);
+    let want = [
+        "Lied 48kHz 320kbit - 01 a.mp3",
+        "Lied 48kHz 320kbit - 02 Bass_Sub.mp3",
+        "Lied 48kHz 320kbit.mp3",
+    ];
+    assert_eq!(names(&dir.join("out")), want);
+    // 24 Bit Stereo, eine Sekunde.
+    assert_eq!(std::fs::metadata(&files[0]).unwrap().len(), 48_000 * 6);
+
+    r.settings.dir = dir.join("fehler");
+    let exporter = with_fake_lame(&dir, "echo halb > \"$out\"; echo Grund >&2; exit 1");
+    let err = exporter.export(&r, &ExportProgress::new()).unwrap_err();
+    assert!(err.contains("Grund"), "{err}");
+    assert!(names(&dir.join("fehler")).is_empty());
+
+    // Abbruch, während das Programm läuft.
+    r.settings.dir = dir.join("abbruch");
+    let started = dir.join("los");
+    let script = format!(
+        "echo halb > \"$out\"; : > '{}'; exec sleep 60",
+        started.display()
+    );
+    let exporter = with_fake_lame(&dir, &script);
+    let progress = ExportProgress::new();
+    let stop = progress.clone();
+    let watch = std::thread::spawn(move || {
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.cancel();
+    });
+    let err = exporter.export(&r, &progress).unwrap_err();
+    watch.join().unwrap();
+    assert_eq!(err, "Abgebrochen");
+    assert!(names(&dir.join("abbruch")).is_empty());
+}
+
+#[test]
+fn without_a_program_mp3_says_what_to_install() {
+    let dir = tmp("no-mp3");
+    let exporter = FileExporter::new(None).with_programs(dir.clone().into());
+    let hint = exporter.missing(ExportFormat::Mp3).expect("Hinweis");
+    assert_eq!(hint, "MP3 braucht das Paket lame: sudo pacman -S lame");
+    assert_eq!(exporter.missing(ExportFormat::Wav), None);
+    let mut r = request(&dir, tone);
+    r.settings.set_format(ExportFormat::Mp3);
+    assert_eq!(exporter.export(&r, &ExportProgress::new()), Err(hint));
+    r.settings.sample_rate = 96_000;
+    assert!(exporter.export(&r, &ExportProgress::new()).is_err());
+}
+
 #[test]
 fn a_cancelled_or_refused_export_leaves_nothing() {
     let dir = tmp("nothing");

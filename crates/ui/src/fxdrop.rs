@@ -126,8 +126,8 @@ pub fn effect_index(project: &Project, source: FxSource) -> Option<usize> {
 ///
 /// Ein Effekt aus dem Browser und ein Platz einer anderen Spur werden kopiert, mit `ctrl`
 /// wandert der Platz stattdessen in einem Schritt, samt Automation. Ein belegter Zielplatz oder ein
-/// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur auf einen Platz
-/// ordnet der Drop um, auf den Kopf der Spur selbst tut er nichts. Ein Instrument geht nur auf
+/// Ziel ohne Platz nimmt den ersten freien. Mit `ctrl` innerhalb einer Spur oder des Masters auf
+/// einen Platz ordnet der Drop um, auf den Kopf selbst tut er nichts. Ein Instrument geht nur auf
 /// eine MIDI Spur.
 pub fn plan_drop(
     project: &Project,
@@ -158,12 +158,9 @@ pub fn plan_drop(
     if ctrl && same_owner {
         return match (drag.source, target) {
             (
-                FxSource::Slot {
-                    owner: FxOwner::Track(track),
-                    slot: from,
-                },
-                FxTarget::Slot(_, to),
-            ) if from != to => vec![MixerEvent::MoveInsert { track, from, to }],
+                FxSource::Slot { owner, slot: from },
+                FxTarget::Slot(_, to) | FxTarget::MasterSlot(to),
+            ) if from != to => vec![MixerEvent::MoveInsert { owner, from, to }],
             _ => Vec::new(),
         };
     }
@@ -525,13 +522,35 @@ mod tests {
         assert_eq!(
             plan_drop(&p, &src, FxTarget::Slot(a, 4), true),
             [MixerEvent::MoveInsert {
-                track: a,
+                owner: FxOwner::Track(a),
                 from: 0,
                 to: 4
             }]
         );
         assert!(plan_drop(&p, &src, FxTarget::Track(a), true).is_empty());
         assert!(plan_drop(&p, &src, FxTarget::Slot(a, 0), true).is_empty());
+    }
+
+    #[test]
+    fn ctrl_inside_the_master_reorders_like_on_a_track() {
+        let (mut p, _, _) = two_tracks();
+        p.master_inserts[0] = Slot::built_in("Comp");
+        let src = from_slot(FxOwner::Master, 0);
+        assert_eq!(
+            plan_drop(&p, &src, FxTarget::MasterSlot(4), true),
+            [MixerEvent::MoveInsert {
+                owner: FxOwner::Master,
+                from: 0,
+                to: 4
+            }]
+        );
+        assert!(plan_drop(&p, &src, FxTarget::Master, true).is_empty());
+        assert!(plan_drop(&p, &src, FxTarget::MasterSlot(0), true).is_empty());
+        // Ohne Strg bleibt es eine Kopie.
+        assert!(matches!(
+            plan_drop(&p, &src, FxTarget::MasterSlot(4), false)[..],
+            [MixerEvent::MasterInsert { slot: 4, .. }]
+        ));
     }
 
     #[test]

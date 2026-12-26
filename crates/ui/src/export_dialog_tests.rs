@@ -96,3 +96,41 @@ fn a_failure_returns_to_the_form_and_escape_closes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert_eq!(events.borrow().last(), Some(&ExportDialogEvent::Close));
 }
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx.debug_bounds(id).expect(id).center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn mp3_offers_bitrates_and_only_its_sample_rates(cx: &mut TestAppContext) {
+    let (view, _, cx) = dialog(cx, "/x");
+    click(cx, "export-rate-2");
+    click(cx, "export-format-2");
+    assert!(cx.debug_bounds("export-rate-2").is_none(), "kein 96 kHz");
+    assert!(cx.debug_bounds("export-depth-0").is_none());
+    click(cx, "export-bitrate-2");
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.settings().file_name(), "Lied 48kHz 192kbit.mp3");
+    });
+    click(cx, "export-format-0");
+    assert!(cx.debug_bounds("export-bitrate-0").is_none());
+    assert!(cx.debug_bounds("export-depth-0").is_some());
+}
+
+#[gpui::test]
+fn a_missing_format_is_shown_but_cannot_be_chosen(cx: &mut TestAppContext) {
+    let (view, _, cx) = dialog(cx, "/x");
+    assert!(cx.debug_bounds("export-missing").is_none());
+    view.update(cx, |d, cx| {
+        d.missing = vec![(ExportFormat::Mp3, "MP3 braucht lame".into())];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("export-missing").is_some());
+    click(cx, "export-format-2");
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.settings().format, ExportFormat::Wav);
+    });
+}

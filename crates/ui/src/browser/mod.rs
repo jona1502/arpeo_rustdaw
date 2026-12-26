@@ -29,6 +29,7 @@ use crate::song::effect_folders::{Folders, Row as FxRow, RowId, RowKind as FxRow
 use crate::song::effect_menu::chevron;
 use crate::song::plugin_choice::Choice;
 use crate::theme::Theme;
+use crate::widgets::caret::typed;
 use crate::widgets::floating::Floating;
 
 /// Ergebnis eines Hinzufügens von Dateien zum Browser.
@@ -808,13 +809,12 @@ impl Render for Browser {
         {
             self.scroll.scroll_to_item(ix);
         }
-        let field = if filtering {
-            let caret = if focused { "\u{258F}" } else { "" };
-            div().child(format!("{}{caret}", self.filter))
+        let field = if focused {
+            typed(self.filter.clone())
+        } else if filtering {
+            div().child(self.filter.clone())
         } else {
-            div()
-                .text_color(Hsla::from(t.text_muted))
-                .child(if focused { "\u{258F}" } else { "Filter" })
+            div().text_color(Hsla::from(t.text_muted)).child("Filter")
         };
         let field = div()
             .flex_none()

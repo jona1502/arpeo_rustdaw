@@ -40,6 +40,12 @@ const NOTES: usize = 96;
 const FADE: f32 = 0.985;
 /// Kuerzere Noten zaehlen nicht, laengere als die zweite Zahl nicht mehr (Sekunden).
 const LENGTH: (f32, f32) = (0.07, 0.8);
+/// So viel Gewicht behalten die Noten von vor einem `reset` zusammen hoechstens. Sie sagen gleich
+/// beim ersten Ton, wie weit die Stimme danebenliegt, und eine andere Stimme zaehlt trotzdem bald
+/// mehr.
+const KEPT: f32 = 5.0;
+/// Ab dieser Dauer zaehlt die laufende Note mit (Sekunden).
+const SOON: f32 = 0.2;
 /// Gewicht einer Note von einer Sekunde und eines Schlusstons.
 const WEIGHT: f32 = 1.6;
 const END_WEIGHT: f32 = 0.5;
@@ -94,6 +100,10 @@ pub struct KeyFinder {
     key: Option<Key>,
     sure: f32,
     offset: f32,
+    /// Ob die laufende Note schon eingetragen ist.
+    open: bool,
+    /// Ob die Toene sich ueber die Verstimmung einig sind.
+    agreed: bool,
 }
 
 impl KeyFinder {
@@ -111,6 +121,8 @@ impl KeyFinder {
             key: None,
             sure: 0.0,
             offset: 0.0,
+            open: false,
+            agreed: false,
         }
     }
 
@@ -120,6 +132,27 @@ impl KeyFinder {
             logs,
             ..Self::new()
         };
+    }
+
+    /// Beginnt von vorn, behaelt aber die letzten Noten, siehe [`KEPT`].
+    pub fn rest(&mut self) {
+        let (mut sung, count) = (self.sung, self.count);
+        let all: f32 = self.recent().map(|(_, w)| w).sum();
+        let scale = KEPT / all.max(KEPT);
+        for s in &mut sung {
+            s.weight *= scale;
+        }
+        self.reset();
+        (self.sung, self.count) = (sung, count);
+        self.tune();
+    }
+
+    /// Verschiebt alle gemerkten Noten um Halbtoene, wenn die Stimmung sich aendert.
+    pub fn shift(&mut self, semis: f32) {
+        for s in &mut self.sung {
+            s.pitch += semis;
+        }
+        self.sum += semis * self.secs;
     }
 
     /// Erlaubte Toene, Bit 0 ist C.
@@ -144,13 +177,21 @@ impl KeyFinder {
     /// Verstimmung gegen einen festen Vorrat, bis etwa 1.3 Halbtoene. Wer jeden Ton gleich weit
     /// daneben singt, trifft um diesen Weg verschoben viel oefter Noten des Vorrats. Lassen die
     /// Noten es offen, gilt der kleinste Weg.
+    /// 0, solange zu wenig gesungen ist oder die Toene sich nicht einig sind.
     pub fn lean(&self, notes: u16) -> f32 {
-        if self.offset == 0.0 {
+        let all: f32 = self.recent().map(|(_, w)| w).sum();
+        if all < FAR.0 {
+            return if self.offset.abs() < 0.35 {
+                self.offset
+            } else {
+                0.0
+            };
+        }
+        if !self.agreed {
             return 0.0;
         }
-        let all: f32 = self.recent().map(|(_, w)| w).sum();
         // Wer genau auf Halbtoenen singt, trifft wohl, und die eingestellte Tonleiter passt nicht.
-        let doubt = FAR.1 + 2.0 * (0.25 - self.offset.abs()).max(0.0);
+        let doubt = FAR.1 + 2.0 * (0.2 - self.offset.abs()).max(0.0);
         let value = |off: f32| {
             let fits = (self.recent())
                 .filter(|(s, _)| allowed((s.pitch - off).round() as i32, notes))
@@ -159,9 +200,6 @@ impl KeyFinder {
             fits / all - doubt * off.abs()
         };
         let near = self.offset;
-        if all < FAR.0 {
-            return if near.abs() < 0.35 { near } else { 0.0 };
-        }
         [near - 1.0, near + 1.0]
             .into_iter()
             .filter(|o| o.abs() < 1.35)
@@ -194,6 +232,11 @@ impl KeyFinder {
         if !self.melody.wavers() && self.melody.age() > 0.03 {
             self.sum += pitch * hop;
             self.secs += hop;
+            // Ein langer Ton zaehlt schon, bevor er zu Ende ist.
+            if !self.open && self.secs >= SOON {
+                self.put(self.sum / self.secs, self.secs);
+                self.open = true;
+            }
         }
     }
 
@@ -204,8 +247,15 @@ impl KeyFinder {
         if secs < LENGTH.0 {
             return;
         }
+        if std::mem::take(&mut self.open) {
+            self.count -= 1;
+        }
+        self.put(sum / secs, secs);
+    }
+
+    fn put(&mut self, pitch: f32, secs: f32) {
         self.sung[self.count % NOTES] = Sung {
-            pitch: sum / secs,
+            pitch,
             weight: WEIGHT * secs.min(LENGTH.1).sqrt(),
             last: false,
         };
@@ -232,6 +282,7 @@ impl KeyFinder {
             all += w;
         }
         let clear = re.hypot(im) > TUNED.1 * all && all > TUNED.0;
+        self.agreed = clear;
         self.offset = if clear {
             im.atan2(re) / std::f32::consts::TAU
         } else {
