@@ -233,6 +233,18 @@ impl Biquad {
         self.z2 = 0.0;
     }
 
+    /// Samples, bis ein Einschwingen mit den aktuellen Koeffizienten auf 5 % gefallen ist.
+    pub fn settling(&self) -> f32 {
+        let c = self.current;
+        let root = c.a1 * c.a1 - 4.0 * c.a2;
+        let radius = if root > 0.0 {
+            (c.a1.abs() + root.sqrt()) / 2.0
+        } else {
+            c.a2.max(0.0).sqrt()
+        };
+        (3.0 / -radius.clamp(1e-3, 1.0 - 1e-7).ln()) as f32
+    }
+
     /// Ungueltige Abtastraten werden ignoriert. Die Koeffizienten springen.
     pub fn set_sample_rate(&mut self, sr: f32) {
         if valid_sr(sr) {
@@ -303,6 +315,11 @@ impl StereoBiquad {
     pub fn snap(&mut self) {
         self.left.snap();
         self.right.snap();
+    }
+
+    /// Samples zum Einschwingen, begrenzt auf `lo..=hi`.
+    pub fn settling(&self, [lo, hi]: [u32; 2]) -> u32 {
+        (self.left.settling() as u32).clamp(lo, hi.max(lo))
     }
 }
 

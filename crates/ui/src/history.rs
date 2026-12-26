@@ -1980,7 +1980,7 @@ mod tests {
                 Rgb(1, 2, 3),
                 rustdaw_model::TrackKind::Audio,
             );
-            track.clips.extend((0..50).map(|c| audio_clip(c, c)));
+            track.clips.extend((0..60).map(|c| audio_clip(c, c)));
             big_project.tracks.push(track);
         }
         let big = ReplaceProjectEdit {
@@ -1989,7 +1989,7 @@ mod tests {
             new: Box::new(big_project),
         };
         let clip = std::mem::size_of::<rustdaw_model::Clip>();
-        assert!(big.approx_bytes() >= 2 * 20 * 50 * clip);
+        assert!(big.approx_bytes() >= 2 * 20 * 60 * clip);
         assert!(big.approx_bytes() > 100 * small.approx_bytes());
     }
 

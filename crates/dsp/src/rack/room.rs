@@ -1451,15 +1451,26 @@ mod tests {
     fn partitions_add_up_to_the_plain_convolution_and_swap_filters() {
         // Die groesste FFT am Stueck, dann in Stuecken.
         for long in [usize::MAX, 2_048] {
-            adds_up(long);
+            adds_up(long, 0.5);
+            adds_up(long, 0.25);
         }
     }
 
-    fn adds_up(long: usize) {
+    /// Oberhalb von `top` rechnet die Faltung nicht, dort bekommt sie auch nichts.
+    fn adds_up(long: usize, top: f32) {
+        let noise = |len: usize, seed: u32| {
+            let mut x = noise(len, seed);
+            if top < 0.5 {
+                for q in [0.52, 0.6, 0.9, 2.56] {
+                    Biquad::new(SR, FilterKind::LowPass, 0.3 * top * SR, q, 0.0).process(&mut x);
+                }
+            }
+            x
+        };
         const BLOCK: usize = 16;
         let levels = [(1, 15), (8, 14), (64, 2)];
         let answers = [noise(4_080, 1), noise(4_080, 2)];
-        let mut conv = Convolver::with_long(BLOCK, &levels, 0.5, long);
+        let mut conv = Convolver::with_long(BLOCK, &levels, top, long);
         let fill = |conv: &mut Convolver, slot: usize, h: &[f32]| {
             let mut at = 0;
             for (level, (scale, parts)) in levels.into_iter().enumerate() {
@@ -1497,11 +1508,18 @@ mod tests {
             let x = &input[side][..(at + 1).saturating_sub(BLOCK)];
             x.iter().rev().zip(h).map(|(x, h)| x * h).sum()
         };
+        // Die Kanten der Partitionen reichen ueber `top`, gekuerzt fehlt davon etwas: im Hoerbereich
+        // rund -65 dB, der Rest liegt oberhalb.
+        let limit = if top < 0.5 {
+            0.01 * out[0].iter().fold(0.0f32, |a, v| a.max(v.abs()))
+        } else {
+            2e-3
+        };
         for (side, out) in out.iter().enumerate() {
             for (range, h) in [(0..6_000, &answers[0]), (12_000..18_000, &answers[1])] {
                 for at in range.step_by(37) {
                     let (is, goal) = (out[at], plain(side, h, at));
-                    assert!((is - goal).abs() < 2e-3, "{side} {at}: {is} statt {goal}");
+                    assert!((is - goal).abs() < limit, "{side} {at}: {is} statt {goal}");
                 }
             }
         }
@@ -1667,6 +1685,32 @@ mod tests {
             }
         }
         assert!(a == l && b == r);
+    }
+
+    /// Der Wechsel des Raums rechnet ueber viele Bloecke. Ein `reset` an beliebiger Stelle darf
+    /// nichts davon uebrig lassen, auch nicht bei hohen Raten mit ihren gekuerzten Bins.
+    #[test]
+    fn a_reset_during_a_change_leaves_no_trace_at_high_rates() {
+        let input = [noise(24_000, 7), noise(24_000, 8)];
+        let changes = [(ROOM, 3.0), (SIZE, 1.3)];
+        let play = |fx: &mut Room| {
+            let [mut l, mut r] = input.clone();
+            fx.process(&mut l, &mut r);
+            (l, r)
+        };
+        for sr in [96_000.0, 192_000.0] {
+            let want = play(&mut wet_at(sr, &changes));
+            for stop in [65, 1_001, 4_003, 11_007] {
+                let mut fx = wet_at(sr, &[(ROOM, 0.0)]);
+                let [mut l, mut r] = input.clone();
+                let (l, r) = (&mut l[..8_000 + stop], &mut r[..8_000 + stop]);
+                fx.process(&mut l[..8_000], &mut r[..8_000]);
+                changes.iter().for_each(|&(i, v)| fx.set_param(i, v));
+                fx.process(&mut l[8_000..], &mut r[8_000..]);
+                fx.reset();
+                assert!(play(&mut fx) == want, "{sr} Hz, reset nach {stop}");
+            }
+        }
     }
 
     #[test]

@@ -316,6 +316,7 @@ mod tests {
             bar_seconds: 2.0,
             confidence: 0.9,
             downbeat_confidence: 0.8,
+            beat_count: 120,
         }
     }
 

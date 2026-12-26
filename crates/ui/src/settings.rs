@@ -218,6 +218,7 @@ mod tests {
         assert_eq!(audio_log_label(5), "5 min");
     }
 
+    #[cfg(unix)]
     #[test]
     fn plugin_dirs_are_added_removed_and_stored() {
         let prefs = MemoryPreferences::default();

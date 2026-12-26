@@ -53,6 +53,7 @@ pub struct Gate {
     lpf_hz: f32,
     // Abgeleitete Werte
     attack_step: f32,
+    soft_step: f32,
     release_step: f32,
     hold_samples: u32,
     detector_decay: f32,
@@ -66,11 +67,95 @@ pub struct Gate {
     open: bool,
     hold_left: u32,
     reduction_db: f32,
+    /// Der letzte Verlauf in Stuecken von [`PART_SECS`], das aelteste zuerst.
+    parts: [Past; PARTS],
+    part_samples: u32,
+    part_left: u32,
+    /// Das laufende Stueck.
+    part: Past,
+    /// Alle Stuecke vor [`RISE_PARTS`] zusammen.
+    before: Past,
+    /// So lange gilt ein Regler noch als gerade gedreht, in Samples.
+    turned: u32,
+    /// Die Absenkung geht wegen eines gedrehten Reglers zurueck, nicht wegen eines Anschlags.
+    soft: bool,
     /// Ob schon ein Frame lief. Bis dahin steht das Gate ganz zu, egal wie tief.
     primed: bool,
 }
 
+/// So lange nach dem Drehen oeffnet das Gate fuer einen anliegenden Ton weich, in Sekunden.
+const TURNED_SECS: f32 = 0.05;
+/// Laenge eines Stuecks des Verlaufs in Sekunden und ihre Zahl, zusammen 70 ms. Das reicht ueber
+/// tiefe Toene und die Schwebung eines Akkords.
+const PART_SECS: f32 = 0.005;
+const PARTS: usize = 14;
+/// Die juengsten Stuecke zaehlen nicht: so lange, 10 ms, darf ein Anschlag ansteigen.
+const RISE_PARTS: usize = 2;
+/// Kuerzester Anstieg dabei in Millisekunden.
+const SOFT_ATTACK_MS: f32 = 20.0;
+
+/// Hoechster Pegel und hoechste Schwelle in dB, solange das Gate zu war.
+#[derive(Clone, Copy)]
+struct Past {
+    level: f32,
+    threshold: f32,
+}
+
+impl Past {
+    const NONE: Self = Self {
+        level: f32::NEG_INFINITY,
+        threshold: f32::NEG_INFINITY,
+    };
+
+    fn max(self, other: Self) -> Self {
+        Self {
+            level: self.level.max(other.level),
+            threshold: self.threshold.max(other.threshold),
+        }
+    }
+}
+
 impl Gate {
+    /// Ob die Schwelle zum Signal kam und nicht das Signal zur Schwelle: sie hat sich seit eben
+    /// weiter gesenkt, als der Pegel gestiegen ist. Bei stehender Schwelle also nie.
+    fn threshold_came(&self, level_db: f32) -> bool {
+        let sunk = self.before.threshold - self.threshold_db;
+        sunk > (level_db - self.before.level).max(0.0)
+    }
+
+    /// Vergisst den Verlauf.
+    fn forget(&mut self) {
+        self.parts = [Past::NONE; PARTS];
+        self.part = Past::NONE;
+        self.before = Past::NONE;
+    }
+
+    /// Schreibt den Verlauf fort.
+    fn remember(&mut self, level: f32) {
+        if !self.open {
+            let threshold = self.threshold_db;
+            self.part = self.part.max(Past { level, threshold });
+        }
+        self.part_left = self.part_left.saturating_sub(1);
+        if self.part_left == 0 {
+            self.part_left = self.part_samples;
+            self.parts.rotate_left(1);
+            self.parts[PARTS - 1] = self.part;
+            self.part = Past::NONE;
+            let old = self.parts.iter().take(PARTS - RISE_PARTS);
+            self.before = old.fold(Past::NONE, |a, &b| a.max(b));
+        }
+    }
+
+    /// Setzt einen Wert der Kennlinie und merkt sich, dass er sich bewegt hat.
+    fn turn(&mut self, slot: fn(&mut Self) -> &mut f32, value: f32, lo: f32, hi: f32) {
+        let before = *slot(self);
+        set_clamped(slot(self), value, lo, hi);
+        if self.primed && *slot(self) != before {
+            self.turned = (TURNED_SECS * self.sr) as u32;
+        }
+    }
+
     /// Neues Gate: -40 dB, 80 dB Tiefe, hart, 1 ms, 50 ms Hold, 100 ms, 3 dB Hysterese.
     /// Es startet geschlossen.
     pub fn new(sample_rate: f32) -> Self {
@@ -93,6 +178,7 @@ impl Gate {
             hpf_hz: 0.0,
             lpf_hz: 0.0,
             attack_step: 0.0,
+            soft_step: 0.0,
             release_step: 0.0,
             hold_samples: 0,
             detector_decay: 0.0,
@@ -104,6 +190,13 @@ impl Gate {
             open: false,
             hold_left: 0,
             reduction_db: MAX_RANGE_DB,
+            parts: [Past::NONE; PARTS],
+            part_samples: 1,
+            part_left: 1,
+            part: Past::NONE,
+            before: Past::NONE,
+            turned: 0,
+            soft: false,
             primed: false,
         };
         g.update_coefs();
@@ -118,7 +211,7 @@ impl Gate {
 
     /// Tiefe in dB (0 bis 80): so weit senkt das geschlossene Gate ab.
     pub fn set_range_db(&mut self, db: f32) {
-        set_clamped(&mut self.range_db, db, 0.0, MAX_RANGE_DB);
+        self.turn(|g| &mut g.range_db, db, 0.0, MAX_RANGE_DB);
         if !self.primed {
             self.reduction_db = self.range_db;
         }
@@ -126,7 +219,7 @@ impl Gate {
 
     /// Verhaeltnis des Expanders, 1 bis 100. Ab 100 ist das Gate hart.
     pub fn set_ratio(&mut self, ratio: f32) {
-        set_clamped(&mut self.ratio, ratio, 1.0, RATIO_HARD);
+        self.turn(|g| &mut g.ratio, ratio, 1.0, RATIO_HARD);
     }
 
     /// Anstiegszeit in Millisekunden (0,01 bis 500) fuer einen Weg von 80 dB.
@@ -223,8 +316,10 @@ impl Gate {
     fn update_coefs(&mut self) {
         let per_ms = self.sr * 0.001;
         self.attack_step = MAX_RANGE_DB / (self.attack_ms * per_ms);
+        self.soft_step = MAX_RANGE_DB / (SOFT_ATTACK_MS * per_ms);
         self.release_step = MAX_RANGE_DB / (self.release_ms * per_ms);
         self.hold_samples = (self.hold_ms * per_ms).round() as u32;
+        self.part_samples = ((PART_SECS * self.sr) as u32).max(1);
         self.detector_decay = (-1.0 / (DETECTOR_RELEASE_SECS * self.sr)).exp();
     }
 
@@ -247,6 +342,8 @@ impl Gate {
         self.env = flush_denormal(peak.max(self.env * self.detector_decay));
         let level_db = 20.0 * self.env.max(MIN_LEVEL).log10();
 
+        self.turned = self.turned.saturating_sub(1);
+        let came = !self.open && self.threshold_came(level_db);
         // Zustand offen/zu mit Hysterese und Haltezeit.
         if self.open {
             if level_db >= self.threshold_db - self.hysteresis_db {
@@ -258,7 +355,12 @@ impl Gate {
             }
         } else if level_db > self.threshold_db {
             self.open = true;
-            self.hold_left = self.hold_samples;
+            // Was hier entschieden ist, gilt fuer die ganze Bewegung.
+            self.soft = came;
+            if !came {
+                // Der naechste Vergleich soll nicht den Anlauf dieses Anschlags sehen.
+                self.forget();
+            }
         }
 
         // Ziel der Absenkung (>= 0 dB) und Weg dorthin mit fester Steigung.
@@ -270,8 +372,18 @@ impl Gate {
             ((self.threshold_db - level_db) * (self.ratio - 1.0)).clamp(0.0, self.range_db)
         };
         self.primed = true;
+        if !self.open {
+            // Tiefe und Verhaeltnis bewegen nur das geschlossene Gate.
+            self.soft = came || self.turned > 0;
+        }
+        self.remember(level_db);
         self.reduction_db = if target < self.reduction_db {
-            (self.reduction_db - self.attack_step).max(target)
+            let step = if self.soft {
+                self.attack_step.min(self.soft_step)
+            } else {
+                self.attack_step
+            };
+            (self.reduction_db - step).max(target)
         } else {
             (self.reduction_db + self.release_step).min(target)
         };
@@ -295,6 +407,11 @@ impl Effect for Gate {
         self.env = 0.0;
         self.open = false;
         self.hold_left = 0;
+        self.forget();
+        self.part_left = self.part_samples;
+        self.turned = 0;
+        self.soft = false;
+        self.primed = false;
         self.reduction_db = self.range_db;
     }
 
@@ -328,7 +445,8 @@ impl Effect for Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{SR, rms, sine, to_db};
+    use crate::testutil::{SR, noise, rms, sine, to_db, turn_click};
+    use std::f32::consts::TAU;
 
     fn db_to_lin(db: f32) -> f32 {
         10f32.powf(db / 20.0)
@@ -585,5 +703,243 @@ mod tests {
         g.set_hysteresis_db(-5.0);
         let out = run(&mut g, &tone(-0.5, 4800));
         assert!(out.iter().all(|x| x.is_finite()));
+    }
+
+    /// Liegt der Ton schon an, reisst ein Dreh an der Schwelle das Gate nicht mitten in der Welle
+    /// auf, auch nicht bei kuerzestem Anstieg.
+    #[test]
+    fn turning_a_knob_opens_softly() {
+        type Knob = (&'static str, fn(&mut Gate, f32));
+        let knobs: [Knob; 2] = [
+            ("Schwelle", |g, t| g.set_threshold_db(-60.0 + 60.0 * t)),
+            ("Tiefe", |g, t| g.set_range_db(80.0 * t)),
+        ];
+        for hz in [41.3, 223.7] {
+            for (name, set) in knobs {
+                let make = || {
+                    let mut g = Gate::new(SR);
+                    g.set_attack_ms(0.5);
+                    g.set_release_ms(200.0);
+                    g.set_threshold_db(0.0);
+                    g
+                };
+                let click = turn_click(make, set, hz);
+                assert!(click < 1.0, "{name}, {hz} Hz: {click}");
+            }
+        }
+    }
+
+    /// Ein Anschlag oeffnet so schnell wie eingestellt, auch kurz nach dem Drehen.
+    #[test]
+    fn a_hit_right_after_turning_still_opens_fast() {
+        let hit = |turn: bool| {
+            let mut g = Gate::new(SR);
+            g.set_threshold_db(if turn { -30.0 } else { -40.0 });
+            g.process(&mut [0.0; 480], &mut [0.0; 480]);
+            g.set_threshold_db(-40.0);
+            let (mut l, mut r) = ([0.5; 96], [0.5; 96]);
+            g.process(&mut l, &mut r);
+            l
+        };
+        assert_eq!(hit(true), hit(false));
+        assert!(hit(true)[60] > 0.49);
+    }
+
+    /// Schlaege im Takt oeffnen so schnell wie eingestellt, auch waehrend sich die Schwelle
+    /// staendig bewegt, hart und als Expander.
+    #[test]
+    fn hits_stay_fast_while_the_threshold_moves() {
+        // Alle 125 ms ein Schlag, der in 20 ms auf ein Zehntel faellt.
+        let input: Vec<f32> = (0..48_000)
+            .map(|i| {
+                let t = (i % 6_000) as f32 / SR;
+                0.5 * 10f32.powf(-t / 0.02) * (TAU * 200.0 * t).cos()
+            })
+            .collect();
+        for ratio in [4.0, 100.0] {
+            let play = |moving: bool| {
+                let mut g = Gate::new(SR);
+                g.set_attack_ms(0.5);
+                g.set_hold_ms(5.0);
+                g.set_release_ms(20.0);
+                g.set_ratio(ratio);
+                let (mut l, mut r) = (input.clone(), input.clone());
+                for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                    let sway = if moving { (n as f32 * 0.3).sin() } else { 0.0 };
+                    g.set_threshold_db(-30.0 + sway);
+                    g.process(l, r);
+                }
+                l
+            };
+            let (still, moving) = (play(false), play(true));
+            for hit in 1..8 {
+                // 0,5 bis 1,5 ms nach dem Schlag.
+                let part = hit * 6_000 + 24..hit * 6_000 + 72;
+                let (a, b) = (rms(&moving[part.clone()]), rms(&still[part]));
+                assert!(a > 0.9 * b, "Ratio {ratio}, Schlag {hit}: {a} statt {b}");
+            }
+        }
+    }
+
+    /// Dasselbe mit weichem Einsatz, tiefem Ton und Uebersprechen zwischen den Schlaegen: der Pegel
+    /// waechst dann von Sample zu Sample nur wenig.
+    #[test]
+    fn hits_with_a_soft_onset_stay_fast_while_the_threshold_moves() {
+        let mut found = Vec::new();
+        for hz in [50.0, 200.0, 1_000.0] {
+            for onset in [0.001, 0.003, 0.01] {
+                for floor in [0.0, 0.01, 0.02] {
+                    for ratio in [4.0, 100.0] {
+                        let input: Vec<f32> = (0..48_000)
+                            .map(|i| {
+                                let t = (i % 6_000) as f32 / SR;
+                                let level = 0.5 * 10f32.powf(-t / 0.02) * (t / onset).min(1.0);
+                                level * (TAU * hz * t).sin()
+                                    + floor * (TAU * 307.0 * i as f32 / SR).sin()
+                            })
+                            .collect();
+                        let play = |moving: bool| {
+                            let mut g = Gate::new(SR);
+                            g.set_attack_ms(0.5);
+                            g.set_hold_ms(5.0);
+                            g.set_release_ms(20.0);
+                            g.set_ratio(ratio);
+                            let (mut l, mut r) = (input.clone(), input.clone());
+                            let blocks = l.chunks_mut(64).zip(r.chunks_mut(64));
+                            for (n, (l, r)) in blocks.enumerate() {
+                                let sway = if moving { (n as f32 * 0.3).sin() } else { 0.0 };
+                                g.set_threshold_db(-30.0 + sway);
+                                g.process(l, r);
+                            }
+                            l
+                        };
+                        let (still, moving) = (play(false), play(true));
+                        for hit in 1..8 {
+                            // Die ersten 6 ms.
+                            let part = hit * 6_000..hit * 6_000 + 288;
+                            let share = rms(&moving[part.clone()]) / rms(&still[part]);
+                            if share < 0.9 {
+                                found.push((hz, onset, floor, ratio, hit, share));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{} Schlaege: {found:?}", found.len());
+    }
+
+    /// Stehende Klaenge schwanken von selbst: Schwebung, Akkord, Tremolo, Rauschen. Kommt die
+    /// Schwelle zu ihnen herunter, mit einem Sprung oder in Schritten, oeffnet das Gate trotzdem
+    /// weich.
+    #[test]
+    fn lowering_the_threshold_onto_moving_sounds_opens_softly() {
+        const LEN: usize = 24_000;
+        let tones = |list: &[(f32, f32)]| -> Vec<f32> {
+            (0..LEN)
+                .map(|i| {
+                    let t = i as f32 / SR;
+                    let tone =
+                        |(n, &(hz, a)): (usize, &(f32, f32))| a * (TAU * hz * t + n as f32).sin();
+                    list.iter().enumerate().map(tone).sum()
+                })
+                .collect()
+        };
+        let mut tremolo = tones(&[(220.0, 0.3)]);
+        for (i, v) in tremolo.iter_mut().enumerate() {
+            *v *= 0.75 + 0.25 * (TAU * 6.0 * i as f32 / SR).sin();
+        }
+        // Rauschen mit gaussscher Verteilung, dumpf, damit ein Knick darin auffaellt.
+        let mut hiss = vec![0.0; LEN];
+        for seed in 1..=12 {
+            let more = noise(LEN, seed);
+            hiss.iter_mut().zip(more).for_each(|(h, n)| *h += 0.3 * n);
+        }
+        for _ in 0..2 {
+            let mut low = 0.0;
+            for v in &mut hiss {
+                low += (*v - low) * 0.02;
+                *v = low;
+            }
+        }
+        let sounds = [
+            ("55 + 82,4 Hz", tones(&[(55.0, 0.15), (82.4, 0.15)])),
+            ("100 + 103 Hz", tones(&[(100.0, 0.15), (103.0, 0.15)])),
+            ("Akkord", tones(&[(110.0, 0.1), (138.6, 0.1), (164.8, 0.1)])),
+            ("Tremolo", tremolo),
+            ("Rauschen", hiss),
+        ];
+        let bend = |x: &[f32]| {
+            let bends = x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs());
+            bends.fold(0.0, f32::max)
+        };
+        // Hart, als Expander, ohne Haltezeit und Hysterese, mit Filter im Detektor.
+        type Setup = (&'static str, fn(&mut Gate));
+        let setups: [Setup; 4] = [
+            ("hart", |_| {}),
+            ("Ratio 4", |g| g.set_ratio(4.0)),
+            ("ohne Halten", |g| {
+                g.set_hold_ms(0.0);
+                g.set_hysteresis_db(0.0);
+                g.set_release_ms(200.0);
+            }),
+            ("Hochpass", |g| g.set_sidechain_hpf_hz(80.0)),
+        ];
+        let mut found = Vec::new();
+        for (sound, input) in &sounds {
+            let peak = input.iter().fold(0.03f32, |a, v| a.max(v.abs()));
+            let limit = 4.0 * bend(input) + 0.02 * peak;
+            for (setup, set) in setups {
+                for step in [60.0, 1.0, 0.3] {
+                    for turn in (150..210).step_by(5) {
+                        let mut g = Gate::new(SR);
+                        g.set_attack_ms(0.5);
+                        g.set_hold_ms(5.0);
+                        g.set_release_ms(20.0);
+                        set(&mut g);
+                        let (mut l, mut r) = (input.clone(), input.clone());
+                        // Danach steht die Schwelle, ein eigenes Oeffnen des Gates zaehlt nicht.
+                        let end = turn + 20 + (30.0 / step) as usize;
+                        for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+                            let turned = (n + 1).saturating_sub(turn) as f32;
+                            g.set_threshold_db(-(turned * step).min(60.0));
+                            g.process(l, r);
+                        }
+                        let part = turn * 64 - 2..end * 64;
+                        let click = bend(&l[part.clone()]).max(bend(&r[part])) / limit;
+                        if click > 1.0 {
+                            found
+                                .push(format!("{sound}, {setup}, {step} dB ab {turn}: {click:.1}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{} mal: {found:#?}", found.len());
+    }
+
+    /// Auch kurz nach einem Dreh und ueber Uebersprechen oeffnet ein Anschlag so schnell wie
+    /// eingestellt.
+    #[test]
+    fn a_hit_above_a_floor_right_after_turning_opens_fast() {
+        for ms in [1, 5, 15, 40] {
+            let hit = |from: f32| {
+                let mut g = Gate::new(SR);
+                g.set_attack_ms(0.5);
+                g.set_threshold_db(from);
+                let floor = |i: usize| 0.003 * (TAU * 307.0 * i as f32 / SR).sin();
+                let mut l: Vec<f32> = (0..4_800).map(floor).collect();
+                let mut r = l.clone();
+                g.process(&mut l, &mut r);
+                g.set_threshold_db(-30.0);
+                let mut l: Vec<f32> = (0..48 * ms).map(floor).collect();
+                let mut r = l.clone();
+                g.process(&mut l, &mut r);
+                let (mut l, mut r) = ([0.5; 96], [0.5; 96]);
+                g.process(&mut l, &mut r);
+                l
+            };
+            assert!(hit(-20.0)[60] > 0.49, "{ms} ms: {}", hit(-20.0)[60]);
+        }
     }
 }

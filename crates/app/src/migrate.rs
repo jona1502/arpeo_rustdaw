@@ -174,6 +174,7 @@ mod tests {
         assert!(t.0.join("rustdaw/d/f").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn bases_follow_xdg() {
         let b = bases(

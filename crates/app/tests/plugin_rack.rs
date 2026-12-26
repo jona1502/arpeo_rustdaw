@@ -1,5 +1,6 @@
 //! Die Plugins eines Projekts über den echten Host Prozess, bis in die Engine und in die Datei
 //! (ADR 0057). Host und Test Plugins baut der Test selbst, sie gehören zu `rustdaw-plugins`.
+#![cfg(target_os = "linux")]
 
 use std::path::PathBuf;
 use std::process::Command as Process;

@@ -44,6 +44,7 @@ impl TempoDetector for Port {
             bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
             confidence: 0.9,
             downbeat_confidence: 0.9,
+            beat_count: 120,
         })
     }
 }

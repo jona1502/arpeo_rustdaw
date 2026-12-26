@@ -95,3 +95,51 @@ pub fn run_with_change<E: Effect>(
     fx.process(l2, r2);
     l
 }
+
+/// Knackst ein Regler? `set` stellt ihn auf 0 bis 1. Er springt hoch, springt zurueck und geht dann
+/// alle 64 Samples woanders hin. Liefert den groessten Knick je 10 ms im Verhaeltnis zum
+/// Erlaubten: viermal der Knick bei stehendem Regler plus 2 % der Spitze. Ab 1 knackst es.
+pub fn turn_click<E: Effect>(make: impl Fn() -> E, set: impl Fn(&mut E, f32), hz: f32) -> f32 {
+    const PART: usize = 480;
+    let input: Vec<f32> = sine(hz, 72_000).iter().map(|x| x * 0.3).collect();
+    let play = |at: &dyn Fn(usize) -> Option<f32>| {
+        let mut fx = make();
+        let (mut l, mut r) = (input.clone(), input.clone());
+        for (n, (l, r)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
+            if let Some(at) = at(n) {
+                set(&mut fx, at);
+            }
+            fx.process(l, r);
+        }
+        l
+    };
+    let bends = |y: &[f32]| -> Vec<f32> {
+        let part = |i: usize| {
+            let y = &y[i..(i + PART + 2).min(y.len())];
+            y.windows(3)
+                .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+                .fold(0.0, f32::max)
+        };
+        (0..y.len()).step_by(PART).map(part).collect()
+    };
+    let top = |x: &[f32]| x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    let turned = play(&|n| match n {
+        0 | 525 => Some(0.0),
+        375 => Some(1.0),
+        675..=1_050 => Some((n as f32 * 0.7).sin().abs()),
+        _ => None,
+    });
+    let still = [0.0, 0.5, 1.0].map(|v| bends(&play(&|n| (n == 0).then_some(v))));
+    // Das Einschwingen am Anfang zaehlt nicht.
+    let mut worst = 0.0f32;
+    for (p, bend) in bends(&turned).into_iter().enumerate().skip(30) {
+        let around = p - 6..(p + 7).min(still[0].len());
+        let usual = still
+            .iter()
+            .map(|s| top(&s[around.clone()]))
+            .fold(0.0, f32::max);
+        let near = &turned[(p - 2) * PART..((p + 3) * PART).min(turned.len())];
+        worst = worst.max(bend / (4.0 * usual + 0.02 * top(near).max(0.03)));
+    }
+    worst
+}

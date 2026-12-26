@@ -93,24 +93,32 @@ pub fn scale_beats(beats: &BeatInfo, ratio: f64) -> BeatInfo {
 /// So viel darf ein Loop von einer ganzen Zahl von Takten abweichen, in Sekunden.
 const WHOLE_BARS_SECONDS: f64 = 0.03;
 
+/// Ob eine Datei beim Tempo `bpm` ganze Takte lang ist, auf 30 ms genau. Lange Dateien
+/// nie, ein ganzer Song passt nur zufällig.
+pub fn fills_whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> bool {
+    let bar_seconds = 60.0 / bpm * f64::from(beats_per_bar);
+    let bars = (seconds / bar_seconds).round();
+    let whole = (seconds - bars * bar_seconds).abs() <= WHOLE_BARS_SECONDS;
+    seconds <= MAX_LOOP_SECONDS && bars >= 1.0 && whole
+}
+
 /// Die Schläge einer Datei, die beim Tempo `bpm` ganze Takte lang ist: sie ist auf Takte
 /// geschnitten, also ist ihr Anfang die Eins. Welcher Schlag darin der stärkste ist, zählt dann
 /// nicht (ein Bass spielt oft nicht auf der Eins). `None` für jede andere und für lange Dateien.
 pub fn whole_bars(seconds: f64, bpm: f64, beats_per_bar: u32) -> Option<BeatInfo> {
-    let bar_seconds = 60.0 / bpm * f64::from(beats_per_bar);
-    let bars = (seconds / bar_seconds).round();
-    let whole = (seconds - bars * bar_seconds).abs() <= WHOLE_BARS_SECONDS;
-    (seconds <= MAX_LOOP_SECONDS && bars >= 1.0 && whole).then_some(BeatInfo {
+    fills_whole_bars(seconds, bpm, beats_per_bar).then(|| BeatInfo {
         first_downbeat: 0.0,
         first_audible: 0.0,
-        bar_seconds,
+        bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
         confidence: 1.0,
         downbeat_confidence: 1.0,
+        beat_count: (seconds * bpm / 60.0).round() as u32,
     })
 }
 
 /// Setzt für jeden Clip in `clips`, der beim Tempo `bpm` ganze Takte lang ist, die Eins an seinen
-/// Anfang (siehe [`whole_bars`]).
+/// Anfang (siehe [`whole_bars`]). Ohne sichere Schläge bleibt er, wie er ist: ein One-Shot oder ein
+/// Stück Gesang liegt da, wo der Nutzer es hingelegt hat.
 pub fn start_whole_bars_on_one(
     clips: &mut [ClipBeats],
     targets: &[WarpTarget],
@@ -120,7 +128,9 @@ pub fn start_whole_bars_on_one(
     for clip in clips {
         let target = targets.iter().find(|t| t.clip == clip.clip);
         let whole = target.and_then(|t| whole_bars(t.duration_seconds, bpm, beats_per_bar));
-        clip.beats = whole.or(clip.beats);
+        if clip.beats.as_ref().is_some_and(is_reliable) {
+            clip.beats = whole.or(clip.beats);
+        }
     }
 }
 
@@ -162,7 +172,7 @@ pub fn plan_for(
     let whole = whole_bars(target.duration_seconds, source_bpm, beats_per_bar);
     WarpPlan::Stretch {
         source_bpm,
-        beats: whole.or(beats),
+        beats: beats.map(|beats| whole.unwrap_or(beats)),
     }
 }
 
@@ -250,6 +260,7 @@ mod tests {
                 bar_seconds: 60.0 / bpm * f64::from(beats_per_bar),
                 confidence: self.confidence,
                 downbeat_confidence: 0.9,
+                beat_count: 64,
             })
         }
     }
@@ -300,6 +311,7 @@ mod tests {
             bar_seconds: 2.0,
             confidence: 0.8,
             downbeat_confidence: 0.7,
+            beat_count: 64,
         };
         let s = scale_beats(&b, 0.5);
         assert_eq!(s.first_downbeat, 0.5);
@@ -311,7 +323,7 @@ mod tests {
     #[test]
     fn a_tempo_in_the_name_wins_and_needs_no_confidence() {
         let d = Fake::new(0.1);
-        let plan = plan_for(&d, &target("loop_90bpm.wav", 7.0), 120.0, 4);
+        let plan = plan_for(&d, &target("loop_90bpm.wav", 8.0), 120.0, 4);
         let WarpPlan::Stretch { source_bpm, beats } = plan else {
             panic!("{plan:?}")
         };

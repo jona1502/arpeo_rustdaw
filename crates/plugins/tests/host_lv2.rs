@@ -1,5 +1,6 @@
 //! LV2 über den echten Scanner und Host Prozess, mit den Plugins aus `examples/test_lv2.rs`
 //! (ADR 0058).
+#![cfg(target_os = "linux")]
 
 mod common;
 
