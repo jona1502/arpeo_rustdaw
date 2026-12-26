@@ -532,4 +532,20 @@ mod tests {
             assert!(off < 1e-3, "in der Blende {fade}, spaet {late}: {off}");
         }
     }
+
+    /// Ausschalten wartet nicht, bis ein neues Filter eingeschwungen ist.
+    #[test]
+    fn switching_off_does_not_wait_for_a_new_filter() {
+        let mut eq = ParametricEq::new(SR);
+        eq.set_band(LOW_SHELF, BandParams::new(20.0, 0.7, 12.0));
+        let input: Vec<f32> = sine(100.0, 4_800).iter().map(|x| x * 0.1).collect();
+        let mut out = input.clone();
+        let mut right = input.clone();
+        eq.process(&mut out[..960], &mut right[..960]);
+        eq.set_band(LOW_SHELF, BandParams::new(20.0, 0.7, -12.0));
+        eq.process(&mut out[960..1_920], &mut right[960..1_920]);
+        eq.set_enabled(LOW_SHELF, false);
+        eq.process(&mut out[1_920..], &mut right[1_920..]);
+        assert_eq!(out[2_900..], input[2_900..]);
+    }
 }
