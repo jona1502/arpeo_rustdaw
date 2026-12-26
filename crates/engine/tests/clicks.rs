@@ -719,7 +719,7 @@ fn swapping_two_effects_does_not_click() {
                     }
                     chain.process(l, r);
                 }
-                let (at, share) = worst_click(&l);
+                let (at, share) = worst_click(&Shape::new(&l));
                 println!("{:?} {:?} {name} {block}: {share:.2}", a.0, b.0);
                 assert!(
                     share < 1.0,
