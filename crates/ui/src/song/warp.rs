@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn a_tempo_in_the_name_wins_and_needs_no_confidence() {
         let d = Fake::new(0.1);
-        let plan = plan_for(&d, &target("loop_90bpm.wav", 7.0), 120.0, 4);
+        let plan = plan_for(&d, &target("loop_90bpm.wav", 8.0), 120.0, 4);
         let WarpPlan::Stretch { source_bpm, beats } = plan else {
             panic!("{plan:?}")
         };

@@ -132,14 +132,33 @@ fn open(
 /// Legt die Dateien bei `tick` ab, mit Alt, wenn das nicht der Anfang ist: ohne Alt beginnen
 /// ganze Songs immer bei 0.
 fn drop_files(shell: &Entity<Shell>, names: &[&str], tick: Tick, cx: &mut VisualTestContext) {
+    let target = DropTarget::new_track(tick).with_keep_track(tick > Tick::ZERO);
+    drop_at(shell, names, target, cx);
+    cx.run_until_parked();
+}
+
+/// Legt die Dateien ab, ohne auf das Ergebnis zu warten.
+fn drop_at(shell: &Entity<Shell>, names: &[&str], target: DropTarget, cx: &mut VisualTestContext) {
     let paths = names.iter().map(|n| Path::new("/song").join(n)).collect();
     shell.update(cx, |shell, cx| {
-        shell.song_page.update(cx, |page, cx| {
-            let target = DropTarget::new_track(tick).with_keep_track(tick > Tick::ZERO);
-            page.import_files(paths, target, cx);
-        });
+        shell
+            .song_page
+            .update(cx, |page, cx| page.import_files(paths, target, cx));
     });
-    cx.run_until_parked();
+}
+
+/// Führt Hintergrund Aufgaben einzeln aus, bis `done` gilt.
+fn step_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    while !done(cx) {
+        assert!(cx.executor().tick(), "nichts mehr zu tun");
+    }
+}
+
+fn clip_count(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> usize {
+    shell.read_with(cx, |shell, cx| {
+        let tracks = &shell.song_page.read(cx).project().tracks;
+        tracks.iter().map(|t| t.clips.len()).sum()
+    })
 }
 
 fn names(files: &[File]) -> Vec<&'static str> {
@@ -361,22 +380,8 @@ fn loops_are_still_aligned_one_by_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn stems_moved_during_the_detection_stay_as_they_are(cx: &mut TestAppContext) {
     let (shell, link, cx) = open(SONG.to_vec(), cx);
-    let paths = SONG.iter().map(|f| Path::new("/song").join(f.name));
-    let paths = paths.collect();
-    shell.update(cx, |shell, cx| {
-        shell.song_page.update(cx, |page, cx| {
-            page.import_files(paths, DropTarget::new_track(Tick::ZERO), cx);
-        });
-    });
-    let count = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |shell, cx| {
-            let tracks = &shell.song_page.read(cx).project().tracks;
-            tracks.iter().map(|t| t.clips.len()).sum::<usize>()
-        })
-    };
-    while count(cx) == 0 {
-        assert!(cx.executor().tick(), "nichts mehr zu tun");
-    }
+    drop_at(&shell, &names(&SONG), DropTarget::new_track(Tick::ZERO), cx);
+    step_until(cx, |cx| clip_count(&shell, cx) > 0);
     // Einer rückt weg: die übrigen richten sich nicht ohne ihn aus.
     shell.update(cx, |shell, cx| {
         shell.song_page.update(cx, |page, cx| {
@@ -425,4 +430,125 @@ fn with_an_own_tempo_stems_stay_untouched(cx: &mut TestAppContext) {
         let text = status(&shell, cx);
         assert!(text.contains("ein Tempo 120 BPM"), "{text}");
     }
+}
+
+/// Der Zeiger beim Ablegen, ohne Alt: Takt 5 und ein Schlag.
+const MOUSE: Tick = Tick(17 * PPQ);
+
+/// Ein Projekt bei 120 BPM, das schon einen Loop hat. Danach fällt `files` an der Maus.
+fn drop_into_audio<'a>(
+    files: &[File],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let mut all = files.to_vec();
+    all.push(LOOP);
+    let (shell, _, cx) = open(all, cx);
+    drop_files(&shell, &[LOOP.name], Tick::ZERO, cx);
+    drop_at(&shell, &names(files), DropTarget::new_track(MOUSE), cx);
+    (shell, cx)
+}
+
+/// Beginn, Offset und Pfad des Clips `name`.
+fn place(shell: &Entity<Shell>, name: &str, cx: &mut VisualTestContext) -> (Tick, Tick, String) {
+    let (c, path) = clip(shell, name, cx);
+    (c.start, c.offset, path)
+}
+
+/// Zwei gleich lange Flächen und ein Loop mit eigenem Tempo sind kein Song aus drei Stems.
+#[gpui::test]
+fn a_loop_of_another_tempo_is_not_a_stem_of_two_pads(cx: &mut TestAppContext) {
+    for sure in [0.6, 0.99] {
+        let files = [
+            file("padA.wav", 32.0, 0.0, Some((120.0, 1.0, 0.9))),
+            file("padB.wav", 32.0, 0.0, Some((120.0, 1.0, 0.8))),
+            file("beat.wav", 9.6, 0.0, Some((100.0, 0.6, sure))),
+        ];
+        let (shell, cx) = drop_into_audio(&files, &mut *cx);
+        cx.run_until_parked();
+        let bar = Tick(16 * PPQ);
+        for pad in ["padA", "padB"] {
+            let want = (bar, Tick::ZERO, format!("/song/{pad}.wav"));
+            assert_eq!(place(&shell, pad, cx), want);
+        }
+        let ratio = 100.0 / 120.0;
+        let want = (bar, Tick::ZERO, format!("{ratio}|beat.wav"));
+        assert_eq!(place(&shell, "beat", cx), want);
+    }
+}
+
+#[gpui::test]
+fn two_songs_of_the_same_length_are_not_stems(cx: &mut TestAppContext) {
+    let songs = [
+        file("eins.wav", 180.0, 0.3, Some((100.0, 0.3, 0.95))),
+        file("zwei.wav", 181.0, 0.6, Some((130.0, 0.6, 0.9))),
+    ];
+    let (shell, _, cx) = open(songs.to_vec(), cx);
+    drop_files(&shell, &names(&songs), Tick::ZERO, cx);
+    let offset = |s: f64| Tick((s * 100.0 / 60.0 * PPQ as f64).round() as u64);
+    assert_eq!(place(&shell, "eins", cx).1, offset(0.3));
+    assert_eq!(place(&shell, "zwei", cx).1, offset(0.6));
+}
+
+/// Alles, was zu den Stems gehört, beginnt gleich, auch eine am Ende gekürzte Spur. Kurze Stücke
+/// bleiben an der Maus, ein One-Shot ohne Schläge genau dort.
+#[gpui::test]
+fn stems_begin_together_and_short_files_at_the_mouse(cx: &mut TestAppContext) {
+    let files = [
+        file("drums.wav", 180.0, 0.3, Some((120.0, 0.3, 0.95))),
+        file("bass.wav", 180.0, 0.3, Some((120.0, 0.9, 0.7))),
+        file("chor.wav", 45.0, 12.0, None),
+        file("schnipsel.wav", 2.0, 0.0, None),
+        file("zisch.wav", 2.0, 0.0, Some((120.0, 0.4, 0.2))),
+    ];
+    let (shell, cx) = drop_into_audio(&files, cx);
+    cx.run_until_parked();
+    let shared = shared_place(&shell, &files[..3], cx);
+    assert_eq!(shared, (Tick::ZERO, Tick(576)));
+    for short in ["schnipsel", "zisch"] {
+        let (start, offset, _) = place(&shell, short, cx);
+        assert_eq!((start, offset), (MOUSE, Tick::ZERO), "{short}");
+    }
+    let text = status(&shell, cx);
+    assert!(text.contains("3 Stems gemeinsam ausgerichtet"), "{text}");
+}
+
+#[gpui::test]
+fn another_tempo_during_the_stretch_leaves_the_stems(cx: &mut TestAppContext) {
+    let song = [
+        file("drums_100bpm.wav", 180.0, 0.3, Some((100.0, 0.3, 0.95))),
+        file("bass_100bpm.wav", 180.0, 0.3, Some((100.0, 0.3, 0.8))),
+    ];
+    let (shell, cx) = drop_into_audio(&song, cx);
+    step_until(cx, |cx| {
+        let text = shell.read_with(cx, |s, _| s.status.as_ref().map(|t| t.0.to_string()));
+        text.is_some_and(|t| t.contains("werden gemeinsam"))
+    });
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.change_tempo(90.0, cx);
+        });
+    });
+    cx.run_until_parked();
+    for name in ["drums_100bpm", "bass_100bpm"] {
+        assert_eq!(place(&shell, name, cx).2, format!("/song/{name}.wav"));
+    }
+    let text = status(&shell, cx);
+    assert!(text.contains("Tempo inzwischen geändert"), "{text}");
+}
+
+#[gpui::test]
+fn stems_trimmed_during_the_detection_stay_trimmed(cx: &mut TestAppContext) {
+    let (shell, _, cx) = open(SONG.to_vec(), cx);
+    drop_at(&shell, &names(&SONG), DropTarget::new_track(Tick::ZERO), cx);
+    step_until(cx, |cx| clip_count(&shell, cx) > 0);
+    shell.update(cx, |shell, cx| {
+        shell.song_page.update(cx, |page, cx| {
+            page.edit_project(cx, |p| p.tracks[1].clips[0].length = Tick(8 * PPQ));
+        });
+    });
+    cx.run_until_parked();
+    // Vier Sekunden, bei jetzt 100 BPM.
+    let (drums, _) = clip(&shell, "drums", cx);
+    assert_eq!(drums.length, Tick(8 * PPQ * 100 / 120));
+    assert_eq!(shared_place(&shell, &SONG, cx), (Tick::ZERO, Tick::ZERO));
 }
