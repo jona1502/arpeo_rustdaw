@@ -308,8 +308,7 @@ fn master_bound_stems_sum_to_the_mix() {
     let j = job(&p, &t, &ins, &[], 0.7);
     let mix = run(&j, None, false, Length::Tail);
     let len = mix.left.len();
-    let all = span(&j, false).unwrap();
-    assert_eq!(stem_tracks(&j, all, &mut source), vec![0, 1, 2, 3, 4]);
+    assert_eq!(stem_tracks(&j), vec![0, 1, 2, 3, 4]);
     let stem = |i| run(&j, Some(i), false, Length::Exact(len));
     // Spur 2 läuft in die Gruppe (3): sie steckt in deren Datei.
     let mut sum = stem(0);
@@ -337,15 +336,14 @@ fn master_bound_stems_sum_to_the_mix() {
 fn muted_tracks_get_no_stem_and_solo_keeps_its_path() {
     let mut p = song();
     let t = timing();
-    let all = (0, 120_000);
     p.tracks[1].mute = true;
     let j = job(&p, &t, &[], &[], 1.0);
-    assert_eq!(stem_tracks(&j, all, &mut source), vec![0, 2, 3, 4]);
+    assert_eq!(stem_tracks(&j), vec![0, 2, 3, 4]);
     p.tracks[1].mute = false;
     p.tracks[2].solo = true;
     let j = job(&p, &t, &[], &[], 1.0);
     // Die Solo Spur und ihr Bus.
-    assert_eq!(stem_tracks(&j, all, &mut source), vec![2, 3]);
+    assert_eq!(stem_tracks(&j), vec![2, 3]);
     let mix = whole(&j);
     let group = run(&j, Some(3), false, Length::Exact(mix.left.len()));
     assert!(
@@ -380,7 +378,7 @@ fn a_dry_stem_is_the_clip_itself() {
     let want = material();
     assert!(got.left[..24_000].iter().all(|s| *s == 0.0));
     for i in (24_100..110_000).step_by(83) {
-        let (l, r) = (want.left[i - 24_000], want.right[i - 24_000]);
+        let (l, r) = (want.left()[i - 24_000], want.right()[i - 24_000]);
         assert!((got.left[i] - l).abs() < 1e-5, "{i}: {} {l}", got.left[i]);
         assert!((got.right[i] - r).abs() < 1e-5, "{i}: {} {r}", got.right[i]);
     }
@@ -479,6 +477,13 @@ fn the_tracks_tell_whether_they_sound_and_what_they_hold() {
     assert_eq!(heard, [false, false, true, true, false, false]);
 }
 
+/// Die Spuren, die von sich aus eine Datei bekommen.
+fn stem_tracks(job: &ExportJob) -> Vec<usize> {
+    let infos = stem_infos(job).into_iter().enumerate();
+    let heard = infos.filter(|(_, s)| s.audible && s.content);
+    heard.map(|(i, _)| i).collect()
+}
+
 /// Ein Plugin mit Kabeln im Projekt. Den Klang im Platz bestimmt [`InsertSetting`].
 fn wired(sidechain: Option<TrackId>, output: Option<TrackId>) -> rustdaw_model::Slot {
     let mut cables = rustdaw_model::PluginCables {
@@ -543,23 +548,22 @@ fn a_stem_keeps_the_sidechain_of_its_track() {
 fn a_track_fed_by_a_plugin_output_gets_a_stem() {
     let mut p = song();
     let t = timing();
-    let all = (0, 120_000);
     let extra = add_track(&mut p, TrackKind::Audio);
     p.tracks[1].inserts[0] = wired(None, Some(p.tracks[extra].id));
     let j = job(&p, &t, &[], &[], 1.0);
-    assert_eq!(stem_tracks(&j, all, &mut source), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(stem_tracks(&j), [0, 1, 2, 3, 4, 5]);
     p.tracks[1].mute = true;
     let j = job(&p, &t, &[], &[], 1.0);
-    assert_eq!(stem_tracks(&j, all, &mut source), [0, 2, 3, 4, 5]);
+    assert_eq!(stem_tracks(&j), [0, 2, 3, 4, 5]);
     p.tracks[1].mute = false;
     // Solo wirkt vorwärts über das Kabel, nicht rückwärts.
     p.tracks[1].solo = true;
     let j = job(&p, &t, &[], &[], 1.0);
-    assert_eq!(stem_tracks(&j, all, &mut source), [1, 5]);
+    assert_eq!(stem_tracks(&j), [1, 5]);
     p.tracks[1].solo = false;
     p.tracks[extra].solo = true;
     let j = job(&p, &t, &[], &[], 1.0);
-    assert_eq!(stem_tracks(&j, all, &mut source), [5]);
+    assert_eq!(stem_tracks(&j), [5]);
 }
 
 /// Die Rauschunterdrückung mit Stärke 0 verzögert nur, um 1024 Frames (ADR 0055).

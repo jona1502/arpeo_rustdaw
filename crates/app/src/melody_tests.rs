@@ -7,7 +7,7 @@ use rustdaw_engine::{ClipAudio, InsertKind, Plan};
 use rustdaw_model::{AssetId, Project, Rgb, Tick, Track, TrackId, TrackKind};
 
 use crate::clip_loader::Source;
-use crate::export::render::{ExportJob, Length, render, span};
+use crate::export::render::{ExportJob, Length, Stem, render, span};
 use crate::freeze::{InsertSetting, render_track};
 use crate::plan_build::tests::{add_clip, add_midi_clip, project};
 use crate::plan_build::{AssetTiming, build_plan};
@@ -159,7 +159,11 @@ fn the_mix_and_the_stem_sing_the_melody() {
         rack: None,
     };
     let whole = span(&job, false).unwrap();
-    for stem in [None, Some(0)] {
+    let wet = Stem {
+        track: 0,
+        dry: false,
+    };
+    for stem in [None, Some(wet)] {
         let length = Length::Exact(SECS * SR as usize);
         let out = render(&job, stem, whole, length, &mut source, &|_| true).unwrap();
         assert_eq!(sounds_like(&out.left), MELODY, "{stem:?}");
