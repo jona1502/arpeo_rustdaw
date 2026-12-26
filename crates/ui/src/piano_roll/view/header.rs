@@ -60,6 +60,17 @@ impl PianoRollView {
                     }),
                 )
             })
+            .child(
+                div()
+                    .debug_selector(|| "piano-audition".into())
+                    .flex_none()
+                    .child(self.styled_button(
+                        "Noten anhören".to_owned(),
+                        self.audition_on,
+                        cx,
+                        Self::toggle_audition,
+                    )),
+            )
             .child(self.styled_button(
                 "Mitlaufen".to_owned(),
                 self.follow.enabled(),

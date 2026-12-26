@@ -67,7 +67,7 @@ pub(super) struct PaintInput {
     pub(super) step_cursor: Option<Tick>,
     /// Ob Notennamen in die Noten gezeichnet werden.
     pub(super) show_names: bool,
-    /// Tonhöhen der gehaltenen Tasten des Tastaturklaviers, auf der Klaviatur hervorgehoben.
+    /// Gerade gespielte Tonhöhen (Tastaturklavier, Anhören), auf der Klaviatur hervorgehoben.
     pub(super) pressed: Vec<u8>,
     /// Indizes der Noten außerhalb der Skala, nur bei eingeschalteter Skalen Sperre.
     pub(super) out_of_scale: Vec<usize>,

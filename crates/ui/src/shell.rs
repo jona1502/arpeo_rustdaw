@@ -1421,7 +1421,11 @@ impl Shell {
         let armed = self.chrome.recording;
         let playhead = self.song_page.read(cx).playhead_at(Instant::now(), cx);
         let follow = self.song_page.read(cx).follow_enabled(cx);
+        let shown = self.piano_shown(cx);
         self.piano.update(cx, |piano, cx| {
+            if !shown {
+                piano.stop_audition(cx);
+            }
             piano.set_follow(follow, cx);
             piano.set_position_held(held);
             piano.set_transport(playing, armed, playhead, cx)
@@ -1636,6 +1640,9 @@ impl Shell {
             .update(cx, |page, cx| page.set_overview(overview, cx));
         self.state.set_audio_log(self.prefs.audio_log_minutes());
         self.effects.set_advanced(self.prefs.advanced_effects(), cx);
+        let audition = self.prefs.note_audition();
+        self.piano
+            .update(cx, |piano, cx| piano.set_audition(audition, cx));
         let inspector = self.prefs.mixer_inspector();
         self.full_mixer
             .update(cx, |mixer, cx| mixer.set_inspector_open(inspector, cx));
@@ -1801,7 +1808,8 @@ impl Shell {
             .update(cx, |page, cx| page.set_tempo(bpm, cx));
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
-        let busy = page.is_dragging(cx);
+        // Der Tausch des Plans beendet alle Stimmen, eine angehörte Note klingt erst aus.
+        let busy = page.is_dragging(cx) || self.piano.read(cx).is_auditioning();
         let running = self.state.transport.playing && !self.state.position_held();
         let playing = running.then_some(PlayPoint {
             tick: self.state.position,

@@ -86,6 +86,10 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
                 "Note zur Auswahl hinzufügen oder aus ihr nehmen",
             ),
             (
+                "Klick auf eine Taste",
+                "Ton über das Instrument der Spur spielen",
+            ),
+            (
                 "Doppelklick auf eine Taste",
                 "Alle Noten dieser Tonhöhe wählen",
             ),

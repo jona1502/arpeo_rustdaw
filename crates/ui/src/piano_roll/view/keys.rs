@@ -51,7 +51,8 @@ impl PianoRollView {
                     .enumerate()
                     .filter(|(_, n)| !before.contains(n))
                     .map(|(i, _)| i)
-                    .collect();
+                    .collect::<Vec<usize>>();
+                self.audition_tap(&after, &sel, cx);
                 self.commit(before, after, sel, NotesEdit::STEP_INPUT, cx);
                 return true;
             }
@@ -171,6 +172,9 @@ impl PianoRollView {
             self.grid,
             lock,
         ) {
+            if semitones != 0 {
+                self.audition_tap(&placed.after, &placed.selected, cx);
+            }
             self.commit_growing(before, placed.after, placed.selected, NotesEdit::MOVE, cx);
         }
         true

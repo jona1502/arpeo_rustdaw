@@ -57,6 +57,10 @@
 //! Abspielkopf aufs Raster (mit Alt genau). Der Kopf steht in Lineal, Raster und Velocity Spur, mit
 //! "Mitlaufen" folgt ihm der Ausschnitt wie in der Zeitleiste.
 //!
+//! "Noten anhören" (Vorgabe an) spielt die Tasten der Klaviatur links sowie gesetzte und
+//! verschobene Noten kurz über das Instrument der Spur, auch im Stillstand
+//! ([`super::audition`]).
+//!
 //! Lesbarkeit: In jeder Note, die breit und hoch genug ist, steht ihr Name (Knopf "Namen" in
 //! der Kopfleiste, Anfang an, nur Sitzungszustand). Lautere Noten sind kräftiger gefärbt, leise
 //! blasser ([`super::look::velocity_strength`]). Über einer Note zeigt die rechte Seite der
@@ -65,8 +69,7 @@
 //! Der Knopf "Eingabe" schaltet die Schritteingabe ein: die Tasten des Tastaturklaviers setzen
 //! Noten an den Schrittcursor (siehe [`super::step_input`]), Pfeil hoch und runter wechseln die
 //! Oktave, Pfeil links, rechts und Rücktaste bewegen den Cursor, ein Klick auf eine leere Stelle
-//! setzt ihn. `q` ist dann eine Note und quantisiert nicht. Es klingt nichts, die Noten landen
-//! nur im Clip.
+//! setzt ihn. `q` ist dann eine Note und quantisiert nicht.
 //!
 //! Der Knopf "Tastatur" (Strg+K) schaltet das Tastaturklavier ein: die Tasten der Schritteingabe
 //! (gleiche Belegung, QWERTZ) leuchten auf der Klaviatur links auf, solange sie gehalten werden.
@@ -82,7 +85,7 @@
 //!
 //! Diese Datei hält den Zustand, die öffentliche Schnittstelle und `Render`. Die Untermodule
 //! trennen die Zuständigkeiten: `mouse` (Klicken, Ziehen, Rad), `keys` (Tastatur und
-//! Schritteingabe), `drag` (Zustand eines Zugs), `playhead` (Lineal, Abspielkopf, Mitlaufen), `header` (Kopfleiste), `tools` (Dialoge und
+//! Schritteingabe), `drag` (Zustand eines Zugs), `audition` (Noten anhören), `playhead` (Lineal, Abspielkopf, Mitlaufen), `header` (Kopfleiste), `tools` (Dialoge und
 //! Menü der Werkzeuge), `paint` (Zeichnen).
 //!
 //! # Leistung
@@ -90,6 +93,7 @@
 //! Pro Bild klont die Ansicht die Notenliste und die Auswahl für den Zeichner. Gezeichnet werden
 //! nur sichtbare Zeilen, Linien und Noten.
 
+mod audition;
 mod drag;
 mod header;
 mod keys;
@@ -117,6 +121,7 @@ use rustdaw_model::{Clip, ClipContent, ClipId, Note, Rgb, TempoMap, Tick, TimeSi
 
 use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
+use super::audition::{Audition, Tone};
 use super::clipboard::Board;
 use super::cliplen::{grown_length, over_limit, room_hint};
 use super::geometry::{
@@ -186,6 +191,11 @@ pub enum PianoRollEvent {
         /// Neue Länge, aufs Raster gerastet.
         length: Tick,
     },
+    /// Töne zum Anhören einer Note (Klaviatur, gesetzte und gezogene Noten), nur für das
+    /// Instrument der Spur, nicht für "MIDI erfassen".
+    Audition(Vec<Tone>),
+    /// Der Schalter "Noten anhören" steht nun so.
+    AuditionChanged(bool),
     /// Klick ins Lineal: der Abspielkopf soll an diese Stelle des Songs.
     Seek(Tick),
     /// Der Schalter "Mitlaufen": er gilt auch für die Zeitleiste.
@@ -335,6 +345,12 @@ pub struct PianoRollView {
     lane_menu: Option<Point<Pixels>>,
     /// Fensterposition des offenen Kontextmenüs der gewählten Noten.
     note_menu: Option<Point<Pixels>>,
+    /// Schalter "Noten anhören", der Besitzer merkt ihn sich.
+    audition_on: bool,
+    /// Was gerade zum Anhören klingt.
+    audition: Audition,
+    /// Die Maus wurde auf der Klaviatur gedrückt und streicht über ihre Tasten.
+    key_drag: bool,
     /// Mitlaufen mit dem Abspielkopf nach den Regeln der Zeitleiste.
     follow: Follow,
     /// Tempo Karte des Projekts, für das Lineal, das Raster und Strum.
@@ -395,6 +411,9 @@ impl PianoRollView {
             tool_open: None,
             lane_menu: None,
             note_menu: None,
+            audition_on: true,
+            audition: Audition::default(),
+            key_drag: false,
             follow: Follow::new(),
             tempo: TempoMap::default(),
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -444,6 +463,7 @@ impl PianoRollView {
             // Anderer oder geschlossener Clip: Tasten loslassen, Cursor an den Clipanfang.
             self.step.reset();
             self.release_typing(cx);
+            self.stop_audition(cx);
         }
         self.open = midi;
         if let Some(open) = &self.open {
@@ -546,6 +566,7 @@ impl PianoRollView {
         self.blur = Some(cx.on_blur(&handle, window, |this, _, cx| {
             this.step.release_keys();
             this.release_typing(cx);
+            this.stop_audition(cx);
         }));
         self.focus = Some(handle.clone());
         handle
@@ -773,7 +794,11 @@ impl Render for PianoRollView {
             playhead: clip_position(self.transport.playhead, open.start),
             handle_active: self.hover_edge || self.clip_drag.is_some(),
             step_cursor: self.step_mode.then(|| self.step.cursor()),
-            pressed: self.typing.held_pitches(),
+            pressed: {
+                let mut pressed = self.typing.held_pitches();
+                pressed.extend_from_slice(self.audition.pitches());
+                pressed
+            },
             show_names: self.show_names,
             band: self.band.as_ref().map(BandDrag::rect),
             out_of_scale: self.marked_out_of_scale(),

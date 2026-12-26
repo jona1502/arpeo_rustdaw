@@ -53,6 +53,7 @@ impl PianoRollView {
         cx: &mut Context<Self>,
     ) {
         let flags_changed = self.transport.playing != playing || self.transport.armed != armed;
+        self.audition_tick(cx);
         let next = TransportInfo {
             playing,
             armed,

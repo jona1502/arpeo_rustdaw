@@ -11,7 +11,7 @@ use super::super::geometry::{
 };
 use super::super::ghosts::ghost_at;
 use super::super::lock::{active, snap_pitch};
-use super::super::notes::{NotePart, hit_test, place_chord, place_note};
+use super::super::notes::{DEFAULT_VELOCITY, NotePart, hit_test, place_chord, place_note};
 use super::super::ruler::RULER_H;
 use super::super::selection::{Band, of_pitch, toggle, union};
 use super::drag::{Drag, DragKind, Pointer};
@@ -76,8 +76,13 @@ impl PianoRollView {
             return;
         };
         let (x, y) = self.local(event.position);
-        if x < KEYS_W && y >= 0.0 && y < layout.grid_h && event.click_count >= 2 {
-            self.select_pitch_row(y, event.modifiers.shift, cx);
+        if x < KEYS_W && (0.0..layout.grid_h).contains(&y) {
+            if let Some(pitch) = y_to_pitch(y, self.row_h, self.scroll_y) {
+                self.press_key(pitch, cx);
+            }
+            if event.click_count >= 2 {
+                self.select_pitch_row(y, event.modifiers.shift, cx);
+            }
             return;
         }
         if x >= KEYS_W && (-RULER_H..0.0).contains(&y) {
@@ -165,16 +170,13 @@ impl PianoRollView {
             pitch,
             velocity: 0,
         };
-        self.drag = Some(match hit.part {
-            NotePart::Body => {
-                Drag::begin(DragKind::Move, &open.notes, self.selected.clone(), anchor)
-            }
-            NotePart::RightEdge => {
-                Drag::begin(DragKind::Resize, &open.notes, self.selected.clone(), anchor)
-                    .with_focus(hit.index)
-            }
-        });
-        cx.notify();
+        let kind = match hit.part {
+            NotePart::Body => DragKind::Move,
+            NotePart::RightEdge => DragKind::Resize,
+        };
+        let drag =
+            Drag::begin(kind, &open.notes, self.selected.clone(), anchor).with_focus(hit.index);
+        self.start_drag(drag, anchor, cx);
     }
 
     /// Doppelklick auf eine Taste der Klaviatur: wählt alle Noten dieser Tonhöhe, mit Umschalt
@@ -239,12 +241,12 @@ impl PianoRollView {
             pitch,
             velocity: 0,
         };
-        self.drag =
-            Some(Drag::begin(DragKind::Move, &after, sel.clone(), anchor).creating(before, label));
+        let drag = Drag::begin(DragKind::Move, &after, sel.clone(), anchor).creating(before, label);
         self.selected = sel;
         if let Some(open) = self.open.as_mut() {
             open.notes = after;
         }
+        self.start_drag(drag, anchor, cx);
     }
 
     /// Klick in der Velocity Spur. `x` ab dem linken Rand des Rasters, `y` ab der Spur.
@@ -301,6 +303,17 @@ impl PianoRollView {
         self.drag_to(anchor, false, cx);
     }
 
+    /// Beginnt einen Zug, die angefasste Note ist zu hören.
+    fn start_drag(&mut self, drag: Drag, at: Pointer, cx: &mut Context<Self>) {
+        let lock = active(self.scale_lock, self.scale);
+        let heard = drag.heard(at, lock);
+        self.drag = Some(drag);
+        if let Some((pitches, velocity)) = heard {
+            self.audition_press(&pitches, velocity, cx);
+        }
+        cx.notify();
+    }
+
     /// Führt die Vorschau des laufenden Zugs auf `pointer` nach. Mit `alt` ist das Raster aus.
     fn drag_to(&mut self, pointer: Pointer, alt: bool, cx: &mut Context<Self>) {
         let (Some(drag), Some(open)) = (self.drag.as_ref(), self.open.as_mut()) else {
@@ -308,9 +321,13 @@ impl PianoRollView {
         };
         let lock = active(self.scale_lock, self.scale);
         let (after, sel) = drag.preview(pointer, self.grid.for_drag(alt), lock);
+        let heard = drag.heard(pointer, lock);
         self.drag_pointer = Some(pointer);
         open.notes = after;
         self.selected = sel;
+        if let Some((pitches, velocity)) = heard {
+            self.audition_glide(&pitches, velocity, cx);
+        }
         cx.notify();
     }
 
@@ -319,6 +336,15 @@ impl PianoRollView {
         let Some(layout) = self.layout() else {
             return;
         };
+        if self.key_drag {
+            if event.pressed_button == Some(MouseButton::Left) {
+                let pitch = self.pointer(event.position, layout).pitch;
+                self.audition_glide(&[pitch], DEFAULT_VELOCITY, cx);
+            } else {
+                self.finish_drag(cx);
+            }
+            return;
+        }
         if self.band.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
                 let pointer = self.pointer(event.position, layout);
@@ -390,6 +416,7 @@ impl PianoRollView {
 
     /// Beendet den Zug und meldet die Änderung, falls es eine gibt.
     pub(super) fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        self.audition_release(cx);
         if self.band.take().is_some() {
             cx.notify();
             return;
@@ -434,6 +461,7 @@ impl PianoRollView {
 
     /// Bricht den Zug ab und stellt die Noten vom Anfassen wieder her.
     pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        self.stop_audition(cx);
         if let Some(band) = self.band.take() {
             self.selected = band.previous;
             cx.notify();

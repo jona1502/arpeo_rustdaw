@@ -22,6 +22,12 @@ impl Shell {
     /// Ereignisse der Ansicht, die nichts am Projekt ändern. `true`, wenn es eines war.
     pub(super) fn on_piano_view(&mut self, event: &PianoRollEvent, cx: &mut Context<Self>) -> bool {
         match event {
+            PianoRollEvent::Audition(tones) => {
+                for tone in tones {
+                    self.play_live_note(tone.pitch, tone.velocity, cx);
+                }
+            }
+            PianoRollEvent::AuditionChanged(on) => self.prefs.set_note_audition(*on),
             PianoRollEvent::Hint(text) => self.say_piano(text.clone(), cx),
             PianoRollEvent::Seek(tick) => self
                 .song_page
@@ -32,6 +38,13 @@ impl Shell {
             _ => return false,
         }
         true
+    }
+
+    /// Ob die Piano Roll gerade zu sehen ist, im Dock oder im Editor der Beat Seite.
+    pub(super) fn piano_shown(&self, cx: &App) -> bool {
+        let on_beat = self.page == Page::Beat && self.beat_page.read(cx).shows_piano();
+        !self.full_mixer_open
+            && (on_beat || self.visible_bottom_tab() == Some(BottomTab::PianoRoll))
     }
 
     fn say_piano(&mut self, text: String, cx: &mut Context<Self>) {
