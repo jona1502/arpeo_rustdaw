@@ -73,7 +73,10 @@ pub const PLAN_CAPACITY: usize = 4;
 /// Alles was die Oberflaeche der Engine sagen kann.
 #[derive(Debug, Clone, Copy)]
 pub enum Command {
+    /// Wiedergabe, aus dem Stand erst nach dem Vorzaehler des Plans (`Plan::count_in`).
     Play,
+    /// Wie [`Command::Play`], aber ohne den Vorzaehler des Plans.
+    PlayWithoutCountIn,
     Stop,
     SetBpm(f32),
     ToggleStep {
@@ -812,8 +815,9 @@ impl Engine {
                 break;
             };
             match cmd {
-                Command::Play => {
-                    self.playback.play(self.playing, &mut self.rx);
+                Command::Play | Command::PlayWithoutCountIn => {
+                    let count_in = matches!(cmd, Command::Play);
+                    self.playback.play(self.playing, count_in, &mut self.rx);
                     if !self.playing {
                         self.playing = true;
                         self.step = 0;
@@ -1029,9 +1033,10 @@ impl Engine {
 
             // Steps im Stueck suchen. Der Zaehler laeuft wie zuvor je Frame, nur die Stimme
             // startet jetzt ueber den Versatz im Sampler statt ueber den Aufruf im Frame.
-            // Hat der Plan Bereiche oder Noten, schweigt das Testmuster (ADR 0019).
+            // Hat der Plan Bereiche oder Noten, schweigt das Testmuster (ADR 0019), ebenso im
+            // Vorzaehler: es beginnt mit dem Song.
             if self.playing && !self.playback.has_content() {
-                for offset in 0..n {
+                for offset in self.playback.count_in_frames_left(n)..n {
                     if self.countdown <= 0.0 {
                         self.fire_step(offset);
                         self.countdown += self.step_frames();

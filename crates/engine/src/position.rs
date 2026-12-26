@@ -34,6 +34,8 @@ struct Cell {
     moving: AtomicBool,
     held: AtomicU64,
     from: AtomicU64,
+    /// Siehe [`PositionReader::count_in_beat`].
+    count_in: AtomicU32,
 }
 
 /// Songposition samt der Stelle im Abgriff des Masters, an der sie klingt.
@@ -71,6 +73,7 @@ pub(crate) struct Run {
     pub(crate) moving: bool,
     pub(crate) held: u64,
     pub(crate) from: u64,
+    pub(crate) count_in: u32,
 }
 
 /// Lesezugriff auf die Songposition, fuer jeden Thread. Klonen kopiert nur den `Arc`.
@@ -118,6 +121,12 @@ impl PositionReader {
             tick: c.tick.load(Ordering::Relaxed),
             frame: c.frame.load(Ordering::Relaxed),
         })
+    }
+
+    /// Schlaege, die der Vorzaehler noch zaehlt, der gerade laufende eingerechnet: bei drei
+    /// Schlaegen 3, 2, 1. 0 ohne Vorzaehler. Stand vom Ende des letzten Blocks.
+    pub fn count_in_beat(&self) -> u32 {
+        self.cell.count_in.load(Ordering::Relaxed)
     }
 
     /// Liest Tick und Plan als zusammengehoeriges Paar.
@@ -193,6 +202,7 @@ impl PositionWriter {
         c.moving.store(run.moving, Ordering::Relaxed);
         c.held.store(run.held, Ordering::Relaxed);
         c.from.store(run.from, Ordering::Relaxed);
+        c.count_in.store(run.count_in, Ordering::Relaxed);
         c.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
