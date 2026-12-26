@@ -352,7 +352,21 @@ mod tests {
         Grid {
             snap,
             meter: TimeSig::COMMON,
+            phase: Tick::ZERO,
         }
+    }
+
+    #[test]
+    fn a_clip_inside_a_bar_snaps_to_the_lines_of_the_song() {
+        // Der Clip beginnt 100 Ticks nach einer Taktlinie: Sechzehntel liegen bei 140, 380, ...
+        let g = Grid {
+            phase: Tick(100),
+            ..grid(Snap::Div(16))
+        };
+        assert_eq!(g.snap(Tick(150)), Tick(140));
+        assert_eq!(g.snap(Tick(300)), Tick(380));
+        assert_eq!(g.snap(Tick(10)), Tick::ZERO, "nie vor den Clip");
+        assert_eq!(g.for_drag(true).snap(Tick(151)), Tick(151));
     }
 
     const SIXTEENTH: u64 = PPQ / 4;

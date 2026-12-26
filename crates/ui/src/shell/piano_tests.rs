@@ -216,3 +216,87 @@ fn alt_and_a_digit_cut_the_selection_in_one_undo_step(cx: &mut TestAppContext) {
     assert_eq!(stored(&shell, cx, 0).1, cut);
     assert_eq!(undo_len(&shell, cx), before + 1);
 }
+
+/// Meldet der Shell den Stand des Transports und lässt einen Takt der Uhr laufen.
+fn transport(
+    shell: &Entity<Shell>,
+    probe: &RecordingLink,
+    cx: &mut VisualTestContext,
+    playing: bool,
+    tick: u64,
+) {
+    probe.push_event(Event::Transport {
+        playing,
+        bpm: 120.0,
+    });
+    shell.update(cx, |s, cx| {
+        s.state.poll(0.0);
+        s.forward_events(cx);
+        s.song_page
+            .update(cx, |page, cx| page.set_playhead(Tick(tick), cx));
+        s.sync_typing(cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_click_in_the_ruler_moves_the_song_to_the_grid(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 2 * BAR, BAR, quarters())], cx);
+    let top = at(&shell, cx, 975, 127);
+    let grid = shell.read_with(cx, |s, cx| s.piano.read(cx).ruler_y());
+    cx.simulate_click(gpui::point(top.x, grid), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        probe.sent().last(),
+        Some(&Command::Seek {
+            tick: 2 * BAR + 960
+        })
+    );
+    shell.update(cx, |s, cx| {
+        s.sync_typing(cx);
+        assert_eq!(s.piano.read(cx).playhead_in_clip(), Some(Tick(960)));
+        assert_eq!(stored_len(s, cx), BAR, "der Clip bleibt");
+    });
+}
+
+fn stored_len(s: &Shell, cx: &App) -> u64 {
+    s.song_page.read(cx).project().tracks[1].clips[0].length.0
+}
+
+#[gpui::test]
+fn the_playhead_shows_only_from_the_clip_start(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 2 * BAR, BAR, quarters())], cx);
+    transport(&shell, &probe, cx, false, BAR);
+    let head = |s: &Shell, cx: &App| s.piano.read(cx).playhead_in_clip();
+    assert_eq!(shell.read_with(cx, head), None);
+    transport(&shell, &probe, cx, false, 2 * BAR + 500);
+    assert_eq!(shell.read_with(cx, head), Some(Tick(500)));
+}
+
+#[gpui::test]
+fn the_view_follows_the_playhead_like_the_timeline(cx: &mut TestAppContext) {
+    let (shell, probe, cx) = open(vec![clip(1, 0, 16 * BAR, quarters())], cx);
+    let zoom = |cx: &mut VisualTestContext| {
+        shell.update(cx, |s, cx| {
+            s.piano.update(cx, |p, cx| p.show_ticks(Tick(4 * BAR), cx));
+        });
+    };
+    let left =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.piano.read(cx).left_tick());
+    zoom(cx);
+    transport(&shell, &probe, cx, false, 6 * BAR);
+    assert_eq!(left(cx), Tick::ZERO, "im Stillstand bleibt der Ausschnitt");
+    transport(&shell, &probe, cx, true, 6 * BAR);
+    let shown = left(cx).0;
+    assert!((5 * BAR..6 * BAR).contains(&shown), "{shown}");
+    // Der Schalter ist der der Song Seite.
+    shell.update(cx, |s, cx| {
+        s.song_page.update(cx, |page, cx| page.toggle_follow(cx));
+    });
+    zoom(cx);
+    transport(&shell, &probe, cx, true, 7 * BAR);
+    assert_eq!(left(cx), Tick::ZERO);
+    shell.update(cx, |s, cx| s.piano.update(cx, |p, cx| p.toggle_follow(cx)));
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, cx| s.song_page.read(cx).follow_enabled(cx)));
+}
