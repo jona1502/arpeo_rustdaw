@@ -302,11 +302,20 @@ fn without_a_program_mp3_says_what_to_install() {
     let mut r = request(&dir, tone);
     r.settings.set_format(ExportFormat::Mp3);
     assert_eq!(exporter.export(&r, &ExportProgress::new()), Err(hint));
-    // Eine Rate, die kein Format kennt.
-    r.settings.set_format(ExportFormat::Wav);
-    r.settings.sample_rate = 8_000;
-    let files = exporter.export(&r, &ExportProgress::new()).unwrap();
-    assert!(files[0].ends_with("Lied 96kHz 32float.wav"), "{files:?}");
+}
+
+/// Statt still auf eine andere Rate auszuweichen.
+#[test]
+fn a_rate_that_is_not_offered_is_an_error() {
+    let dir = tmp("rate");
+    let mut r = request(&dir, tone);
+    for (format, rate) in [(ExportFormat::Wav, 8_000), (ExportFormat::Mp3, 50_000)] {
+        r.settings.set_format(format);
+        r.settings.sample_rate = rate;
+        let want = format!("Abtastrate {rate} wird nicht angeboten");
+        assert_eq!(run(&r), Err(want));
+    }
+    assert!(!dir.join("out").exists());
 }
 
 /// Mit Ausklang klingt jede Spur anders lang aus, die Dateien sind trotzdem gleich lang.
