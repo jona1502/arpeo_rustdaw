@@ -12,6 +12,7 @@ use crate::song::publish::ClickSettings;
 use crate::song::track_view::TrackView;
 use crate::theme::ThemeMode;
 use crate::timeline::viewport::Snap;
+use crate::window_place::WindowPlace;
 
 /// Speicher für Einstellungen der Oberfläche. Die app setzt ihn mit einer Datei um. Der Aufruf
 /// läuft im Oberflächen Thread und darf kurz blockieren, nie im Audio Thread.
@@ -78,6 +79,10 @@ pub trait Preferences {
     fn advanced_effects(&self) -> bool;
     /// Merkt die Ansicht der Effektfenster.
     fn set_advanced_effects(&self, on: bool);
+    /// Platz des Hauptfensters beim letzten Mal, `None` vor dem ersten.
+    fn window_place(&self) -> Option<WindowPlace>;
+    /// Merkt den Platz des Hauptfensters.
+    fn set_window_place(&self, place: WindowPlace);
 }
 
 /// Speicher nur im Arbeitsspeicher: Vorgabe ohne app, Mock Engine und Tests.
@@ -98,6 +103,7 @@ pub struct MemoryPreferences {
     click: Cell<ClickSettings>,
     audio_log: Cell<u32>,
     advanced_effects: Cell<bool>,
+    window: Cell<Option<WindowPlace>>,
 }
 
 impl Default for MemoryPreferences {
@@ -118,11 +124,20 @@ impl Default for MemoryPreferences {
             overview: Cell::new(true),
             audio_log: Cell::new(0),
             advanced_effects: Cell::new(false),
+            window: Cell::new(None),
         }
     }
 }
 
 impl Preferences for MemoryPreferences {
+    fn window_place(&self) -> Option<WindowPlace> {
+        self.window.get()
+    }
+
+    fn set_window_place(&self, place: WindowPlace) {
+        self.window.set(Some(place));
+    }
+
     fn bpm_answer(&self) -> Option<BpmAnswer> {
         self.bpm.get()
     }

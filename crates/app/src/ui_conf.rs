@@ -8,7 +8,8 @@
 //! `auto_bpm`, `warp_import` (Loops beim Import ans Projekt Tempo anpassen) und `snap_on` (`on`, `off`) und `default_grid` (`bar`, `beat`, `1/16`, `1/8t`), dazu
 //! die Ansicht der Spurliste mit `track_inserts` und `track_sends` (`on`, `off`) und `track_view`
 //! (`columns`, `sidebar`), sowie `mixer_inspector` (`on`, `off`) für den Inspektor im Vollbild Mixer und `audio_log`
-//! (Minuten des Audio Loggers, `0` oder leer ist aus) und `advanced_effects` (`on`, `off`) für alle Regler in Effektfenstern.
+//! (Minuten des Audio Loggers, `0` oder leer ist aus) und `advanced_effects` (`on`, `off`) für alle Regler in Effektfenstern,
+//! und `window` für das Hauptfenster (`normal`, `maximized` oder `fullscreen`, dann Breite, Höhe, x und y).
 //! Fehlt ein Schlüssel oder ist er leer, gilt der Standard. Zeilen unbekannter Schlüssel bleiben
 //! beim Schreiben erhalten. Pfade mit Zeilenumbruch, relative und solche mit
 //! Leerraum am Rand lassen sich in einer Zeile nicht sicher ablegen und werden nicht geschrieben.
@@ -109,6 +110,65 @@ pub enum TrackModeSetting {
     Sidebar,
 }
 
+/// Zustand des Hauptfensters in der Datei. Die Oberfläche kennt `WindowShape`, hier steht aus
+/// demselben Grund wie bei [`Answer`] ein eigener Typ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowShapeSetting {
+    /// `normal`: frei auf dem Bildschirm.
+    Normal,
+    /// `maximized`: maximiert.
+    Maximized,
+    /// `fullscreen`: Vollbild.
+    Fullscreen,
+}
+
+/// Platz des Hauptfensters in der Datei, etwa `window=normal 1600 900 40 20`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSetting {
+    /// Zustand.
+    pub shape: WindowShapeSetting,
+    /// Breite und Höhe des freien Fensters.
+    pub size: (i32, i32),
+    /// Linke und obere Kante des freien Fensters.
+    pub origin: (i32, i32),
+}
+
+impl WindowSetting {
+    /// Liest Zustand und vier ganze Zahlen, alles andere ist `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split_whitespace();
+        let shape = match words.next()? {
+            "normal" => WindowShapeSetting::Normal,
+            "maximized" => WindowShapeSetting::Maximized,
+            "fullscreen" => WindowShapeSetting::Fullscreen,
+            _ => return None,
+        };
+        // Größer wird kein Bildschirm, und so lassen sich die Zahlen gefahrlos addieren.
+        let mut number = || -> Option<i32> {
+            let n = words.next()?.parse().ok()?;
+            (-100_000..=100_000).contains(&n).then_some(n)
+        };
+        let size = (number()?, number()?);
+        let origin = (number()?, number()?);
+        (size.0 > 0 && size.1 > 0 && words.next().is_none()).then_some(Self {
+            shape,
+            size,
+            origin,
+        })
+    }
+
+    /// Der Text in der Datei, [`WindowSetting::parse`] liest ihn zurück.
+    pub fn render(self) -> String {
+        let shape = match self.shape {
+            WindowShapeSetting::Normal => "normal",
+            WindowShapeSetting::Maximized => "maximized",
+            WindowShapeSetting::Fullscreen => "fullscreen",
+        };
+        let ((w, h), (x, y)) = (self.size, self.origin);
+        format!("{shape} {w} {h} {x} {y}")
+    }
+}
+
 /// Die gemerkten Einstellungen. Leer heißt Standard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UiConf {
@@ -150,6 +210,8 @@ pub struct UiConf {
     pub audio_log: Option<u32>,
     /// Effektfenster zeigen alle Regler (`advanced_effects=on` oder `off`), `None` heißt nein.
     pub advanced_effects: Option<bool>,
+    /// Platz des Hauptfensters (`window=`), `None` heißt maximiert.
+    pub window: Option<WindowSetting>,
     /// Zeilen mit Schlüsseln, die diese Version nicht kennt. Sie bleiben beim Schreiben erhalten,
     /// damit eine ältere Version Einstellungen einer neueren nicht löscht.
     pub extra: Vec<String>,
@@ -271,6 +333,13 @@ pub fn parse(text: &str) -> Loaded {
                 "sidebar" => loaded.conf.track_mode = Some(TrackModeSetting::Sidebar),
                 _ => loaded.warnings.push(format!(
                     "ui.conf Zeile {line_no}: \"track_view\" ist columns, sidebar oder leer, übergangen"
+                )),
+            },
+            "window" => match (value, WindowSetting::parse(value)) {
+                ("", _) => loaded.conf.window = None,
+                (_, Some(window)) => loaded.conf.window = Some(window),
+                _ => loaded.warnings.push(format!(
+                    "ui.conf Zeile {line_no}: \"window\" ist Zustand, Breite, Höhe, x und y oder leer, übergangen"
                 )),
             },
             "default_grid" => match (value, GridSetting::parse(value)) {
@@ -411,6 +480,9 @@ pub fn render(conf: &UiConf) -> String {
     if let Some(minutes) = conf.audio_log {
         text.push_str(&format!("audio_log={minutes}\n"));
     }
+    if let Some(window) = conf.window {
+        text.push_str(&format!("window={}\n", window.render()));
+    }
     for line in &conf.extra {
         text.push_str(line);
         text.push('\n');
@@ -466,8 +538,12 @@ mod file_prefs {
     use rustdaw_ui::song::track_view::{TrackView, TrackViewMode};
     use rustdaw_ui::theme::ThemeMode;
     use rustdaw_ui::timeline::viewport::Snap;
+    use rustdaw_ui::window_place::{WindowPlace, WindowShape};
 
-    use super::{Answer, GridSetting, ThemeSetting, TrackModeSetting, UiConf, load, save};
+    use super::{
+        Answer, GridSetting, ThemeSetting, TrackModeSetting, UiConf, WindowSetting,
+        WindowShapeSetting, load, save,
+    };
 
     /// Das Raster der Oberfläche als Wert der Datei, `None` für [`Snap::Off`].
     fn grid_to_conf(snap: Snap) -> Option<GridSetting> {
@@ -687,6 +763,34 @@ mod file_prefs {
             self.update(|conf| conf.advanced_effects = Some(on));
         }
 
+        fn window_place(&self) -> Option<WindowPlace> {
+            self.conf.borrow().window.map(|w| WindowPlace {
+                x: w.origin.0,
+                y: w.origin.1,
+                width: w.size.0,
+                height: w.size.1,
+                shape: match w.shape {
+                    WindowShapeSetting::Normal => WindowShape::Normal,
+                    WindowShapeSetting::Maximized => WindowShape::Maximized,
+                    WindowShapeSetting::Fullscreen => WindowShape::Fullscreen,
+                },
+            })
+        }
+
+        fn set_window_place(&self, place: WindowPlace) {
+            self.update(|conf| {
+                conf.window = Some(WindowSetting {
+                    shape: match place.shape {
+                        WindowShape::Normal => WindowShapeSetting::Normal,
+                        WindowShape::Maximized => WindowShapeSetting::Maximized,
+                        WindowShape::Fullscreen => WindowShapeSetting::Fullscreen,
+                    },
+                    size: (place.width, place.height),
+                    origin: (place.x, place.y),
+                });
+            });
+        }
+
         fn audio_log_minutes(&self) -> u32 {
             self.conf.borrow().audio_log.unwrap_or(0)
         }
@@ -845,6 +949,30 @@ mod file_prefs {
         }
 
         #[test]
+        fn the_window_place_persists_across_a_restart() {
+            let dir = TempDir::new("prefs-window");
+            let path = dir.0.join("ui.conf");
+            let prefs = FilePreferences::open(Some(path.clone()));
+            assert_eq!(prefs.window_place(), None);
+            for shape in [
+                WindowShape::Normal,
+                WindowShape::Maximized,
+                WindowShape::Fullscreen,
+            ] {
+                let place = WindowPlace {
+                    x: -20,
+                    y: 40,
+                    width: 1600,
+                    height: 900,
+                    shape,
+                };
+                prefs.set_window_place(place);
+                let again = FilePreferences::open(Some(path.clone()));
+                assert_eq!(again.window_place(), Some(place));
+            }
+        }
+
+        #[test]
         fn grid_settings_without_a_path_stay_in_memory() {
             use rustdaw_ui::timeline::viewport::Snap;
             let prefs = FilePreferences::open(None);
@@ -992,6 +1120,22 @@ mod tests {
         let loaded = parse("favorite=/a\nfavorite=\nfavorite=rel\nfavorite=/b\nfavorite=/a\n");
         assert_eq!(loaded.conf.favorites, favs(&["/a", "/b"]));
         assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn a_broken_window_line_warns_and_means_the_default() {
+        for bad in [
+            "normal",
+            "normal 0 0 0 0",
+            "normal 1 2 3",
+            "normal 1 2 3 4 5",
+            "schief 1280 800 0 0",
+            "normal 1280 800 0 9999999",
+        ] {
+            let loaded = parse(&format!("window={bad}\n"));
+            assert_eq!(loaded.conf.window, None, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{bad}");
+        }
     }
 
     #[test]

@@ -79,8 +79,7 @@ use std::sync::Arc;
 
 use chrome::AudioInfo;
 use gpui::{
-    App, AppContext, Bounds, KeyBinding, TaskExt, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    App, AppContext, KeyBinding, TaskExt, TitlebarOptions, WindowDecorations, WindowOptions,
 };
 use gpui_platform::application;
 use link::EngineLink;
@@ -382,10 +381,11 @@ pub fn run_with_ports(
             cx.bind_keys(global_key_bindings());
             timeline::actions::bind_keys(cx);
             song::track_actions::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+            let displays: Vec<_> = cx.displays().iter().map(|d| d.bounds()).collect();
+            let bounds = window_place::restore(prefs.window_place(), &displays);
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(main_window_bounds(bounds)),
+                    window_bounds: Some(bounds),
                     app_id: Some("arpeo".into()),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Arpeo".into()),
@@ -393,10 +393,11 @@ pub fn run_with_ports(
                     }),
                     window_decorations: Some(WindowDecorations::Client),
                     is_resizable: true,
-                    window_min_size: Some(size(px(1240.0), px(600.0))),
+                    window_min_size: Some(window_place::MIN_SIZE),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
+                    window_place::keep(bounds, prefs.clone(), window, cx);
                     let shell = cx.new(|cx| {
                         let mut shell = shell::Shell::new(link, rows, cx);
                         shell.set_audio_info(audio, cx);
@@ -432,12 +433,6 @@ pub fn run_with_ports(
         });
 }
 
-/// Das Hauptfenster startet maximiert. `restore` ist die Größe, auf die es beim Verkleinern
-/// zurückgeht.
-fn main_window_bounds(restore: Bounds<gpui::Pixels>) -> WindowBounds {
-    WindowBounds::Maximized(restore)
-}
-
 #[cfg(test)]
 mod layout_tests;
 
@@ -445,15 +440,6 @@ mod layout_tests;
 mod tests {
     use super::*;
     use gpui::{KeyContext, Keystroke};
-
-    #[test]
-    fn the_main_window_starts_maximized_and_restores_to_the_default_size() {
-        let restore = Bounds::new(gpui::point(px(10.0), px(20.0)), size(px(1280.0), px(800.0)));
-        assert_eq!(
-            main_window_bounds(restore),
-            WindowBounds::Maximized(restore)
-        );
-    }
 
     /// Ob eine der Bindungen `keys` im Kontext der Shell ganz trifft und etwas auslöst.
     fn bound_in_shell(bindings: &[KeyBinding], keys: &'static str) -> bool {
