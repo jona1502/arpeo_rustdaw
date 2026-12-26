@@ -1809,7 +1809,8 @@ impl Shell {
         let key = self.song_key(cx);
         let page = self.song_page.read(cx);
         // Der Tausch des Plans beendet alle Stimmen, eine angehörte Note klingt erst aus.
-        let busy = page.is_dragging(cx) || self.piano.read(cx).is_auditioning();
+        let sounding = self.piano.read(cx).is_auditioning();
+        let busy = page.is_dragging(cx) || (sounding && self.song_feed.may_wait(key, now));
         let running = self.state.transport.playing && !self.state.position_held();
         let playing = running.then_some(PlayPoint {
             tick: self.state.position,
@@ -3384,6 +3385,10 @@ impl Shell {
             return self.apply_clip_length(event, cx);
         };
         if self.refuse_while_pad_plays(cx) {
+            return;
+        }
+        let project = self.song_page.read(cx).project();
+        if selected_clip(project, Some((*track, *clip))).is_none() {
             return;
         }
         let edit = NotesEdit {

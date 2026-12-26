@@ -44,6 +44,6 @@ Wer das Tastaturklavier oder ein MIDI Keyboard spielt, hört das Instrument der 
 
 * **Weg:** Ein Klick auf eine Taste der Klaviatur und das Setzen, Anfassen, Ziehen und Transponieren einer Note spielen kurz über denselben Ring (`PianoRollEvent::Audition`, Logik in `piano_roll/audition.rs`). Der Erfassen Ring (ADR 0044) bekommt davon nichts, angehört ist nicht gespielt.
 * **Dauer:** Der Ton endet beim Loslassen, frühestens nach 250 ms. Beim Ziehen klingt jede Tonhöhe einmal an, das Aus der vorigen geht immer vor dem Ein der nächsten hinaus. Anderer Clip, verdeckte Ansicht, Fokusverlust, Escape und der Schalter beenden ihn sofort.
-* **Plan Tausch:** Ein neuer Plan beendet in der Engine alle Stimmen. Solange eine Note angehört wird, wartet die Meldung des Songs (wie während eines Zugs in der Zeitleiste), sonst bräche eine gesetzte Note nach etwa 50 ms ab.
+* **Plan Tausch:** Ein neuer Plan beendet in der Engine alle Stimmen. Solange eine Note angehört wird, wartet die Meldung des Songs (wie während eines Zugs in der Zeitleiste), sonst bräche eine gesetzte Note nach etwa 50 ms ab. Höchstens eine Sekunde ab der ersten wartenden Änderung, damit schnelles Spielen den Plan nicht aufhält.
 * **Schalter:** "Noten anhören" in der Kopfleiste, Vorgabe an, `note_audition` in `ui.conf`.
-* **Grenze:** Klingt während der Wiedergabe dieselbe Tonhöhe der Spur schon, beendet das Aus der angehörten Note auch diese. Der Ring kennt keine Stimmen, nur Tonhöhen.
+* **Grenze:** Klingt während der Wiedergabe dieselbe Tonhöhe der Spur schon, beendet das Aus der angehörten Note auch diese. Dasselbe gilt im Stillstand für eine Taste, die gerade auf dem Keyboard oder Tastaturklavier gehalten wird. Der Ring kennt keine Stimmen, nur Tonhöhen.

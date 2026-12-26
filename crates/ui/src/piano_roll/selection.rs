@@ -62,12 +62,12 @@ pub fn toggle(selected: &[usize], index: usize) -> Vec<usize> {
     }
 }
 
-/// Alle Noten mit der Tonhöhe `pitch`.
-pub fn of_pitch(notes: &[Note], pitch: u8) -> Vec<usize> {
+/// Alle Noten mit der Tonhöhe `pitch`, die in einem Clip der Länge `clip_len` beginnen.
+pub fn of_pitch(notes: &[Note], pitch: u8, clip_len: Tick) -> Vec<usize> {
     notes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.pitch == pitch)
+        .filter(|(_, n)| n.pitch == pitch && n.start < clip_len)
         .map(|(i, _)| i)
         .collect()
 }

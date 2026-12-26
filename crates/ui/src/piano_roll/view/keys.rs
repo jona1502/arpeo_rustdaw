@@ -85,11 +85,11 @@ impl PianoRollView {
             }
             _ => {}
         }
-        let (before, room) = (open.notes.clone(), open.room());
+        let (before, len, room) = (open.notes.clone(), open.length, open.room());
         let selected = self.selected.clone();
         match key {
             "a" => {
-                self.selected = select_all(before.len());
+                self.selected = select_all(&before, len);
                 cx.notify();
             }
             "c" | "x" => {

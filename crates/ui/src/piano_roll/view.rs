@@ -123,10 +123,10 @@ use self::drag::{Drag, DragKind, Pointer};
 use super::NotesEdit;
 use super::audition::{Audition, Tone};
 use super::clipboard::Board;
-use super::cliplen::{grown_length, over_limit, room_hint};
+use super::cliplen::{grown_length, over_limit, pushed_back, room_hint};
 use super::geometry::{
-    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, initial_scroll_y, split_rows, y_to_pitch_clamped,
-    y_to_velocity,
+    KEYS_W, ROW_H, clamp_scroll_y, fit_to_notes, indices_of, initial_scroll_y, split_rows,
+    y_to_pitch_clamped, y_to_velocity,
 };
 use super::ghosts::{Ghost, GhostSettings, visible};
 use super::notes::{Grid, sort_notes};
@@ -421,11 +421,10 @@ impl PianoRollView {
     }
 
     /// Zeigt den Clip, `None` und Audio Clips zeigen den Hinweis. Die lokalen Noten werden
-    /// überschrieben, ein laufender Zug bricht ab. Bleibt der Clip derselbe (nach einem Edit oder
+    /// überschrieben, ein laufender Zug bricht ab, nur eine gerade gesetzte Note bleibt. Bleibt der Clip derselbe (nach einem Edit oder
     /// Undo), bleiben Ausschnitt und Auswahl, sonst fügt sich die Ansicht auf den Clip ein und
     /// scrollt auf die Noten (ohne Noten auf C4). Meldet kein Ereignis.
     pub fn set_clip(&mut self, clip: Option<(TrackId, Clip)>, cx: &mut Context<Self>) {
-        self.drag = None;
         self.band = None;
         self.clip_drag = None;
         self.hover_note = None;
@@ -445,6 +444,22 @@ impl PianoRollView {
             ClipContent::Audio { .. } => None,
         });
         let same = matches!((&self.open, &midi), (Some(a), Some(b)) if a.track == b.track && a.clip == b.clip);
+        // Eine gerade gesetzte Note ist noch nicht gemeldet: im selben Clip bleibt sie in der Hand,
+        // sonst kommt sie jetzt in ihren alten Clip.
+        let creating = self.drag.as_ref().is_some_and(|d| d.created.is_some());
+        let held = if creating && same {
+            self.drag.take()
+        } else {
+            if creating {
+                self.finish_drag(cx);
+            }
+            self.drag = None;
+            None
+        };
+        let shown = self.open.as_ref().map_or_else(Vec::new, |open| {
+            let chosen = self.selected.iter();
+            chosen.filter_map(|i| open.notes.get(*i).copied()).collect()
+        });
         if !same {
             // Der Durchlauf gehört zum alten Clip und endet mit ihm.
             self.finish_recording(cx);
@@ -464,6 +479,12 @@ impl PianoRollView {
             self.step.reset();
             self.release_typing(cx);
             self.stop_audition(cx);
+        }
+        if let Some((drag, open)) = held.zip(midi.as_mut()) {
+            self.drag = Some(drag.rebased(&open.notes));
+            open.notes.extend_from_slice(&shown);
+            sort_notes(&mut open.notes);
+            self.selected = indices_of(&open.notes, &shown);
         }
         self.open = midi;
         if let Some(open) = &self.open {
@@ -633,6 +654,12 @@ impl PianoRollView {
         cx.notify();
     }
 
+    /// Wählt alle Noten, auch die hinter dem Clipende.
+    #[cfg(test)]
+    pub(crate) fn select_every_note(&mut self) {
+        self.selected = (0..self.open.as_ref().map_or(0, |o| o.notes.len())).collect();
+    }
+
     /// Fensterpunkt einer Stelle im Notenraster: Tick im Clip und Mitte der Zeile von `pitch`.
     #[cfg(test)]
     pub(crate) fn spot(&self, tick: Tick, pitch: u8) -> Point<Pixels> {
@@ -660,8 +687,8 @@ impl PianoRollView {
         }
     }
 
-    /// Wie [`PianoRollView::commit`], und der Clip wächst, bis die gewählten Noten hineinpassen
-    /// (siehe [`grown_length`]). Reichen sie in den nächsten Clip, sagt es ein Hinweis.
+    /// Wie [`PianoRollView::commit`], und der Clip wächst, bis die neuen und die nach hinten
+    /// gerückten Noten hineinpassen (siehe [`pushed_back`] und [`grown_length`]). Reichen sie in den nächsten Clip, sagt es ein Hinweis.
     fn commit_growing(
         &mut self,
         before: Vec<Note>,
@@ -673,10 +700,7 @@ impl PianoRollView {
         let Some(open) = self.open.as_ref().filter(|_| before != after) else {
             return self.commit(before, after, selected, label, cx);
         };
-        let fresh: Vec<Note> = selected
-            .iter()
-            .filter_map(|i| after.get(*i).copied())
-            .collect();
+        let fresh = pushed_back(&before, &after);
         let end = fresh.iter().map(|n| n.start.saturating_add(n.length)).max();
         let old = open.length;
         let new = end.map_or(old, |end| {
@@ -689,7 +713,8 @@ impl PianoRollView {
 
     /// Meldet, wenn `notes` in den nächsten Clip reichen.
     fn hint_over_limit(&self, notes: &[Note], cx: &mut Context<Self>) {
-        let limit = self.open.as_ref().and_then(|open| open.limit);
+        let open = self.open.as_ref();
+        let limit = open.and_then(|open| open.limit.map(|limit| limit.max(open.length)));
         let over = over_limit(notes, limit);
         if over > 0 {
             cx.emit(PianoRollEvent::Hint(room_hint(over)));

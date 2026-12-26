@@ -24,6 +24,9 @@ use crate::song::import::AssetTable;
 /// Kürzester Abstand zwischen zwei Meldungen.
 pub const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(50);
 
+/// So lange darf eine Änderung höchstens auf das Ausklingen einer angehörten Note warten.
+pub const MAX_HOLD: Duration = Duration::from_secs(1);
+
 /// Eine Audio Datei, die das Projekt benutzt, mit den Angaben aus der [`AssetTable`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssetSource {
@@ -182,6 +185,8 @@ pub struct SongFeed {
     last: Option<Instant>,
     /// Revision der letzten Meldung.
     revision: u64,
+    /// Seit wann die älteste noch nicht gemeldete Änderung wartet, siehe [`SongFeed::may_wait`].
+    waiting: Option<Instant>,
 }
 
 impl Default for SongFeed {
@@ -204,6 +209,7 @@ impl SongFeed {
             sent: None,
             last: None,
             revision: 0,
+            waiting: None,
         }
     }
 
@@ -222,6 +228,18 @@ impl SongFeed {
     /// Ob der Stand zu `key` schon gemeldet ist, also nichts Neueres mehr aussteht.
     pub fn is_current(&self, key: SongKey) -> bool {
         self.sent == Some(key)
+    }
+
+    /// Ob der Stand zu `key` noch auf eine angehörte Note warten darf: höchstens [`MAX_HOLD`] ab
+    /// der ersten Änderung, die noch nicht gemeldet ist, sonst hielte schnelles Spielen ihn
+    /// beliebig lange auf.
+    pub fn may_wait(&mut self, key: SongKey, now: Instant) -> bool {
+        if self.sent == Some(key) {
+            self.waiting = None;
+            return false;
+        }
+        let since = *self.waiting.get_or_insert(now);
+        now.saturating_duration_since(since) < MAX_HOLD
     }
 
     /// Ein Takt: meldet den Stand, wenn sich `key` seit der letzten Meldung geändert hat, nichts
@@ -246,6 +264,7 @@ impl SongFeed {
         self.revision += 1;
         self.sent = Some(key);
         self.last = Some(now);
+        self.waiting = None;
         self.sink.publish(build(self.revision));
         Some(self.revision)
     }

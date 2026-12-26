@@ -187,7 +187,7 @@ impl PianoRollView {
         else {
             return;
         };
-        let row = of_pitch(&open.notes, pitch);
+        let row = of_pitch(&open.notes, pitch, open.length);
         self.selected = if additive {
             union(&self.selected, &row)
         } else {
@@ -308,6 +308,7 @@ impl PianoRollView {
         let lock = active(self.scale_lock, self.scale);
         let heard = drag.heard(at, lock);
         self.drag = Some(drag);
+        self.drag_pointer = Some(at);
         if let Some((pitches, velocity)) = heard {
             self.audition_press(&pitches, velocity, cx);
         }

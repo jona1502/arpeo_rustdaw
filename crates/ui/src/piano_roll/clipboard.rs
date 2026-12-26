@@ -45,9 +45,15 @@ pub struct Placed {
     pub next: Tick,
 }
 
-/// Alle Indizes einer Liste der Länge `len`.
-pub fn select_all(len: usize) -> Vec<usize> {
-    (0..len).collect()
+/// Alle Noten, die in einem Clip der Länge `clip_len` beginnen. Noten dahinter (der Clip wurde
+/// gekürzt) sind still und gehören nicht dazu.
+pub fn select_all(notes: &[Note], clip_len: Tick) -> Vec<usize> {
+    notes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.start < clip_len)
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Kopiert die gewählten Noten, `None` ohne gültige Auswahl.

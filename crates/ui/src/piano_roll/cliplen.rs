@@ -50,6 +50,29 @@ pub fn grown_length(
     limit.map_or(full, |l| full.min(l)).max(current)
 }
 
+/// Die Noten aus `after`, die neu sind oder nun später enden als in `before`, nur sie lassen den
+/// Clip wachsen. Verglichen werden die Enden der Reihe nach, denn ein Zug hält die Ordnung.
+pub fn pushed_back(before: &[Note], after: &[Note]) -> Vec<Note> {
+    let end = |n: &Note| n.start.saturating_add(n.length);
+    let mut removed = before.to_vec();
+    let mut added = Vec::new();
+    for note in after {
+        match removed.iter().position(|old| old == note) {
+            Some(i) => {
+                removed.swap_remove(i);
+            }
+            None => added.push(*note),
+        }
+    }
+    removed.sort_by_key(end);
+    added.sort_by_key(end);
+    let mut old = removed.iter().map(end);
+    added
+        .into_iter()
+        .filter(|note| old.next().is_none_or(|was| end(note) > was))
+        .collect()
+}
+
 /// Wie viele der Noten hinter `limit` reichen oder ganz dahinter liegen.
 pub fn over_limit(notes: &[Note], limit: Option<Tick>) -> usize {
     limit.map_or(0, |limit| {

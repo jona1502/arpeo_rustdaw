@@ -5,7 +5,7 @@ use rustdaw_model::{Note, Tick};
 use super::super::NotesEdit;
 use super::super::geometry::indices_of;
 use super::super::lock::{move_notes_locked, moved_pitch};
-use super::super::notes::{Grid, resize_selection, set_velocity};
+use super::super::notes::{Grid, resize_selection, set_velocity, sort_notes};
 use super::super::scale::ScaleSetting;
 use super::super::tools::velocity::{RampPoint, notes_between, ramp_velocity};
 
@@ -106,6 +106,18 @@ impl Drag {
     /// Merkt den Stand `before`, in dem die gezogenen Noten noch fehlten.
     pub(super) fn creating(mut self, before: Vec<Note>, label: &'static str) -> Self {
         self.created = Some((before, label));
+        self
+    }
+
+    /// Derselbe Zug neu gesetzter Noten über einem neuen Stand `notes` des Clips.
+    pub(super) fn rebased(mut self, notes: &[Note]) -> Self {
+        self.base = notes.to_vec();
+        self.base.extend_from_slice(&self.sel_vals);
+        sort_notes(&mut self.base);
+        self.sel_idx = indices_of(&self.base, &self.sel_vals);
+        if let Some((before, _)) = self.created.as_mut() {
+            *before = notes.to_vec();
+        }
         self
     }
 

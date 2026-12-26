@@ -164,7 +164,7 @@ pub(crate) fn valid(notes: &[Note], selected: &[usize]) -> Vec<usize> {
 
 /// Verschiebt die gewählten Noten um `delta_tick` und `delta_pitch`.
 ///
-/// Das Raster wirkt auf die früheste gewählte Note, alle anderen behalten ihren Abstand zu ihr.
+/// Das Raster wirkt auf die früheste gewählte Note (ohne `delta_tick` gar nicht), alle anderen behalten ihren Abstand zu ihr.
 /// Keine Note rutscht vor 0 oder aus 0..=127, die ganze Gruppe stoppt stattdessen am Rand.
 pub fn move_notes(
     notes: &[Note],
@@ -192,7 +192,12 @@ pub fn move_with(
         return notes.to_vec();
     };
     let want = Tick(first.saturating_add_signed(delta_tick));
-    let dt = i128::from(grid.snap(want).0) - i128::from(first);
+    // Reines Transponieren lässt die Zeit in Ruhe, auch neben dem Raster.
+    let dt = if delta_tick == 0 {
+        0
+    } else {
+        i128::from(grid.snap(want).0) - i128::from(first)
+    };
     let low = chosen.iter().map(|n| i32::from(n.pitch)).min().unwrap_or(0);
     let high = chosen.iter().map(|n| i32::from(n.pitch)).max().unwrap_or(0);
     let dp = delta_pitch.clamp(-low, i32::from(MAX_PITCH) - high);
