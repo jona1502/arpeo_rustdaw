@@ -15,7 +15,7 @@ use crate::song::import::{AssetInfo, AssetTable};
 use crate::song::stretch::{bpm_from_name, stretch_ratio};
 use crate::song::warp::{
     MAX_LOOP_SECONDS, TOLERANCE, WarpItem, WarpTarget, fold_source_bpm, plan_drop, scale_beats,
-    without_stretched,
+    start_whole_bars_on_one, without_stretched,
 };
 use crate::tempo_detect::{
     BeatInfo, ClipBeats, Detected, TempoDetector, beats_for_clips, detect_with_beats, file_names,
@@ -267,12 +267,13 @@ pub fn plan_files(detector: &dyn TempoDetector, job: &DropJob) -> DropPlan {
     } else {
         Vec::new()
     };
-    let jobs = singles.into_iter().map(|t| (t.clip, t.path)).collect();
+    let jobs = singles.iter().map(|t| (t.clip, t.path.clone())).collect();
     let jobs = without_stretched(jobs, &warps);
     let known = detected
         .as_ref()
         .map(|d| (d.path.as_path(), d.bpm, d.beats));
-    let clips = beats_for_clips(detector, &jobs, bpm, bars, known);
+    let mut clips = beats_for_clips(detector, &jobs, bpm, bars, known);
+    start_whole_bars_on_one(&mut clips, &singles, bpm, bars);
     DropPlan {
         detected,
         clips,

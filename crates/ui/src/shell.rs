@@ -52,7 +52,7 @@ use crate::song::stems::{
     DropJob, DropPlan, StemAction, StemPlan, StemShift, plan_files, stem_message,
 };
 use crate::song::stretch::{ClipStretcher, StretchAlgo, prefill_bpm};
-use crate::song::warp::{WarpItem, WarpPlan, warp_message};
+use crate::song::warp::{WarpItem, WarpPlan, start_whole_bars_on_one, warp_message};
 use crate::stretch_dialog::{StretchDialog, StretchDialogEvent};
 use crate::timeline::editmode::EditMode;
 
@@ -2219,10 +2219,13 @@ impl Shell {
             return;
         }
         self.status = Some(("Takt wird erkannt…".into(), Instant::now()));
+        let files = page.warp_targets(clips);
         let bpm = f64::from(self.state.transport.bpm);
         let detector = self.detector.clone();
         let work = cx.background_spawn(async move {
-            beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None)
+            let mut found = beats_for_clips(detector.as_ref(), &jobs, bpm, beats_per_bar, None);
+            start_whole_bars_on_one(&mut found, &files, bpm, beats_per_bar);
+            found
         });
         let epoch = self.song_page.read(cx).epoch();
         cx.spawn(async move |this, cx| {

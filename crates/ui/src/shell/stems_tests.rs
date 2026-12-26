@@ -349,8 +349,8 @@ fn tempo_and_shift_of_stems_are_one_undo_step(cx: &mut TestAppContext) {
 #[gpui::test]
 fn loops_are_still_aligned_one_by_one(cx: &mut TestAppContext) {
     let loops = [
-        file("a.wav", 8.0, 0.1, Some((120.0, 0.1, 0.9))),
-        file("b.wav", 8.0, 0.2, Some((120.0, 0.2, 0.9))),
+        file("a.wav", 7.3, 0.1, Some((120.0, 0.1, 0.9))),
+        file("b.wav", 7.3, 0.2, Some((120.0, 0.2, 0.9))),
     ];
     let (shell, _, cx) = open(loops.to_vec(), cx);
     drop_files(&shell, &names(&loops), Tick::ZERO, cx);

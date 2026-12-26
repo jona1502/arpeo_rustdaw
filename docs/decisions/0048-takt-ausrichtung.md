@@ -77,3 +77,7 @@ Wer alle Spuren eines Songs auf einmal ablegt, will sie genau so zueinander, wie
 * **Dehnen** in ein Projekt mit Audio nur, wenn das Tempo im Namen steht oder die Dateien höchstens 60 Sekunden lang und die Schläge sicher sind. Alle mit demselben Verhältnis, als ein Undo Schritt samt Ausrichtung. Misslingt eine Datei, bleiben alle unverändert.
 * **Im Zweifel nichts.** Unsichere Schläge, ein fremdes Tempo, ein selbst gewähltes Tempo oder ein Stem, den der Nutzer inzwischen verschoben hat: alle bleiben, wo sie sind, die Statusleiste nennt den Grund.
 * **Grenzen.** Das Verfahren "Beats" dehnt jede Datei für sich, feine Unterschiede von wenigen Millisekunden zwischen den Stems sind möglich. Der Befehl "Auf Takt ausrichten" für mehrere gewählte Clips richtet weiter jeden einzeln aus.
+
+## Nachtrag: Loops über ganze Takte
+
+Ein Loop, der bei seinem Tempo eine ganze Zahl von Takten lang ist (auf 30 ms genau, höchstens 60 Sekunden), ist auf Takte geschnitten. Sein Anfang ist die Eins, egal welcher Schlag darin der stärkste ist oder ob vorn eine Pause steht. Er wird nicht mehr auf seinen stärksten Schlag geschoben, nichts fällt vorn weg, und sein Beginn liegt genau auf der nächsten Taktlinie. Das gilt beim Import, nach einer Dehnung und für "Auf Takt ausrichten". Vorher sprang ein Bass Loop, der die Drei betont, um zwei Schläge.
