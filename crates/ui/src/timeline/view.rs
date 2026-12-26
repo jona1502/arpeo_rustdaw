@@ -1015,22 +1015,18 @@ impl TimelineView {
         )
     }
 
-    /// Ablage von Dateien: meldet Spur und Tick unter der Maus (`position` im Fenster).
-    /// `keep_track` ist Alt beim Ablegen.
-    fn on_drop_files(
-        &mut self,
-        paths: Vec<PathBuf>,
-        position: gpui::Point<Pixels>,
-        keep_track: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Ablage von Dateien: meldet Spur und Tick unter der Maus und nimmt den Fokus, damit die
+    /// nächste Taste dem Song gilt und nicht dem Filter des Browsers.
+    fn on_drop_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.focus_handle(cx);
+        window.focus(&focus, cx);
         // Ein laufender Clip Zug und eine Ablage schließen sich praktisch aus (beide halten die
         // Maustaste), sicherheitshalber endet der Zug ohne Edit.
         if self.drag.cancel() {
             cx.notify();
         }
         self.sync_width();
-        let (x, y) = self.local(position);
+        let (x, y) = self.local(window.mouse_position());
         // Auf die Master Spur kann nichts abgelegt werden.
         if self.is_master_lane(y) {
             return;
@@ -1046,7 +1042,7 @@ impl TimelineView {
             y,
         );
         // Alt beim Ablegen: alte Regel, Clip auf die Spur unter der Maus.
-        let target = target.with_keep_track(keep_track);
+        let target = target.with_keep_track(window.modifiers().alt);
         cx.emit(FilesDropped { paths, target });
     }
 
@@ -2237,13 +2233,11 @@ impl Render for TimelineView {
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.on_scroll(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                let alt = window.modifiers().alt;
-                this.on_drop_files(paths.paths().to_vec(), window.mouse_position(), alt, cx);
+                this.on_drop_files(paths.paths().to_vec(), window, cx);
             }))
             .on_drop(cx.listener(|this, payload: &DragPayload, window, cx| {
                 if let DragPayload::Files(paths) = payload {
-                    let alt = window.modifiers().alt;
-                    this.on_drop_files(paths.clone(), window.mouse_position(), alt, cx);
+                    this.on_drop_files(paths.clone(), window, cx);
                 }
             }))
             .on_mouse_down(

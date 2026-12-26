@@ -4230,13 +4230,15 @@ impl Render for Shell {
                                         }
                                     })
                                     .on_drop(cx.listener(
-                                        |shell, paths: &ExternalPaths, _window, cx| {
+                                        |shell, paths: &ExternalPaths, window, cx| {
+                                            window.focus(&shell.focus, cx);
                                             shell.drop_on_arrangement(paths.paths(), cx);
                                         },
                                     ))
                                     .on_drop(cx.listener(
-                                        |shell, payload: &DragPayload, _window, cx| {
+                                        |shell, payload: &DragPayload, window, cx| {
                                             if let DragPayload::Files(paths) = payload {
+                                                window.focus(&shell.focus, cx);
                                                 shell.drop_on_arrangement(paths, cx);
                                             }
                                         },

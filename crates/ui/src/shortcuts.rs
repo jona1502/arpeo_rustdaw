@@ -234,7 +234,7 @@ pub const CONTEXT_GROUPS: &[ContextGroup] = &[
             ("Pfeil rechts / Pfeil links", "Ordner öffnen oder schließen"),
             ("Eingabe", "Auswahl öffnen"),
             ("Esc", "Filter leeren"),
-            ("Text eingeben", "Liste filtern"),
+            ("Klick ins Filterfeld, Text eingeben", "Liste filtern"),
             ("Rechtsklick auf einen Ordner", "Zu Favoriten hinzufügen"),
             ("Rechtsklick auf einen Favoriten", "Aus Favoriten entfernen"),
         ],

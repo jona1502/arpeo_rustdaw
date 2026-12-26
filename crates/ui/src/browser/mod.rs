@@ -259,8 +259,11 @@ pub struct Browser {
     theme: Theme,
     state: BrowserState,
     tree: TreeState,
-    /// Fokus für Filter und Tastatur, entsteht beim ersten Zeichnen.
+    /// Fokus der Liste, entsteht beim ersten Zeichnen. Pfeile und Enter gelten ihr, alles andere
+    /// der Shell, also spielt die Leertaste ab.
     focus: Option<FocusHandle>,
+    /// Fokus des Filterfelds, nur dort wird getippt.
+    filter_focus: Option<FocusHandle>,
     /// Filtertext, leer zeigt alles.
     filter: String,
     /// Markierte Zeile für die Tastatur.
@@ -293,6 +296,7 @@ impl Browser {
             state: BrowserState::new(),
             tree: TreeState::new(places.clone()),
             focus: None,
+            filter_focus: None,
             filter: String::new(),
             selected: None,
             effects: Folders::default(),
@@ -500,7 +504,8 @@ impl Browser {
         }
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Eine Taste in der Liste oder, mit `typing`, im Filterfeld.
+    fn on_key(&mut self, event: &KeyDownEvent, typing: bool, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = &k.modifiers;
         if k.key == "escape" && self.menu.take().is_some() {
@@ -514,7 +519,7 @@ impl Browser {
                 self.filter.clear();
                 self.drop_stale_selection();
             }
-            "backspace" => {
+            "backspace" if typing => {
                 self.filter.pop();
                 self.drop_stale_selection();
             }
@@ -539,7 +544,8 @@ impl Browser {
             "left" => self.apply(nav::key_left(&items, sel)),
             "enter" => self.apply(nav::key_enter(&items, sel)),
             _ => {
-                if !(m.control || m.alt || m.platform)
+                if typing
+                    && !(m.control || m.alt || m.platform)
                     && let Some(text) = &k.key_char
                     && !text.chars().any(char::is_control)
                 {
@@ -588,7 +594,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
         let focus = self.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let focused = focus.is_focused(window);
+        let filter_focus = self
+            .filter_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        let focused = filter_focus.is_focused(window);
         let highlight = Hsla::from(t.accent);
         let items = self.items();
         let filtering = !self.filter.is_empty();
@@ -832,6 +842,17 @@ impl Render for Browser {
             .text_sm()
             .border_1()
             .border_color(Hsla::from(if focused { t.accent } else { t.border }))
+            .cursor_text()
+            .key_context("BrowserFilter")
+            .track_focus(&filter_focus)
+            .on_mouse_down(MouseButton::Left, {
+                let focus = filter_focus.clone();
+                move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    // Sonst nähme die Liste darum den Fokus.
+                    cx.stop_propagation();
+                }
+            })
             .child(field);
         div()
             .id("browser")
@@ -842,9 +863,11 @@ impl Render for Browser {
             .gap_2()
             .border_2()
             .border_color(Hsla::from(t.surface))
-            .key_context("BrowserFilter")
+            .key_context("Browser")
             .track_focus(&focus)
-            .on_key_down(cx.listener(|this, event, _window, cx| this.on_key(event, cx)))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.on_key(event, filter_focus.is_focused(window), cx)
+            }))
             .on_mouse_down(MouseButton::Left, {
                 let focus = focus.clone();
                 move |_, window, cx| window.focus(&focus, cx)
