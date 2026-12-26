@@ -43,7 +43,7 @@ use crate::commands::{
     default_registry,
 };
 use crate::design::{COMPACT_BELOW, FONT_LABEL, TITLEBAR_H, TRANSPORT_H};
-use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target};
+use crate::focus_guard::{FocusIn, Restore, orphaned, restore_target, timeline_shown};
 use crate::midi_learn::{ControlMove, ControlTarget, Gesture, Gestures, MidiControl};
 use crate::mixer::strip::{SetPanEdit, SetVolumeEdit};
 use crate::song::freeze::{SlotValues, TrackFreezer};
@@ -66,7 +66,7 @@ const BOTTOM_TAB_H: f32 = 28.0;
 const NO_TEMPO_SOURCE: &str = "Kein Audio Clip mit Datei gewählt";
 use crate::chords::{ChordAnalyzer, ChordFlow, ChordPanel, NoAnalyzer};
 use crate::chords_view::{ChordsEvent, ChordsView};
-use crate::dnd::{DragPayload, DropZone, accepts, drop_message, is_song_file};
+use crate::dnd::{DragPayload, DropZone, accepts};
 use crate::dock::{self, DockDrag, DockLayout, DockSide};
 use crate::fx_params::FxKind;
 use crate::history::{
@@ -1200,7 +1200,8 @@ impl Shell {
                 }
             },
         );
-        let beat_page = cx.new(|cx| BeatPage::new(grid.clone(), piano.clone(), theme, cx));
+        let beat_page =
+            cx.new(|cx| BeatPage::new(song_page.clone(), grid.clone(), piano.clone(), theme, cx));
         let browser = cx.new(|_| Browser::new());
         let browser_status = cx.subscribe(&browser, |shell, _browser, msg: &StatusMessage, cx| {
             shell.status = Some((msg.0.clone().into(), Instant::now()));
@@ -2327,24 +2328,13 @@ impl Shell {
         cx.notify();
     }
 
-    /// Ablage im Arrangement. Auf der Song Seite legt sie Clips an (auf einer neuen Spur ab
-    /// Takt 1, die Zeitleiste zielt genauer, wenn sie selbst die Ablage annimmt), sonst gibt es
-    /// nur die Meldung in der Statusleiste.
+    /// Ablage neben der Zeitleiste, auf Song wie auf Beat: neue Spuren ab Takt 1. Die Zeitleiste
+    /// zielt genauer, wenn sie selbst die Ablage annimmt.
     fn drop_on_arrangement(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
-        if self.page == Page::Song {
-            let paths = paths.to_vec();
-            self.song_page.update(cx, |page, cx| {
-                page.import_files(paths, DropTarget::new_track(Tick::ZERO), cx);
-            });
-            return;
-        }
-        eprintln!("{}", crate::song::import::drop_log_line(paths.len()));
-        let dropped = paths.iter().filter(|p| is_song_file(p)).count();
-        self.status = Some((
-            drop_message(dropped, paths.len().saturating_sub(dropped)).into(),
-            Instant::now(),
-        ));
-        cx.notify();
+        let paths = paths.to_vec();
+        self.song_page.update(cx, |page, cx| {
+            page.import_files(paths, DropTarget::new_track(Tick::ZERO), cx);
+        });
     }
 
     /// Schaltet das Theme um und merkt die Wahl für den nächsten Start.
@@ -2388,10 +2378,11 @@ impl Shell {
     pub(crate) fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.close_full_mixer(cx);
         if self.page != page {
-            if self.page == Page::Song {
-                self.song_page
-                    .update(cx, |song, cx| song.finish_timeline_input(cx));
-            }
+            // Beide Seiten zeigen dieselbe Zeitleiste, auf Beat ohne Inserts und Sends.
+            self.song_page.update(cx, |song, cx| {
+                song.finish_timeline_input(cx);
+                song.set_compact(page == Page::Beat, cx);
+            });
             self.page = page;
             cx.notify();
         }
@@ -2494,10 +2485,8 @@ impl Shell {
             self.close_full_mixer(cx);
             return;
         }
-        if self.page == Page::Song {
-            self.song_page
-                .update(cx, |song, cx| song.finish_timeline_input(cx));
-        }
+        self.song_page
+            .update(cx, |song, cx| song.finish_timeline_input(cx));
         self.full_mixer_open = true;
         // Der Mixer hat das Projekt schon (`sync_mixer`), Auswahl und Master folgen hier.
         let selected = self.song_page.read(cx).selected_track();
@@ -2724,6 +2713,12 @@ impl Shell {
         }
     }
 
+    /// Ob die Zeitleiste zu sehen ist (auf Beat verdeckt sie ein maximierter Editor). Nur dann
+    /// wirken Befehle, die Clips oder die gewählte Spur ändern.
+    fn timeline_shown(&self, cx: &App) -> bool {
+        timeline_shown(self.page, self.beat_page.read(cx).view())
+    }
+
     /// Führt den Befehl zur Kennung aus. Unbekannte Kennungen tun nichts.
     pub(crate) fn run_command(&mut self, id: CommandId, cx: &mut Context<Self>) {
         match id {
@@ -2776,16 +2771,16 @@ impl Shell {
                 self.song_page
                     .update(cx, |page, cx| page.set_edit_mode(mode, cx));
             }
-            EDIT_CUT if self.page == Page::Song => {
+            EDIT_CUT if self.timeline_shown(cx) => {
                 self.song_page.update(cx, |page, cx| page.cut_clips(cx))
             }
-            EDIT_COPY if self.page == Page::Song => {
+            EDIT_COPY if self.timeline_shown(cx) => {
                 self.song_page.update(cx, |page, cx| page.copy_clips(cx))
             }
-            EDIT_PASTE if self.page == Page::Song => {
+            EDIT_PASTE if self.timeline_shown(cx) => {
                 self.song_page.update(cx, |page, cx| page.paste_clips(cx))
             }
-            EDIT_SPOT_CLIP if self.page == Page::Song => {
+            EDIT_SPOT_CLIP if self.timeline_shown(cx) => {
                 self.song_page.update(cx, |page, cx| page.spot_selected(cx))
             }
             VIEW_TOGGLE_FOLLOW => self.song_page.update(cx, |page, cx| page.toggle_follow(cx)),
@@ -2795,19 +2790,19 @@ impl Shell {
                 self.song_page
                     .update(cx, |page, cx| page.set_overview(on, cx));
             }
-            VIEW_TOGGLE_TRANSIENTS if self.page == Page::Song => self
+            VIEW_TOGGLE_TRANSIENTS if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_transients(cx)),
-            VIEW_TOGGLE_CHORD_TRACK if self.page == Page::Song => self
+            VIEW_TOGGLE_CHORD_TRACK if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_chord_lane(cx)),
-            VIEW_TOGGLE_TEMPO_TRACK if self.page == Page::Song => self
+            VIEW_TOGGLE_TEMPO_TRACK if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.toggle_tempo_lane(cx)),
-            EDIT_SPLIT_TRANSIENTS if self.page == Page::Song => self
+            EDIT_SPLIT_TRANSIENTS if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.split_at_transients(cx)),
-            EDIT_QUANTIZE_AUDIO if self.page == Page::Song => self
+            EDIT_QUANTIZE_AUDIO if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.quantize_audio(cx)),
             VIEW_FIT_ALL => self.song_page.update(cx, |page, cx| page.zoom_fit_all(cx)),
@@ -2821,7 +2816,7 @@ impl Shell {
             MARKER_NEXT => self
                 .song_page
                 .update(cx, |page, cx| page.seek_next_marker(cx)),
-            EDIT_ALIGN_TO_BEAT if self.page == Page::Song => {
+            EDIT_ALIGN_TO_BEAT if self.timeline_shown(cx) => {
                 self.song_page.update(cx, |page, cx| page.align_to_beat(cx))
             }
             TOOLS_DETECT_TEMPO => self.detect_tempo_of_selection(cx),
@@ -2836,17 +2831,17 @@ impl Shell {
             FILE_EXPORT => self.request_export(cx),
             FILE_IMPORT_MIDI => self.request_midi_import(cx),
             FILE_EXPORT_MIDI => self.request_midi_export(cx),
-            // Die Spurbefehle wirken auf die gewählte Spur der Song Seite.
-            TRACK_RENAME if self.page == Page::Song => self
+            // Die Spurbefehle wirken auf die gewählte Spur der Zeitleiste.
+            TRACK_RENAME if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.rename_selected(cx)),
-            TRACK_DUPLICATE if self.page == Page::Song => self
+            TRACK_DUPLICATE if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.duplicate_selected(cx)),
-            TRACK_SETTINGS if self.page == Page::Song => self
+            TRACK_SETTINGS if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.open_settings_selected(cx)),
-            TRACK_DELETE if self.page == Page::Song => self
+            TRACK_DELETE if self.timeline_shown(cx) => self
                 .song_page
                 .update(cx, |page, cx| page.delete_selected(cx)),
             EDIT_UNDO => self.undo(cx),
@@ -3933,7 +3928,7 @@ impl Shell {
         let full = self.full_mixer_open;
         match self.prev_focus.take() {
             Some((handle, held))
-                if restore_target(self.page, bottom, self.beat_page.read(cx).tab(), held)
+                if restore_target(self.page, bottom, self.beat_page.read(cx).view(), held)
                     == Restore::Previous
                     && !(full && hidden_by_full_mixer(held)) =>
             {
@@ -3949,7 +3944,7 @@ impl Shell {
     fn rescue_orphaned_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.focus_in(window, cx);
         let bottom = self.visible_bottom_tab();
-        let beat = self.beat_page.read(cx).tab();
+        let beat = self.beat_page.read(cx).view();
         if orphaned(self.page, bottom, beat, held)
             || (self.full_mixer_open && hidden_by_full_mixer(held))
         {

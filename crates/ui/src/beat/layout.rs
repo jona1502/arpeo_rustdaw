@@ -13,6 +13,11 @@ pub const RULER_H: f32 = 34.0;
 pub const ARRANGE_ROW_H: f32 = 46.0;
 /// Breite der Spalte TRACK links in der Anordnung.
 pub const TRACK_COL_W: f32 = 232.0;
+/// Höhe der Zeitleiste im kleinsten Fenster: Werkzeugleiste, Kopf, Übersicht und eine Spurzeile.
+/// Mehr Platz teilt sie sich zur Hälfte mit dem Editor, bei weniger schrumpfen beide.
+pub const TIMELINE_H: f32 = 280.0;
+/// Höhe des Editors im kleinsten Fenster, siehe [`TIMELINE_H`].
+pub const EDITOR_H: f32 = 190.0;
 /// Höhe der Reiterleiste des Editors (Steps, Piano Roll, Clips, Devices).
 pub const EDITOR_TABS_H: f32 = 44.0;
 /// Größter Anteil der Anordnung an der Höhe unter der Werkzeugleiste.

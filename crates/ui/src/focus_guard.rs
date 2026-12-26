@@ -13,7 +13,7 @@ use crate::pages::Page;
 /// Wo der Fokus gerade liegt, soweit das Element nur zeitweise gezeichnet wird.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FocusIn {
-    /// In der Song Seite (Zeitleiste, Spurliste, Umbenennen).
+    /// In Zeitleiste oder Spurliste (auch Umbenennen), sie stehen auf Song und auf Beat.
     pub song: bool,
     /// Im Step Grid der Beat Seite (Reiter Steps des Editors).
     pub beat: bool,
@@ -25,14 +25,28 @@ pub struct FocusIn {
     pub mixer: bool,
 }
 
+/// Was die Beat Seite gerade zeigt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeatView {
+    /// Der sichtbare Reiter des Editors.
+    pub tab: EditorTab,
+    /// Der Editor ist maximiert und verdeckt die Zeitleiste.
+    pub maximized: bool,
+}
+
+/// Ob die Zeitleiste gezeichnet wird: auf Song immer, auf Beat ohne maximierten Editor.
+pub fn timeline_shown(page: Page, beat: BeatView) -> bool {
+    page == Page::Song || !beat.maximized
+}
+
 /// Ob der Fokus auf einem Element liegt, das in diesem Bild nicht gezeichnet wird. `bottom` ist
-/// der sichtbare Reiter des unteren Docks, `None` bei verborgenem Dock. `beat` ist der Reiter des
-/// Editors auf der Beat Seite, er zählt nur, solange die Beat Seite sichtbar ist.
-pub fn orphaned(page: Page, bottom: Option<BottomTab>, beat: EditorTab, held: FocusIn) -> bool {
-    let beat_tab = (page == Page::Beat).then_some(beat);
+/// der sichtbare Reiter des unteren Docks, `None` bei verborgenem Dock. `beat` zählt nur, solange
+/// die Beat Seite sichtbar ist.
+pub fn orphaned(page: Page, bottom: Option<BottomTab>, beat: BeatView, held: FocusIn) -> bool {
+    let beat_tab = (page == Page::Beat).then_some(beat.tab);
     let piano_drawn =
         bottom == Some(BottomTab::PianoRoll) || beat_tab == Some(EditorTab::PianoRoll);
-    (held.song && page != Page::Song)
+    (held.song && !timeline_shown(page, beat))
         || (held.beat && beat_tab != Some(EditorTab::Steps))
         || (held.piano && !piano_drawn)
         || (held.history && bottom != Some(BottomTab::History))
@@ -53,7 +67,7 @@ pub enum Restore {
 pub fn restore_target(
     page: Page,
     bottom: Option<BottomTab>,
-    beat: EditorTab,
+    beat: BeatView,
     held: FocusIn,
 ) -> Restore {
     if orphaned(page, bottom, beat, held) {
