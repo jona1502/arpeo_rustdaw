@@ -69,6 +69,9 @@ pub(crate) const BUTTON_GAP: f32 = 4.0;
 pub(crate) const FIELD_H: f32 = 20.0;
 /// Abstand der Plätze untereinander.
 pub(crate) const SLOT_GAP: f32 = 3.0;
+/// Zeilenhöhe von Name und Pegel eines Sends und der Abstand zwischen beiden.
+const SEND_TEXT_H: f32 = 14.0;
+const SEND_TEXT_GAP: f32 = 5.0;
 /// Innenabstände einer Spalte.
 const CELL_PAD_X: f32 = 5.0;
 const CELL_PAD_Y: f32 = 6.0;
@@ -761,13 +764,7 @@ fn send_column(
             (Some(send), Some(target)) => {
                 let name = project.track(target).map_or("?", |t| t.name.as_str());
                 let mut face = slot_face(SlotColumn::Sends, slot, true, t)
-                    .child(slot_name(name))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(Hsla::from(t.text_muted))
-                            .child(format_db(send.level_db)),
-                    )
+                    .child(send_text(id, slot, name, send.level_db, t))
                     .children(big.views.send(id, slot).cloned());
                 if send_ui.open == Some((id, slot)) {
                     face = face.border_color(Hsla::from(t.accent));
@@ -798,6 +795,37 @@ fn send_column(
         slots: view.slots.len(),
     };
     slot_choice_view::attach(column, list, choice, big.row_h, t, cx)
+}
+
+/// Name und Pegel eines Sends. Passt beides nicht nebeneinander, bricht der Pegel in eine
+/// zweite Zeile um, die abgeschnitten ist: der Name bleibt.
+fn send_text(id: TrackId, slot: usize, name: &str, level_db: f32, t: &Theme) -> Div {
+    div()
+        .debug_selector(move || format!("send-text-{}-{slot}", id.0))
+        .flex()
+        .flex_wrap()
+        .flex_1()
+        .min_w_0()
+        .gap_x(px(SEND_TEXT_GAP))
+        .h(px(SEND_TEXT_H))
+        .line_height(px(SEND_TEXT_H))
+        .overflow_hidden()
+        .child(
+            div()
+                .debug_selector(move || format!("send-name-{}-{slot}", id.0))
+                .flex_grow(1.0)
+                .min_w_0()
+                .max_w_full()
+                .truncate()
+                .child(name.to_string()),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("send-level-{}-{slot}", id.0))
+                .flex_none()
+                .text_color(Hsla::from(t.text_muted))
+                .child(format_db(level_db)),
+        )
 }
 
 /// Die Spalte I/O: Eingang, Ausgang, darunter Vol und Pan.
