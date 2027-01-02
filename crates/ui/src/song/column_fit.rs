@@ -183,7 +183,7 @@ mod tests {
     fn then_io_closes_then_sends_then_inserts() {
         let w = |budget| widths(auto(budget, None));
         // Ohne I/O haben die anderen wieder ihre volle Breite.
-        assert_eq!(w(500.0), (TRACK_NAME_W, INSERTS_W, SENDS_W, 0.0));
+        assert_eq!(w(515.0), (TRACK_NAME_W, INSERTS_W, SENDS_W, 0.0));
         // 1280 px mit offenem Browser: die Inserts bleiben.
         assert_eq!(w(396.0), (TRACK_NAME_W, INSERTS_W, 0.0, 0.0));
         assert_eq!(w(340.0), (TRACK_NAME_W, 101.0, 0.0, 0.0));

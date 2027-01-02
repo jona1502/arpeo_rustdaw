@@ -36,3 +36,14 @@ Inserts und Sends trugen beide die Buchstaben A bis J und ließen sich in Titeln
 * Nur die Beschriftung ändert sich. Gespeichert ist die Nummer des Platzes, Projekte, `ui.conf` und Kennungen bleiben, wie sie sind.
 * Eine Funktion (`slot_label` in `rustdaw-ui`) benennt jeden Platz.
 * Insert Nummern stehen rechtsbündig in fester Breite, damit die Namen untereinander stehen.
+
+## Ergänzung: Leiste neben den Plätzen
+
+Die schwebende Wahl lag beim Überfahren über dem obersten Platz. Sie ist durch eine Leiste rechts neben den Plätzen ersetzt. Die Aussagen oben zur Wahl beim Überfahren und zur Marke gelten damit nicht mehr.
+
+* Die Leiste ist 13 px breit, steht 3 px neben den Plätzen und ist immer zu sehen. Drei Knöpfe untereinander wählen "1" (erste fünf), "2" (zweite fünf) und drei Striche (alle zehn). Der gewählte ist in Akzentfarbe hinterlegt, ein Tooltip nennt die Plätze.
+* Sie beginnt an der Oberkante des obersten Platzes und ist höchstens so hoch wie fünf Plätze. Wächst die Zeile mit allen zehn, bleiben die Knöpfe unter der Maus.
+* Alle großen Spurzeilen haben sie bei den Inserts, auch der Master. Bei den Sends nur Spuren, die Sends haben können. Unterspuren haben keine.
+* Zeilen unter 72 px und Spalten unter 110 px haben keine, dort bleiben Kopf und Spurmenü. Die Marke einer abweichenden Zeile gibt es nur noch in solchen schmalen Spalten.
+* Beim Ziehen eines Plugins bleibt sie stehen und ist selbst kein Platz.
+* Beide Spalten sind in der Vorgabe 16 px breiter (134 px), die Plätze behalten also ihre Breite. Ein langer Send Name wird neben dem Pegel gekürzt. Erst in schmaleren Spalten fällt der Pegeltext weg, der Tooltip des Sends nennt Ziel und Pegel immer.

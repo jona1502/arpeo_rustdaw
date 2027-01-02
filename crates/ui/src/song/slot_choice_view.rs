@@ -1,28 +1,43 @@
-//! Die Wahl A-E, F-J oder A-J einer Zeile (ADR 0092): die kleine Wahl oben in der Spalte, die
-//! Marke einer abweichenden Zeile und die Zeilen in den Menüs.
+//! Die Wahl A-E, F-J oder A-J einer Zeile (ADR 0092): die Leiste rechts neben den Plätzen und
+//! die Zeilen in den Menüs.
 //!
-//! Beides in der Spalte liegt über den Plätzen und nimmt ihnen keine Höhe. Die Wahl erscheint
-//! beim Überfahren der Spalte, die Marke nennt sonst nur ein Fenster, das vom Kopf abweicht.
+//! Die Leiste steht immer neben den Plätzen und verdeckt keinen. Schmale Spalten haben keine,
+//! dort nennt eine kleine Marke ein Fenster, das vom Kopf abweicht.
 
-use crate::i18n::SongKey;
+use crate::i18n::{SongKey, SongMsg};
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder, px,
+    Context, Div, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Stateful,
+    Styled, div, prelude::FluentBuilder, px,
 };
 use rustdaw_model::TrackId;
 
 use crate::design::{CHIP_RADIUS, FONT_CHIP};
+use crate::mixer::view::NameTip;
 use crate::pages::song::SongPage;
+use crate::song::big_row::{FIELD_H, SLOT_GAP};
 use crate::song::slot_choice::SlotColumn;
-use crate::song::track_list::SlotWindow;
+use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
-/// Niedrigere Zeilen bekommen weder Wahl noch Marke, dort bleibt nur das Menü.
-const MIN_CHOICE_ROW_H: f32 = 72.0;
-/// Schrift der Wahl und der Marke in der Spalte.
+/// Niedrigere Zeilen bekommen weder Leiste noch Marke, dort bleiben Spurmenü und Kopf.
+const MIN_STRIP_ROW_H: f32 = 72.0;
+/// Schmalere Spalten bekommen keine Leiste, sie nähme den Namen zu viel Platz.
+const MIN_STRIP_COL_W: f32 = 110.0;
+/// Breite der Leiste und ihr Abstand zu den Plätzen.
+const STRIP_W: f32 = 13.0;
+const STRIP_GAP: f32 = 3.0;
+/// Abstand der Knöpfe der Leiste untereinander.
+const STRIP_BUTTON_GAP: f32 = 2.0;
+/// Schrift der Knöpfe.
+const FONT_STRIP: f32 = 10.0;
+/// Breite eines Strichs auf dem Knopf für alle Plätze.
+const STROKE_W: f32 = 7.0;
+/// Deckkraft des Grunds eines ruhenden und des gewählten Knopfs.
+const IDLE_OPACITY: f32 = 0.45;
+const ACTIVE_OPACITY: f32 = 0.2;
+/// Schrift der Marke in der Spalte, so hoch sind auch die Trennstriche im Menü.
 const FONT_CHOICE: f32 = 9.0;
-/// Höhe der Wahl in der Spalte.
-const CHOICE_H: f32 = 13.0;
 
 /// Was eine Spalte einer Zeile zur Wahl zeigt.
 #[derive(Clone, Copy)]
@@ -35,69 +50,153 @@ pub struct RowChoice {
     pub active: SlotWindow,
     /// Es weicht vom Kopf ab.
     pub deviates: bool,
+    /// Breite der Spalte.
+    pub width: f32,
+    /// Wie viele Plätze die Spalte untereinander zeigt.
+    pub slots: usize,
 }
 
 fn owner_key(owner: Option<TrackId>) -> String {
     owner.map_or_else(|| "master".to_owned(), |id| id.0.to_string())
 }
 
-/// Hängt Marke und Wahl an die Spalte `cell` einer `row_h` hohen Zeile.
+/// Setzt die Plätze `list` in die Spalte `cell` einer `row_h` hohen Zeile, rechts daneben die
+/// Leiste.
 pub fn attach(
     cell: Div,
+    list: Div,
     choice: RowChoice,
     row_h: f32,
     t: &Theme,
     cx: &mut Context<SongPage>,
 ) -> Div {
-    if row_h < MIN_CHOICE_ROW_H {
-        return cell;
+    if row_h < MIN_STRIP_ROW_H {
+        return cell.child(list);
     }
-    let key = format!("{}-{}", choice.column.key(), owner_key(choice.owner));
-    let group = SharedString::from(format!("slot-choice-{key}"));
-    let cell = cell.relative().group(group.clone());
-    let cell = cell.when(choice.deviates, |cell| {
-        let mark = format!("slot-window-mark-{key}");
-        cell.child(
-            div()
-                .debug_selector(move || mark.clone())
-                .absolute()
-                .top_0()
-                .right(px(3.0))
-                .px(px(2.0))
-                .rounded(px(CHIP_RADIUS))
-                .bg(Hsla::from(t.surface))
-                .text_size(px(FONT_CHOICE))
-                .line_height(px(FONT_CHOICE))
-                .text_color(Hsla::from(t.text_muted))
-                .child(choice.active.text(choice.column)),
-        )
-    });
-    // Beim Ziehen läge sie über dem obersten Platz, auf den man ablegen will.
-    if cx.has_active_drag() {
-        return cell;
+    if choice.width < MIN_STRIP_COL_W {
+        let cell = cell.child(list);
+        return cell.when(choice.deviates, |cell| {
+            cell.relative().child(mark(choice, t))
+        });
     }
-    let strip_id = format!("slot-window-{key}");
-    let mut strip = items(&strip_id, choice.owner, choice.column, choice.active, t, cx)
-        .debug_selector(move || strip_id.clone())
+    cell.child(
+        div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(px(STRIP_GAP))
+            .child(list.flex_1().min_w_0())
+            .child(strip(choice, t, cx)),
+    )
+}
+
+/// Die Marke oben rechts: sie nennt das Fenster einer abweichenden Spalte ohne Leiste.
+fn mark(choice: RowChoice, t: &Theme) -> Div {
+    let id = format!(
+        "slot-window-mark-{}-{}",
+        choice.column.key(),
+        owner_key(choice.owner)
+    );
+    div()
+        .debug_selector(move || id.clone())
         .absolute()
         .top_0()
-        .right(px(2.0))
-        .h(px(CHOICE_H))
-        .px(px(3.0))
-        .gap(px(3.0))
+        .right(px(3.0))
+        .px(px(2.0))
         .rounded(px(CHIP_RADIUS))
-        .border_1()
-        .border_color(Hsla::from(t.border_strong))
-        .bg(Hsla::from(t.panel))
+        .bg(Hsla::from(t.surface))
         .text_size(px(FONT_CHOICE))
         .line_height(px(FONT_CHOICE))
-        .invisible()
-        .group_hover(group, |s| s.visible());
-    // Kein Klick auf der Wahl darf den Platz oder die Zeile darunter treffen.
-    for button in [MouseButton::Left, MouseButton::Right] {
-        strip = strip.on_mouse_down(button, |_, _, cx| cx.stop_propagation());
+        .text_color(Hsla::from(t.text_muted))
+        .child(choice.active.text(choice.column))
+}
+
+/// Die Leiste: drei Knöpfe untereinander, so hoch wie höchstens fünf Plätze. Wächst die Zeile
+/// mit allen zehn, bleiben sie so an ihrer Stelle.
+fn strip(choice: RowChoice, t: &Theme, cx: &mut Context<SongPage>) -> Div {
+    let id = format!(
+        "slot-window-{}-{}",
+        choice.column.key(),
+        owner_key(choice.owner)
+    );
+    let height = choice.slots.min(VISIBLE_SLOTS) as f32 * (FIELD_H + SLOT_GAP) - SLOT_GAP;
+    let selector = id.clone();
+    let mut strip = div()
+        .debug_selector(move || selector.clone())
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(STRIP_BUTTON_GAP))
+        .w(px(STRIP_W))
+        .h(px(height));
+    for window in SlotWindow::ALL {
+        strip = strip.child(button(&id, choice, window, t, cx));
     }
-    cell.child(strip)
+    // Auch zwischen den Knöpfen trifft kein Klick die Zeile darunter.
+    for mouse in [MouseButton::Left, MouseButton::Right] {
+        strip = strip.on_mouse_down(mouse, |_, _, cx| cx.stop_propagation());
+    }
+    strip
+}
+
+/// Ein Knopf der Leiste: "1", "2" oder drei Striche für alle. Der gewählte ist in Akzentfarbe
+/// hinterlegt, die anderen treten zurück.
+fn button(
+    strip_id: &str,
+    choice: RowChoice,
+    window: SlotWindow,
+    t: &Theme,
+    cx: &mut Context<SongPage>,
+) -> Stateful<Div> {
+    let t = *t;
+    let name = format!("{strip_id}-{}", window.label());
+    let selector = name.clone();
+    let range = window.text(choice.column);
+    let tip = SharedString::from(match choice.column {
+        SlotColumn::Inserts => SongMsg::InsertSlots { range }.text(),
+        SlotColumn::Sends => SongMsg::SendSlots { range }.text(),
+    });
+    let (ground, color) = if window == choice.active {
+        (Hsla::from(t.accent).opacity(ACTIVE_OPACITY), t.accent)
+    } else {
+        (Hsla::from(t.control).opacity(IDLE_OPACITY), t.text_dim)
+    };
+    let face = div()
+        .id(name)
+        .debug_selector(move || selector.clone())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .gap(px(2.0))
+        .rounded(px(CHIP_RADIUS))
+        .cursor_pointer()
+        .hint(move || NameTip(tip.clone(), t))
+        .bg(ground)
+        .text_size(px(FONT_STRIP))
+        .line_height(px(FONT_STRIP))
+        .text_color(Hsla::from(color))
+        .when(window != choice.active, |d| {
+            d.hover(|s| s.bg(Hsla::from(t.control)))
+        });
+    // Gezeichnet statt geschrieben: das Zeichen dafür kann in der Schrift fehlen.
+    let face = match window {
+        SlotWindow::AE => face.child("1"),
+        SlotWindow::FJ => face.child("2"),
+        SlotWindow::All => {
+            face.children((0..3).map(|_| div().w(px(STROKE_W)).h(px(1.0)).bg(Hsla::from(color))))
+        }
+    };
+    let RowChoice { column, owner, .. } = choice;
+    face.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |page, _, _, cx| {
+            cx.stop_propagation();
+            page.pick_slot_window(column, owner, window, cx);
+        }),
+    )
 }
 
 /// "A-E | F-J | A-J" wie im Kopf: das gezeigte Fenster in Akzentfarbe und unterstrichen. Die
