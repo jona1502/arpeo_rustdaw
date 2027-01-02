@@ -410,28 +410,40 @@ fn named(name: &str) -> Project {
 }
 
 #[gpui::test]
-fn a_short_send_name_keeps_its_level(cx: &mut TestAppContext) {
-    let (_, _, cx) = open_with(named("FX"), cx);
+fn every_send_shows_its_level_in_the_usual_column(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_with(named("Reverb Hall Large"), cx);
+    assert!(shown(cx, "slot-window-sends-0"), "die Leiste steht daneben");
     assert!(level_shown(cx));
     let chip = bounds(cx, "send-chip-0-0");
     assert_inside(cx, "send-level-0-0", chip);
 }
 
 #[gpui::test]
-fn a_long_send_name_takes_the_place_of_its_level(cx: &mut TestAppContext) {
+fn a_narrow_column_drops_the_level_and_keeps_the_name(cx: &mut TestAppContext) {
     let (_, _, cx) = open_with(named("Reverb Hall Large"), cx);
-    assert!(!level_shown(cx));
-    // Auch in den schmalsten Spalten.
-    let mut narrowest = px(1000.0);
+    let mut dropped = false;
     for width in (700u16..=1300).step_by(6) {
         resize(cx, f32::from(width));
         if !shown(cx, "send-cell-0") {
             continue;
         }
-        narrowest = narrowest.min(bounds(cx, "send-cell-0").size.width);
-        assert!(!level_shown(cx), "bei {width}");
         let chip = bounds(cx, "send-chip-0-0");
         assert_inside(cx, "send-text-0-0", chip);
+        if level_shown(cx) {
+            assert_inside(cx, "send-level-0-0", chip);
+        } else {
+            dropped = true;
+        }
     }
-    assert!(narrowest < px(110.0), "{narrowest:?}");
+    assert!(dropped, "keine Breite war schmal genug");
+}
+
+#[gpui::test]
+fn the_hint_of_a_send_names_target_and_level(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_with(named("Reverb Hall Large"), cx);
+    hover(cx, "send-chip-0-0");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let level = crate::mixer::format_db(named("x").tracks[0].sends[0].level_db);
+    assert!(shown(cx, &format!("hint Reverb Hall Large · {level} dB")));
 }
