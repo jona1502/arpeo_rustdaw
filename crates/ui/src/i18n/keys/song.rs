@@ -885,6 +885,12 @@ pub enum SongMsg<'a> {
     ChipTip {
         name: &'a str,
     },
+    InsertSlots {
+        range: &'a str,
+    },
+    SendSlots {
+        range: &'a str,
+    },
     StemsResult {
         count: &'a str,
         what: &'a str,

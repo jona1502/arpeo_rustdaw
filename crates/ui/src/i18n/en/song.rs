@@ -710,6 +710,8 @@ pub(crate) fn msg(msg: SongMsg<'_>) -> String {
         SongMsg::UndoRemoveSend { letter } => format!("Remove send {letter}"),
         SongMsg::UndoChangeSend { letter } => format!("Change send {letter}"),
         SongMsg::ChipTip { name } => format!("{name} · right-click: menu"),
+        SongMsg::InsertSlots { range } => format!("Inserts {range}"),
+        SongMsg::SendSlots { range } => format!("Sends {range}"),
         SongMsg::StemsResult { count, what } => format!("{count} Stems {what}"),
         SongMsg::SameAsGlobalNamed { global } => format!("Same as global: {global}"),
         SongMsg::InputTip { a0, a1 } => format!("{a0}: {a1} (right-click chooses the input)"),

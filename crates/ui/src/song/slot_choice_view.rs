@@ -4,19 +4,21 @@
 //! Die Leiste steht immer neben den Plätzen und verdeckt keinen. Schmale Spalten haben keine,
 //! dort nennt eine kleine Marke ein Fenster, das vom Kopf abweicht.
 
-use crate::i18n::SongKey;
+use crate::i18n::{SongKey, SongMsg};
 use gpui::{
-    Context, Div, Hsla, InteractiveElement, MouseButton, ParentElement, Stateful,
+    Context, Div, Hsla, InteractiveElement, MouseButton, ParentElement, SharedString, Stateful,
     Styled, div, prelude::FluentBuilder, px,
 };
 use rustdaw_model::TrackId;
 
 use crate::design::{CHIP_RADIUS, FONT_CHIP};
+use crate::mixer::view::NameTip;
 use crate::pages::song::SongPage;
 use crate::song::big_row::{FIELD_H, SLOT_GAP};
 use crate::song::slot_choice::SlotColumn;
 use crate::song::track_list::{SlotWindow, VISIBLE_SLOTS};
 use crate::theme::Theme;
+use crate::widgets::floating::Floating;
 
 /// Niedrigere Zeilen bekommen weder Leiste noch Marke, dort bleiben Spurmenü und Kopf.
 const MIN_STRIP_ROW_H: f32 = 72.0;
@@ -149,6 +151,11 @@ fn button(
     let t = *t;
     let name = format!("{strip_id}-{}", window.label());
     let selector = name.clone();
+    let range = window.text(choice.column);
+    let tip = SharedString::from(match choice.column {
+        SlotColumn::Inserts => SongMsg::InsertSlots { range }.text(),
+        SlotColumn::Sends => SongMsg::SendSlots { range }.text(),
+    });
     let (ground, color) = if window == choice.active {
         (Hsla::from(t.accent).opacity(ACTIVE_OPACITY), t.accent)
     } else {
@@ -166,6 +173,7 @@ fn button(
         .gap(px(2.0))
         .rounded(px(CHIP_RADIUS))
         .cursor_pointer()
+        .hint(move || NameTip(tip.clone(), t))
         .bg(ground)
         .text_size(px(FONT_STRIP))
         .line_height(px(FONT_STRIP))
