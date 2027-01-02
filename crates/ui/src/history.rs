@@ -376,16 +376,21 @@ pub struct AddTrackEdit {
 
 /// Legt die Spur nach der Regel der Spurliste ein: Send Spuren (Bus) ans Ende, alle anderen
 /// hinter die letzte Spur, die kein Bus ist. So stehen die normalen Spuren immer vor den
-/// Send Spuren, auch wenn ein Import oder "Spur hinzufügen" später dazukommt.
+/// Send Spuren, auch wenn ein Import oder "Spur hinzufügen" später dazukommt. Bringt die Spur
+/// eine freie Zeile mit ([`Track::row`]), kommt sie an die Stelle, die zu ihr gehört.
 pub fn insert_track_in_order(project: &mut Project, track: Track) {
     let at = if track.kind == TrackKind::Bus {
         project.tracks.len()
     } else {
-        project
-            .tracks
-            .iter()
-            .rposition(|t| t.kind != TrackKind::Bus)
-            .map_or(0, |last| last + 1)
+        let wanted = track.row.filter(|_| track.takes_row());
+        let in_row = wanted.and_then(|row| project.row_insert_index(row));
+        in_row.unwrap_or_else(|| {
+            project
+                .tracks
+                .iter()
+                .rposition(|t| t.kind != TrackKind::Bus)
+                .map_or(0, |last| last + 1)
+        })
     };
     project.tracks.insert(at, track);
 }
@@ -1996,6 +2001,7 @@ mod tests {
             index: 0,
             track: with_clips.clone(),
             layers: Vec::new(),
+            rows: Vec::new(),
             rerouted: Vec::new(),
         });
         assert_eq!(asset_ids(&h.referenced_assets()), vec![3, 4]);

@@ -16,7 +16,7 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use rustdaw_model::{AssetId, AutoTarget, Project, Rgb, Track, TrackId, TrackKind};
+use rustdaw_model::{AssetId, AutoTarget, Project, Rgb, RowChange, Track, TrackId, TrackKind};
 
 use crate::history::{Commands, Edit};
 use crate::song::families::{family_end, lighter};
@@ -93,7 +93,7 @@ pub struct RenameTrackEdit {
 }
 
 /// Entfernt eine Spur samt Clips. Zurücknehmen stellt sie an derselben Stelle der Liste wieder
-/// her.
+/// her. Ihre Zeile bleibt leer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteTrackEdit {
     /// Position in `Project::tracks`, an der die Spur stand.
@@ -105,6 +105,8 @@ pub struct DeleteTrackEdit {
     pub rerouted: Vec<TrackId>,
     /// Die Unterspuren einer gelöschten Hauptspur, sie gehen mit (ADR 0096).
     pub layers: Vec<Track>,
+    /// Gemerkte Zeilen, mit denen die übrigen Spuren stehen bleiben.
+    pub rows: Vec<RowChange>,
 }
 
 /// Legt die Kopie einer Spur an einer Stelle der Liste an. Zurücknehmen entfernt genau diese
@@ -122,13 +124,15 @@ pub struct DuplicateTrackEdit {
 }
 
 /// Verschiebt eine Spur in `Project::tracks` von `from` nach `to`, eine Hauptspur samt ihren
-/// Unterspuren dahinter als Block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Unterspuren dahinter als Block. Die belegten Zeilen bleiben dieselben.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoveTrackEdit {
     /// Position vorher.
     pub from: usize,
     /// Position nachher.
     pub to: usize,
+    /// Gemerkte Zeilen, mit denen sich die Spuren in neuer Reihenfolge auf die Zeilen verteilen.
+    pub rows: Vec<RowChange>,
 }
 
 /// Ein Edit der Spurverwaltung, damit die Seite der Shell nur einen Ereignistyp meldet.
@@ -230,13 +234,43 @@ fn block_len(project: &Project, from: usize) -> usize {
 /// Nimmt den Block an Stelle `from` heraus und setzt ihn an Stelle `to`. Liegt eine der Stellen
 /// außerhalb der Liste, passiert nichts.
 fn move_track(project: &mut Project, from: usize, to: usize) {
-    let len = project.tracks.len();
     let block = block_len(project, from);
+    move_block(&mut project.tracks, block, from, to);
+}
+
+/// [`move_track`] für eine Liste, die wie die Spuren geordnet ist.
+fn move_block<T>(list: &mut Vec<T>, block: usize, from: usize, to: usize) {
+    let len = list.len();
     if block == 0 || from + block > len || to + block > len {
         return;
     }
-    let moved: Vec<Track> = project.tracks.drain(from..from + block).collect();
-    project.tracks.splice(to..to, moved);
+    let moved: Vec<T> = list.drain(from..from + block).collect();
+    list.splice(to..to, moved);
+}
+
+/// Die gemerkten Zeilen zum Verschieben: die belegten Zeilen bleiben, die Spuren verteilen sich
+/// in der neuen Reihenfolge darauf.
+fn rows_after_move(project: &Project, from: usize, to: usize) -> Vec<RowChange> {
+    let mut order: Vec<&Track> = project.tracks.iter().collect();
+    move_block(&mut order, block_len(project, from), from, to);
+    let wanted: Vec<(TrackId, u32)> = order
+        .iter()
+        .filter(|t| t.takes_row())
+        .zip(project.track_rows())
+        .map(|(t, (_, row))| (t.id, row))
+        .collect();
+    project.pin_rows(&wanted)
+}
+
+/// Die gemerkten Zeilen zum Löschen der Spur `gone`: alle anderen bleiben, wo sie sind. Ein
+/// Projekt ohne gemerkte Zeilen bekommt keine.
+fn rows_after_delete(project: &Project, gone: TrackId) -> Vec<RowChange> {
+    if !project.has_stored_rows() {
+        return Vec::new();
+    }
+    let mut wanted = project.track_rows();
+    wanted.retain(|&(id, _)| id != gone);
+    project.pin_rows(&wanted)
 }
 
 impl Edit for RenameTrackEdit {
@@ -286,6 +320,7 @@ impl Edit for DeleteTrackEdit {
         std::mem::size_of_val(self)
             + crate::history_size::track_heap(&self.track)
             + std::mem::size_of_val(self.rerouted.as_slice())
+            + std::mem::size_of_val(self.rows.as_slice())
             + family_heap(&self.layers)
     }
 
@@ -307,9 +342,11 @@ impl Edit for DeleteTrackEdit {
                 t.output = None;
             }
         }
+        project.set_rows(&self.rows, true);
     }
 
     fn revert_project(&self, project: &mut Project) {
+        project.set_rows(&self.rows, false);
         insert_family(project, self.index, &self.track, &self.layers);
         for id in &self.rerouted {
             if let Some(t) = project.track_mut(*id) {
@@ -360,15 +397,21 @@ impl Edit for DuplicateTrackEdit {
 }
 
 impl Edit for MoveTrackEdit {
+    fn approx_bytes(&self) -> usize {
+        std::mem::size_of_val(self) + std::mem::size_of_val(self.rows.as_slice())
+    }
+
     fn apply(&self, _out: &mut Commands) {}
 
     fn revert(&self, _out: &mut Commands) {}
 
     fn apply_project(&self, project: &mut Project) {
         move_track(project, self.from, self.to);
+        project.set_rows(&self.rows, true);
     }
 
     fn revert_project(&self, project: &mut Project) {
+        project.set_rows(&self.rows, false);
         move_track(project, self.to, self.from);
     }
 
@@ -539,11 +582,13 @@ pub fn delete_edit(project: &Project, track: TrackId) -> Option<DeleteTrackEdit>
     let track = project.tracks.get(index)?.clone();
     let rerouted = project.routed_to(track.id);
     let layers = project.layers(track.id).cloned().collect();
+    let rows = rows_after_delete(project, track.id);
     Some(DeleteTrackEdit {
         index,
         track,
         rerouted,
         layers,
+        rows,
     })
 }
 
@@ -587,6 +632,8 @@ fn copy_track(project: &mut Project, mut copy: Track, color: Rgb) -> Track {
     copy.name.push_str(copy_suffix());
     copy.color = color;
     copy.rec_arm = false;
+    // Ohne gemerkte Zeile steht die Kopie in der nächsten.
+    copy.row = None;
     for slot in &mut copy.inserts {
         *slot = copy_slot(slot);
     }
@@ -739,7 +786,8 @@ pub fn move_edit(project: &Project, track: TrackId, gap: usize) -> Option<MoveTr
     } else {
         slot(gap)?
     };
-    Some(MoveTrackEdit { from, to })
+    let rows = rows_after_move(project, from, to);
+    Some(MoveTrackEdit { from, to, rows })
 }
 
 /// Wen die Auswahl nach dem Löschen trifft: die nächste Spur der Spurliste, sonst die davor,
@@ -1640,13 +1688,27 @@ mod tests {
         let _lang = crate::i18n::scoped(crate::i18n::Lang::De);
         let mut p = mixed();
         let before = p.clone();
-        let edit = MoveTrackEdit { from: 0, to: 2 };
+        let edit = MoveTrackEdit {
+            from: 0,
+            to: 2,
+            rows: Vec::new(),
+        };
         edit.apply_project(&mut p);
         assert_eq!(names(&p), ["Bass", "Piano", "Drums", "Room", "Delay"]);
         edit.revert_project(&mut p);
         assert_eq!(p, before);
-        MoveTrackEdit { from: 9, to: 0 }.apply_project(&mut p);
-        MoveTrackEdit { from: 0, to: 9 }.apply_project(&mut p);
+        MoveTrackEdit {
+            from: 9,
+            to: 0,
+            rows: Vec::new(),
+        }
+        .apply_project(&mut p);
+        MoveTrackEdit {
+            from: 0,
+            to: 9,
+            rows: Vec::new(),
+        }
+        .apply_project(&mut p);
         assert_eq!(p, before);
         assert_eq!(edit.label(), "Spur verschieben");
     }
@@ -1849,7 +1911,14 @@ mod tests {
         drag.update(&p, 150.0, 150.0, 54.0);
         // 150 / 54 = 2,8, also Lücke 3 (hinter der dritten Zeile).
         assert_eq!(drag.gap(), 3);
-        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 0, to: 2 }));
+        assert_eq!(
+            drag.finish(&p),
+            Some(MoveTrackEdit {
+                from: 0,
+                to: 2,
+                rows: Vec::new()
+            })
+        );
         // Weit nach unten: die Lücke bleibt in der Gruppe.
         drag.update(&p, 900.0, 900.0, 54.0);
         assert_eq!(drag.gap(), 3);
@@ -1888,7 +1957,14 @@ mod tests {
         // Knapp über der Zeile Room (Linie 4): die Send Spur rückt vor Room.
         drag.update(&p, 300.0, 4.0 * 54.0, 54.0);
         assert_eq!(drag.gap(), 3);
-        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 4, to: 3 }));
+        assert_eq!(
+            drag.finish(&p),
+            Some(MoveTrackEdit {
+                from: 4,
+                to: 3,
+                rows: Vec::new()
+            })
+        );
         // Über der Zeile "+ Spur" oder darüber bleibt sie an der Grenze der Gruppe.
         drag.update(&p, 100.0, 54.0, 54.0);
         assert_eq!(drag.gap(), 3);
@@ -1902,7 +1978,14 @@ mod tests {
         let mut drag = TrackDrag::new(id(&p, "Room"), 0.0);
         drag.update(&p, 900.0, 900.0, 54.0);
         assert_eq!(drag.gap(), 5);
-        assert_eq!(drag.finish(&p), Some(MoveTrackEdit { from: 3, to: 4 }));
+        assert_eq!(
+            drag.finish(&p),
+            Some(MoveTrackEdit {
+                from: 3,
+                to: 4,
+                rows: Vec::new()
+            })
+        );
     }
 
     #[test]

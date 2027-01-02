@@ -96,7 +96,7 @@ impl Project {
         }
     }
 
-    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Akkorde, Tonarten, Eingangswahl, eingefrorenen Stand
+    /// Übernimmt aus `old` alles, was man nicht hört: Marker, Akkorde, Tonarten, Zeilen der Spuren, Eingangswahl, eingefrorenen Stand
     /// (die Engine erfährt davon über den ersetzten Stand), Takes samt `Clip::comp_of` (es
     /// klingen nur die Clips) und die Kennungs Zähler. Sind beide Projekte danach gleich, hat
     /// sich am Klang nichts geändert. Alles, was hier nicht steht, gilt als hörbar.
@@ -118,6 +118,7 @@ impl Project {
                 continue;
             };
             track.input = before.input;
+            track.row = before.row;
             track.frozen.clone_from(&before.frozen);
             track.take_groups.clone_from(&before.take_groups);
             for (clip, was) in track.clips.iter_mut().zip(&before.clips) {

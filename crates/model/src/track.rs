@@ -222,6 +222,13 @@ pub struct Track {
     /// dann fehlt das Feld in der Datei.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<Instrument>,
+    /// Gemerkte Zeile, ab 0 gezählt. Wo die Spur steht, rechnet [`Project::track_rows`], bei Bus
+    /// und Unterspur ohne Wirkung. `None` heißt direkt unter der Vorgängerin und fehlt in der
+    /// Datei.
+    ///
+    /// [`Project::track_rows`]: crate::Project::track_rows
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u32>,
 }
 
 impl Track {
@@ -249,6 +256,7 @@ impl Track {
             frozen: None,
             take_groups: Vec::new(),
             instrument: None,
+            row: None,
         }
     }
 

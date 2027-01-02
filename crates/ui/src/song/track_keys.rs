@@ -244,11 +244,19 @@ mod tests {
         let bass = id_of(&p, "Bass");
         assert_eq!(
             move_step(&p, bass, MoveDir::Up),
-            Some(MoveTrackEdit { from: 1, to: 0 })
+            Some(MoveTrackEdit {
+                from: 1,
+                to: 0,
+                rows: Vec::new()
+            })
         );
         assert_eq!(
             move_step(&p, bass, MoveDir::Down),
-            Some(MoveTrackEdit { from: 1, to: 2 })
+            Some(MoveTrackEdit {
+                from: 1,
+                to: 2,
+                rows: Vec::new()
+            })
         );
     }
 
@@ -263,7 +271,11 @@ mod tests {
         assert_eq!(move_step(&p, id_of(&p, "Delay"), MoveDir::Down), None);
         assert_eq!(
             move_step(&p, id_of(&p, "Delay"), MoveDir::Up),
-            Some(MoveTrackEdit { from: 4, to: 3 })
+            Some(MoveTrackEdit {
+                from: 4,
+                to: 3,
+                rows: Vec::new()
+            })
         );
     }
 

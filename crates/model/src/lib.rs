@@ -12,6 +12,7 @@
 //!   die Song Seite sie zeigt. Reine Daten, nur zur Anzeige und Bearbeitung in der Oberfläche.
 //! * [`ProjectDocument`] ist der Inhalt einer Projektdatei (ADR 0056).
 //! * Unterspuren ([`Track::parent`]) laufen durch die Kette ihrer Hauptspur (ADR 0096).
+//! * [`Project::track_rows`] sagt, welche Spur in welcher nummerierten Zeile steht.
 
 #![deny(missing_docs)]
 
@@ -34,6 +35,7 @@ mod pad;
 mod param;
 mod project;
 mod route;
+mod row;
 mod serde_util;
 mod take;
 mod time;
@@ -59,6 +61,7 @@ pub use pad::{PadItem, ScratchPad};
 pub use param::{Curve, ParamDescriptor, ParamError, Unit};
 pub use project::{Project, Section};
 pub use route::RouteError;
+pub use row::{MAX_ROW, RowChange};
 pub use take::{CompSegment, Take, TakeGroup};
 pub use time::{
     BarBeat, DEFAULT_BPM, MAX_BPM, MIN_BPM, PPQ, TempoCurve, TempoMap, TempoPoint, Tick, TimeSig,
