@@ -66,9 +66,9 @@ pub(crate) const BUTTON_H: f32 = 21.0;
 const BUTTON_W: f32 = 30.0;
 pub(crate) const BUTTON_GAP: f32 = 4.0;
 /// Höhe der Felder Ansicht, Modus, Eingang, Ausgang und eines Platzes.
-const FIELD_H: f32 = 20.0;
+pub(crate) const FIELD_H: f32 = 20.0;
 /// Abstand der Plätze untereinander.
-const SLOT_GAP: f32 = 3.0;
+pub(crate) const SLOT_GAP: f32 = 3.0;
 /// Innenabstände einer Spalte.
 const CELL_PAD_X: f32 = 5.0;
 const CELL_PAD_Y: f32 = 6.0;
@@ -549,7 +549,12 @@ fn head_column(extra: f32) -> Div {
         .gap(px(HEAD_GAP))
 }
 
-/// Eine Spalte mit Plätzen untereinander, `below` bleibt unten frei.
+/// Die Plätze einer Spalte untereinander.
+fn slot_list() -> Div {
+    div().flex().flex_col().flex_none().gap(px(SLOT_GAP))
+}
+
+/// Der Rahmen einer Spalte mit Plätzen, `below` bleibt unten frei.
 fn slot_column(width: f32, below: f32, t: &Theme) -> Div {
     div()
         .flex()
@@ -633,7 +638,7 @@ fn insert_column(
     let view = slot_view(window, big.row_h, big.custom, &used);
     let below = slot_below(big.row_h, view.slots.len());
     let unseen = unseen_slots(&used, &view.slots);
-    let mut column = slot_column(cols.inserts, below, t)
+    let column = slot_column(cols.inserts, below, t)
         .debug_selector(move || format!("insert-cell-{}", id.0))
         // Auch neben einem Platz kein Spurmenü.
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -641,6 +646,7 @@ fn insert_column(
             MouseButton::Left,
             cx.listener(|page, _, _, _| page.mark_row_control()),
         );
+    let mut list = slot_list();
     for (i, slot) in view.slots.iter().copied().enumerate() {
         let hidden = if i + 1 == view.slots.len() { unseen } else { 0 };
         let chip = match track.inserts.get(slot) {
@@ -663,15 +669,17 @@ fn insert_column(
                 cx,
             ),
         };
-        column = column.child(with_hidden(chip, hidden, "inserts", id, t));
+        list = list.child(with_hidden(chip, hidden, "inserts", id, t));
     }
     let choice = RowChoice {
         column: SlotColumn::Inserts,
         owner: Some(id),
         active: window,
         deviates: big.deviates.0,
+        width: cols.inserts,
+        slots: view.slots.len(),
     };
-    slot_choice_view::attach(column, choice, big.row_h, t, cx)
+    slot_choice_view::attach(column, list, choice, big.row_h, t, cx)
 }
 
 /// Wie viele belegte Plätze die Spalte nicht zeigt, weil sie außerhalb des Fensters liegen
@@ -735,7 +743,7 @@ fn send_column(
     let view = slot_view(window, big.row_h, big.custom, &used);
     let below = slot_below(big.row_h, view.slots.len());
     let unseen = unseen_slots(&used, &view.slots);
-    let mut column = slot_column(cols.sends, below, t)
+    let column = slot_column(cols.sends, below, t)
         .debug_selector(move || format!("send-cell-{}", id.0))
         .on_mouse_down(
             MouseButton::Left,
@@ -744,6 +752,7 @@ fn send_column(
     if !can_have_sends(track) {
         return column;
     }
+    let mut list = slot_list();
     for (i, slot) in view.slots.iter().copied().enumerate() {
         let hidden = if i + 1 == view.slots.len() { unseen } else { 0 };
         let send = track.sends.get(slot);
@@ -778,15 +787,17 @@ fn send_column(
             )
             .into_any_element(),
         };
-        column = column.child(with_hidden(chip, hidden, "sends", id, t));
+        list = list.child(with_hidden(chip, hidden, "sends", id, t));
     }
     let choice = RowChoice {
         column: SlotColumn::Sends,
         owner: Some(id),
         active: window,
         deviates: big.deviates.1,
+        width: cols.sends,
+        slots: view.slots.len(),
     };
-    slot_choice_view::attach(column, choice, big.row_h, t, cx)
+    slot_choice_view::attach(column, list, choice, big.row_h, t, cx)
 }
 
 /// Die Spalte I/O: Eingang, Ausgang, darunter Vol und Pan.
@@ -1144,8 +1155,10 @@ pub fn master_row(
     let view = slot_view(window, big.row_h, big.custom, &used);
     let below = slot_below(big.row_h, view.slots.len());
     let unseen = unseen_slots(&used, &view.slots);
-    let mut inserts = slot_column(cols.inserts, below, &t);
+    let mut inserts =
+        slot_column(cols.inserts, below, &t).debug_selector(|| "master-insert-cell".into());
     if cols.inserts > 0.0 {
+        let mut list = slot_list();
         for (i, cell) in view.slots.iter().filter_map(|s| all.get(*s)).enumerate() {
             let slot = cell.slot;
             let hidden = if i + 1 == view.slots.len() { unseen } else { 0 };
@@ -1178,15 +1191,17 @@ pub fn master_row(
                     master_row_view::wire_insert_plus(face, slot, &t, cx).into_any_element()
                 }
             };
-            inserts = inserts.child(with_hidden(chip, hidden, "inserts", MASTER_OWNER, &t));
+            list = list.child(with_hidden(chip, hidden, "inserts", MASTER_OWNER, &t));
         }
         let choice = RowChoice {
             column: SlotColumn::Inserts,
             owner: None,
             active: window,
             deviates: big.deviates.0,
+            width: cols.inserts,
+            slots: view.slots.len(),
         };
-        inserts = slot_choice_view::attach(inserts, choice, big.row_h, &t, cx);
+        inserts = slot_choice_view::attach(inserts, list, choice, big.row_h, &t, cx);
     }
 
     let output = field(&t)
