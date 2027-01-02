@@ -1,5 +1,5 @@
-//! Tests der Wahl A-E, F-J oder A-J je Spur (ADR 0092): Logik, Zeilenhöhen, Wahl in der Zeile
-//! und im Menü, Kopf "gemischt" und gemerkter Text.
+//! Tests der Wahl A-E, F-J oder A-J je Spur (ADR 0092): Logik, Zeilenhöhen, Wahl im Menü, Kopf
+//! "gemischt" und gemerkter Text. Die Leiste neben den Plätzen prüft `slot_strip_tests`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,12 +19,12 @@ use crate::song::track_view::TrackViewMode;
 use crate::theme::Theme;
 use crate::timeline::rows::RowHeights;
 
-const VOCAL: TrackId = TrackId(0);
-const KEYS: TrackId = TrackId(1);
-const HALL: TrackId = TrackId(2);
+pub(super) const VOCAL: TrackId = TrackId(0);
+pub(super) const KEYS: TrackId = TrackId(1);
+pub(super) const HALL: TrackId = TrackId(2);
 
 /// Audio Spur mit Plugins auf B und H und einem Send auf A, eine MIDI und eine Send Spur.
-fn project() -> Project {
+pub(super) fn project() -> Project {
     let mut p = Project::new("t");
     for (name, kind) in [
         ("Vocal", TrackKind::Audio),
@@ -44,11 +44,17 @@ fn project() -> Project {
     p
 }
 
-type Events = Rc<RefCell<Vec<SongEvent>>>;
+pub(super) type Events = Rc<RefCell<Vec<SongEvent>>>;
 
-fn open(cx: &mut TestAppContext) -> (Entity<SongPage>, Events, &mut VisualTestContext) {
-    let (page, cx) =
-        cx.add_window_view(|_, cx| SongPage::with_project(project(), Theme::dark(), cx));
+pub(super) fn open(cx: &mut TestAppContext) -> (Entity<SongPage>, Events, &mut VisualTestContext) {
+    open_with(project(), cx)
+}
+
+pub(super) fn open_with(
+    project: Project,
+    cx: &mut TestAppContext,
+) -> (Entity<SongPage>, Events, &mut VisualTestContext) {
+    let (page, cx) = cx.add_window_view(|_, cx| SongPage::with_project(project, Theme::dark(), cx));
     cx.simulate_resize(size(px(1920.0), px(1600.0)));
     let events: Events = Rc::default();
     let sink = events.clone();
@@ -62,18 +68,18 @@ fn open(cx: &mut TestAppContext) -> (Entity<SongPage>, Events, &mut VisualTestCo
     (page, events, cx)
 }
 
-fn shown(cx: &mut VisualTestContext, id: &str) -> bool {
+pub(super) fn shown(cx: &mut VisualTestContext, id: &str) -> bool {
     cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()))
         .is_some()
 }
 
-fn hover(cx: &mut VisualTestContext, id: &str) {
+pub(super) fn hover(cx: &mut VisualTestContext, id: &str) {
     let at = bounds(cx, id).center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
     cx.run_until_parked();
 }
 
-fn click(cx: &mut VisualTestContext, id: &str) {
+pub(super) fn click(cx: &mut VisualTestContext, id: &str) {
     let at = bounds(cx, id).center();
     cx.simulate_mouse_move(at, None, Modifiers::default());
     cx.run_until_parked();
@@ -81,11 +87,11 @@ fn click(cx: &mut VisualTestContext, id: &str) {
     cx.run_until_parked();
 }
 
-fn row_height(cx: &mut VisualTestContext, track: TrackId) -> f32 {
+pub(super) fn row_height(cx: &mut VisualTestContext, track: TrackId) -> f32 {
     f32::from(bounds(cx, &format!("track-row-{}", track.0)).size.height)
 }
 
-fn set(
+pub(super) fn set(
     page: &Entity<SongPage>,
     column: SlotColumn,
     owner: Option<TrackId>,
@@ -96,13 +102,18 @@ fn set(
     cx.run_until_parked();
 }
 
-fn window_of(
+pub(super) fn window_of(
     page: &Entity<SongPage>,
     column: SlotColumn,
     owner: Option<TrackId>,
     cx: &mut VisualTestContext,
 ) -> SlotWindow {
     page.read_with(cx, |p, _| p.track_window(column, owner))
+}
+
+/// Wie [`bounds`], für Tests der Leiste mit zusammengesetzten Kennungen.
+pub(super) fn bounds_of(cx: &mut VisualTestContext, id: &str) -> gpui::Bounds<gpui::Pixels> {
+    bounds(cx, id)
 }
 
 fn spec(page: &Entity<SongPage>, cx: &mut VisualTestContext) -> String {
@@ -247,14 +258,11 @@ fn f_to_j_of_one_row_shows_its_slots(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_row_choice_shows_on_hover_and_picks_for_that_track(cx: &mut TestAppContext) {
+fn the_row_strip_is_there_without_hover_and_picks_for_that_track(cx: &mut TestAppContext) {
     let (page, _, cx) = open(cx);
-    assert!(!shown(cx, "slot-window-inserts-0-A-J"));
-    hover(cx, "insert-plus-0-2");
     let cell = bounds(cx, "insert-cell-0");
     assert_inside(cx, "slot-window-inserts-0", cell);
     assert!(shown(cx, "slot-window-inserts-0-A-J"));
-    assert!(!shown(cx, "slot-window-inserts-1-A-J"));
     click(cx, "slot-window-inserts-0-F-J");
     assert_eq!(
         window_of(&page, SlotColumn::Inserts, Some(VOCAL), cx),
@@ -266,7 +274,6 @@ fn the_row_choice_shows_on_hover_and_picks_for_that_track(cx: &mut TestAppContex
     );
     // Der Klick trifft keinen Platz darunter.
     page.read_with(cx, |p, _| assert_eq!(p.open_insert_slot(), None));
-    hover(cx, "send-plus-0-2");
     click(cx, "slot-window-sends-0-A-J");
     assert_eq!(
         window_of(&page, SlotColumn::Sends, Some(VOCAL), cx),
@@ -275,7 +282,6 @@ fn the_row_choice_shows_on_hover_and_picks_for_that_track(cx: &mut TestAppContex
     assert_eq!(row_height(cx, VOCAL), TRACK_TALL_ROW_H);
     assert_rows_match(&page, cx);
     // Der Master hat nur die Wahl der Inserts, Send Spuren keine für Sends.
-    hover(cx, "master-insert-plus-2");
     click(cx, "slot-window-inserts-master-F-J");
     assert_eq!(
         window_of(&page, SlotColumn::Inserts, None, cx),
@@ -286,13 +292,37 @@ fn the_row_choice_shows_on_hover_and_picks_for_that_track(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn a_deviating_row_names_its_window_and_the_header_is_mixed(cx: &mut TestAppContext) {
+fn only_a_column_without_strip_marks_a_deviating_row(cx: &mut TestAppContext) {
     let (page, _, cx) = open(cx);
+    set(&page, SlotColumn::Inserts, Some(VOCAL), SlotWindow::FJ, cx);
+    // Die Leiste zeigt den Stand selbst.
+    assert!(shown(cx, "slot-window-inserts-0"));
     assert!(!shown(cx, "slot-window-mark-inserts-0"));
+    // Schmale Spalten haben keine Leiste, dort bleibt die Marke.
+    // Von breit nach schmal: beim Verbreitern käme die Stufe wegen der Hysterese nie vor.
+    let mut narrow = false;
+    for width in (700u16..=1300).rev().step_by(6) {
+        cx.simulate_resize(size(px(f32::from(width)), px(900.0)));
+        cx.run_until_parked();
+        if shown(cx, "insert-cell-0") && !shown(cx, "slot-window-inserts-0") {
+            narrow = true;
+            assert!(shown(cx, "slot-window-mark-inserts-0"), "bei {width}");
+            assert!(!shown(cx, "slot-window-mark-inserts-1"), "bei {width}");
+        }
+    }
+    assert!(narrow);
+    // Niedrige Zeilen haben auch die Marke nicht.
+    cx.simulate_resize(size(px(1920.0), px(1600.0)));
+    page.update(cx, |p, cx| p.set_row_heights("0:60", cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "slot-window-mark-inserts-0"));
+}
+
+#[gpui::test]
+fn a_deviating_row_makes_the_header_mixed(cx: &mut TestAppContext) {
+    let (page, _, cx) = open(cx);
     assert!(!shown(cx, "inserts-window-mixed"));
     set(&page, SlotColumn::Inserts, Some(VOCAL), SlotWindow::FJ, cx);
-    assert!(shown(cx, "slot-window-mark-inserts-0"));
-    assert!(!shown(cx, "slot-window-mark-inserts-1"));
     assert!(shown(cx, "inserts-window-mixed"));
     assert!(!shown(cx, "sends-window-mixed"));
     page.read_with(cx, |p, _| {
@@ -301,7 +331,6 @@ fn a_deviating_row_names_its_window_and_the_header_is_mixed(cx: &mut TestAppCont
     // Der Kopf setzt alle auf einmal, auch wenn seine Wahl schon galt.
     click(cx, "inserts-window-A-E");
     assert!(!shown(cx, "inserts-window-mixed"));
-    assert!(!shown(cx, "slot-window-mark-inserts-0"));
     assert_eq!(
         window_of(&page, SlotColumn::Inserts, Some(VOCAL), cx),
         SlotWindow::AE
@@ -316,21 +345,6 @@ fn a_deviating_row_names_its_window_and_the_header_is_mixed(cx: &mut TestAppCont
         );
         assert_eq!(row_height(cx, owner), TRACK_BIG_ROW_H);
     }
-}
-
-#[gpui::test]
-fn low_and_collapsed_rows_have_no_row_choice(cx: &mut TestAppContext) {
-    let (page, _, cx) = open(cx);
-    page.update(cx, |p, cx| p.set_row_heights("0:60", cx));
-    cx.run_until_parked();
-    hover(cx, "insert-cell-0");
-    assert!(!shown(cx, "slot-window-inserts-0"));
-    page.update(cx, |p, cx| {
-        p.set_row_heights("", cx);
-        p.toggle_collapsed(VOCAL, cx);
-    });
-    cx.run_until_parked();
-    assert!(!shown(cx, "slot-window-inserts-0"));
 }
 
 #[gpui::test]
@@ -458,7 +472,7 @@ fn an_effect_dropped_on_an_f_to_j_slot_of_another_track_lands_there(cx: &mut Tes
     let (page, events, cx) = open(cx);
     set(&page, SlotColumn::Inserts, Some(KEYS), SlotWindow::FJ, cx);
     let from = bounds(cx, "insert-chip-0-1").center();
-    // Der oberste Platz F, auch dort, wo die Wahl der Zeile läge.
+    // Der oberste Platz F, dicht an der Leiste der Zeile.
     let slot = bounds(cx, "insert-plus-1-5");
     let to = point(slot.right() - px(12.0), slot.top() + px(3.0));
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());

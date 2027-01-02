@@ -81,6 +81,8 @@ pub mod slot_choice_view;
 pub mod slot_host;
 #[cfg(test)]
 mod slot_label_tests;
+#[cfg(test)]
+mod slot_strip_tests;
 pub mod slot_widgets;
 pub mod stems;
 pub mod stretch;
