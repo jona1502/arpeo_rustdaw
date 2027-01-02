@@ -93,6 +93,8 @@ pub mod track_layout;
 pub mod track_list;
 pub mod track_manage_view;
 pub mod track_ops;
+#[cfg(test)]
+mod track_rows_tests;
 pub mod track_view;
 pub mod track_volume;
 pub mod track_volume_view;

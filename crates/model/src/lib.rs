@@ -34,6 +34,7 @@ mod pad;
 mod param;
 mod project;
 mod route;
+mod row;
 mod serde_util;
 mod take;
 mod time;
