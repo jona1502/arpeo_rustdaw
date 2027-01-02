@@ -72,6 +72,8 @@ pub(crate) const SLOT_GAP: f32 = 3.0;
 /// Zeilenhöhe von Name und Pegel eines Sends und der Abstand zwischen beiden.
 const SEND_TEXT_H: f32 = 14.0;
 const SEND_TEXT_GAP: f32 = 5.0;
+/// So viel vom Namen eines Sends bleibt neben dem Pegel mindestens stehen.
+const SEND_NAME_MIN_W: f32 = 32.0;
 /// Innenabstände einer Spalte.
 const CELL_PAD_X: f32 = 5.0;
 const CELL_PAD_Y: f32 = 6.0;
@@ -772,7 +774,11 @@ fn send_column(
                 if send.mute {
                     face = face.text_color(Hsla::from(t.text_dim));
                 }
-                slot_widgets::wire_send_chip(face, id, slot, &send_ui.bounds, cx).into_any_element()
+                let tip: SharedString = format!("{name} · {} dB", format_db(send.level_db)).into();
+                let tc = *t;
+                slot_widgets::wire_send_chip(face, id, slot, &send_ui.bounds, cx)
+                    .hint(move || NameTip(tip.clone(), tc))
+                    .into_any_element()
             }
             _ => slot_widgets::wire_send_plus(
                 slot_face(SlotColumn::Sends, slot, false, t),
@@ -797,8 +803,8 @@ fn send_column(
     slot_choice_view::attach(column, list, choice, big.row_h, t, cx)
 }
 
-/// Name und Pegel eines Sends. Passt beides nicht nebeneinander, bricht der Pegel in eine
-/// zweite Zeile um, die abgeschnitten ist: der Name bleibt.
+/// Name und Pegel eines Sends. Ein langer Name wird gekürzt. Bleiben ihm neben dem Pegel weniger
+/// als [`SEND_NAME_MIN_W`], bricht der Pegel in eine zweite Zeile um, die abgeschnitten ist.
 fn send_text(id: TrackId, slot: usize, name: &str, level_db: f32, t: &Theme) -> Div {
     div()
         .debug_selector(move || format!("send-text-{}-{slot}", id.0))
@@ -814,6 +820,7 @@ fn send_text(id: TrackId, slot: usize, name: &str, level_db: f32, t: &Theme) -> 
             div()
                 .debug_selector(move || format!("send-name-{}-{slot}", id.0))
                 .flex_grow(1.0)
+                .flex_basis(px(SEND_NAME_MIN_W))
                 .min_w_0()
                 .max_w_full()
                 .truncate()

@@ -31,10 +31,10 @@ pub const TRACK_ROW_EXPANDED_H: f32 = 86.0;
 
 /// Breite des Spurnamen Bereichs mit Farbe, Name, M, S, Rec und I.
 pub const TRACK_NAME_W: f32 = 239.0;
-/// Breite des Insert Bereichs.
-pub const INSERTS_W: f32 = 118.0;
-/// Breite des Send Bereichs.
-pub const SENDS_W: f32 = 118.0;
+/// Breite des Insert Bereichs samt Leiste neben den Plätzen (ADR 0092).
+pub const INSERTS_W: f32 = 134.0;
+/// Breite des Send Bereichs samt Leiste neben den Plätzen (ADR 0092).
+pub const SENDS_W: f32 = 134.0;
 /// Breite der Spalte I/O der großen Spurzeile. Sie lässt sich nicht ziehen.
 pub const IO_W: f32 = 112.0;
 /// Breite der Spalten TRACK, INSERTS und SENDS zusammen.
@@ -347,7 +347,7 @@ pub const PICKER_OFFSET: f32 = 6.0;
 const _: () = {
     assert!(SEND_CHIP_H > CHIP_H && SEND_CHIP_H < TRACK_ROW_H);
     assert!(PLUS_MIN_W < PLUS_W);
-    assert!(TRACK_LIST_W == 475.0);
+    assert!(TRACK_LIST_W == 507.0);
     assert!(TRACK_BIG_ROW_H > TRACK_ROW_H);
     assert!(TRACK_ROW_EXPANDED_H > TRACK_ROW_H);
     assert!(FONT_SMALL < FONT_CHIP && FONT_CHIP < FONT_RULER && FONT_RULER < FONT_LABEL);
