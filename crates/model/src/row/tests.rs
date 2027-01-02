@@ -67,7 +67,12 @@ fn remembered_rows_leave_gaps_and_the_others_follow() {
 
 #[test]
 fn doubled_and_too_small_rows_resolve_in_list_order() {
-    let p = project(&[audio(Some(5)), audio(Some(5)), audio(Some(1)), audio(Some(7))]);
+    let p = project(&[
+        audio(Some(5)),
+        audio(Some(5)),
+        audio(Some(1)),
+        audio(Some(7)),
+    ]);
     assert_eq!(rows(&p), [(0, 5), (1, 6), (2, 7), (3, 8)]);
 }
 
@@ -89,7 +94,14 @@ fn buses_and_sub_tracks_take_no_row() {
 
 #[test]
 fn a_new_track_goes_before_the_first_track_below_the_target_row() {
-    let p = project(&[audio(None), layer(0), audio(Some(10)), layer(2), audio(None), BUS]);
+    let p = project(&[
+        audio(None),
+        layer(0),
+        audio(Some(10)),
+        layer(2),
+        audio(None),
+        BUS,
+    ]);
     // Zwischen den beiden Familien: hinter die Unterspur der ersten.
     assert_eq!(p.row_insert_index(1), Some(2));
     assert_eq!(p.row_insert_index(9), Some(2));
