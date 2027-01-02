@@ -47,8 +47,11 @@ jobs:
           cargo test --workspace --all-features --release --locked --no-fail-fast
           --config 'profile.release.package.gpui.debug-assertions=true'
           --config 'profile.release.package.gpui-macros.debug-assertions=true'
+      # release_probe needs the archive from bundle.sh, release.yml runs it.
       - name: cargo test (ignored tests)
-        run: cargo test --workspace --all-features --locked -- --ignored
+        run: >-
+          cargo test --workspace --all-features --locked --no-fail-fast
+          -- --ignored --skip update::port::tests::release_probe
       # 64 tracks with clips, inserts, sends and automation for 30 minutes of audio:
       # no allocation, no NaN or Inf, bounded level, RSS grows by at most 10 percent.
       - name: Soak test (64 tracks, 30 minutes)
