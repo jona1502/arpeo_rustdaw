@@ -46,4 +46,4 @@ Die schwebende Wahl lag beim Überfahren über dem obersten Platz. Sie ist durch
 * Alle großen Spurzeilen haben sie bei den Inserts, auch der Master. Bei den Sends nur Spuren, die Sends haben können. Unterspuren haben keine.
 * Zeilen unter 72 px und Spalten unter 110 px haben keine, dort bleiben Kopf und Spurmenü. Die Marke einer abweichenden Zeile gibt es nur noch in solchen schmalen Spalten.
 * Beim Ziehen eines Plugins bleibt sie stehen und ist selbst kein Platz.
-* Die Spalten werden nicht breiter, sonst verlöre die Zeitleiste Platz. Passen bei einem Send Name und Pegel nicht nebeneinander, fällt der Pegeltext weg, der Balken bleibt.
+* Beide Spalten sind in der Vorgabe 16 px breiter (134 px), die Plätze behalten also ihre Breite. Ein langer Send Name wird neben dem Pegel gekürzt. Erst in schmaleren Spalten fällt der Pegeltext weg, der Tooltip des Sends nennt Ziel und Pegel immer.
